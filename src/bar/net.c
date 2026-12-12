@@ -273,6 +273,7 @@ void net_dispatch(struct pollfd *p) {
 	if (n.dirty) refresh();
 }
 
+struct sd_bus *net_bus(void) { return n.bus; }
 bool net_ok(void) { return n.ok; }
 int net_kind(void) { return n.kind; }
 int net_strength(void) { return n.strength; }

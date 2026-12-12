@@ -36,7 +36,7 @@ executable('xde',
   dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libdrm'), cc.find_library('m')],
   install: true)
-executable('xde-bar', 'src/bar/bar.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/bar/audio.c', 'src/bar/qs.c', 'src/bar/tray.c', 'src/bar/net.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli,
+executable('xde-bar', 'src/bar/bar.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/bar/audio.c', 'src/bar/qs.c', 'src/bar/tray.c', 'src/bar/net.c', 'src/bar/bt.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli,
   dependencies: [dependency('wayland-client'), xkb, dependency('libsystemd'), dependency('libpipewire-0.3'), dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libpng'), cc.find_library('m')],
   install: true)

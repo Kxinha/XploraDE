@@ -107,5 +107,6 @@ void qs_redraw(void);
 bool qs_key(uint32_t sym, const char *utf8);
 int qs_button_w(void);
 void draw_net_glyph(struct canvas *c, float x, float y, uint32_t color);
+void draw_bt_glyph(struct canvas *c, float x, float y, uint32_t color);
 
 #endif

@@ -21,6 +21,7 @@ struct net_vpn {
 };
 
 bool net_init(void);
+struct sd_bus *net_bus(void); /* shared system bus (bt.c), NULL without one */
 void net_pollfd(struct pollfd *p);
 void net_dispatch(struct pollfd *p);
 bool net_ok(void);

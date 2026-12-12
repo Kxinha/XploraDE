@@ -160,3 +160,14 @@ container.
 - Bug achado: o shutdown abortava por listener do lock manager ainda ligado (removido no fim).
 - Medição: Xplora DE 20687 / 19956 KB, 0 ticks, 2 threads, 29 ms. IceWM + Xorg 55138 / 53293 KB, 2 ticks, 4 threads, 39 ms. xde-lock só existe enquanto bloqueado.
 - Próximo: 3.2 Bluetooth (BlueZ com agente de pareamento).
+
+## 3.2 Bluetooth (feito 2026-12-12)
+- src/bar/bt.c fala com o BlueZ na mesma conexão de sistema da rede (sem socket ou thread a mais). Lê adaptador e dispositivos via ObjectManager, Connected/Paired chegam pelo sinal e atualizam a linha direto (sem reler tudo, e o RSSI que muda o tempo todo durante a busca é ignorado).
+- Configurações rápidas ganham a parte Bluetooth (entre rede e volume): chave liga/desliga (Adapter1.Powered), lista com pareados primeiro, "Conectado", "Pareado", "Conectando...", "Não foi possível conectar". Clique conecta, desconecta ou pareia; depois de parear marca Trusted e conecta, igual Win11. Busca (StartDiscovery) só enquanto o painel está aberto. Botão da barra mostra o símbolo do Bluetooth quando é o único item.
+- Agente de pareamento próprio (org.bluez.Agent1 em /org/xde/btagent, KeyboardDisplay, RegisterAgent + RequestDefaultAgent, registra de novo se o bluetoothd reiniciar). Pedido do BlueZ abre o painel com um cartão embaixo do dispositivo: código pra confirmar, código pra digitar no aparelho, campo de PIN/passkey, ou Permitir/Negar. Resposta assíncrona, Esc rejeita (org.bluez.Error.Rejected), Cancel do BlueZ fecha. PIN apagado com explicit_bzero.
+- Corrigido junto: a chave desligada com hover ficava escura (cor translúcida pintada sobre o anel).
+- Teste t32-bt.sh 17/17 com python-dbusmock (template bluez5); o teste faz o papel do bluetoothd chamando o agente com busctl. Suíte inteira passa.
+- Problema achado: o mock não atualiza Connected depois do Connect (só manda o sinal), o que mostrou que reler tudo a cada resposta era desperdício.
+- Medição: Xplora DE 20906 / 20070 KB (+1%), 0 ticks, 2 threads, 28 ms. IceWM + Xorg 55179 / 53342 KB, 2 ticks, 4 threads, 40 ms.
+- Pendente: teste com adaptador real fica pra quando rodar na máquina.
+- Próximo: 3.3 App de Configurações próprio.

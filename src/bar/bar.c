@@ -17,6 +17,7 @@
 #include "shell.h"
 #include "tray.h"
 #include "net.h"
+#include "bt.h"
 #include "audio.h"
 
 #ifndef XDE_DATADIR
@@ -82,7 +83,7 @@ static int clock_w(void) {
 }
 
 /* quick settings button (speaker) sits left of the clock */
-static bool qs_shown(void) { return audio_ok() || net_ok(); }
+static bool qs_shown(void) { return audio_ok() || net_ok() || bt_ok(); }
 static int qs_x(void) { return b.w - clock_w() - 8 - GAP - qs_button_w(); }
 /* tray icons sit left of the speaker */
 static int tray_x0(void) {
@@ -225,6 +226,7 @@ static void draw_one(struct bout *o) {
 		if (net_ok()) { draw_net_glyph(&c, gx, top + 12, b.theme.bar_fg); gx += 24; }
 		if (audio_ok())
 			draw_speaker(&c, gx, top + 12, 16, audio_volume(), audio_muted(), b.theme.bar_fg);
+		if (!net_ok() && !audio_ok()) draw_bt_glyph(&c, gx + 3, top + 12, b.theme.bar_fg);
 	}
 	tray_draw(&c, tray_x0(), top, b.hover >= 3000 ? b.hover - 3000 : -1,
 		b.press >= 3000 ? b.press - 3000 : -1);
@@ -577,6 +579,7 @@ int main(void) {
 	notify_init();
 	tray_init(notify_bus());
 	net_init();
+	bt_init(net_bus());
 	audio_init();
 	/* control fifo: the compositor writes "vol up|down|mute" for the volume keys */
 	char ctl[512];
@@ -641,6 +644,7 @@ int main(void) {
 		audio_dispatch(&fds[5]);
 		qs_dispatch(&fds[6]);
 		net_dispatch(&fds[8]);
+		bt_after_dispatch();
 		if (fds[7].revents & POLLIN) {
 			char cbuf[256];
 			ssize_t k = read(cfd, cbuf, sizeof(cbuf) - 1);
@@ -661,6 +665,11 @@ int main(void) {
 									net_ap(i)->strength, net_ap(i)->secure, net_ap(i)->active, net_ap(i)->saved);
 							for (int i = 0; i < net_nvpn(); i++)
 								fprintf(gf, "vpn\t%d\t%s\t%d\n", i, net_vpn(i)->id, net_vpn(i)->active[0] != 0);
+							fprintf(gf, "bt\t%d\t%d\t%d\t%d\t%d\t%u\n", bt_ok(), bt_powered(),
+								bt_discovering(), bt_ndev(), bt_req(), bt_req_passkey());
+							for (int i = 0; i < bt_ndev(); i++)
+								fprintf(gf, "btdev\t%d\t%s\t%d\t%d\t%d\n", i, bt_dev(i)->name,
+									bt_dev(i)->paired, bt_dev(i)->connected, bt_dev(i)->busy);
 							fclose(gf);
 						}
 					} else if (!strcmp(line, "start")) { if (qs_is_open()) qs_close(); menu_toggle(); }
