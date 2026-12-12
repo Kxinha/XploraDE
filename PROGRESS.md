@@ -141,3 +141,12 @@ container.
 - Medição: sessão parada Xplora DE 21145 / 20326 KB, 0 ticks, 2 threads, 29 ms. IceWM + Xorg 59649 / 57797 KB, 2 ticks, 4 threads, 40 ms. xde-portal quando vivo: 4,7 MB PSS parado, 6,7 MB transmitindo.
 - Pendente: escolher janela individual (source type WINDOW), restore_data/persist, teste com OBS/Chrome/Discord reais fica pra quando rodar na máquina.
 - Próximo: 2.7 Atalhos estilo Windows.
+
+## 2.7 Atalhos estilo Windows (feito 2026-12-12)
+- Win sozinho (aperta e solta sem outra tecla) abre e fecha o Iniciar. Win+E abre o Xplora (XDE_FILES troca o comando). Win+D mostra a área de trabalho e devolve as janelas. Win+A abre as configurações rápidas. Alt+F4 fecha a janela focada. Removido o Alt+Esc antigo que matava o compositor.
+- Win+Esquerda/Direita encaixam na metade da tela (área útil, sem a barra), cantos ficam retos e o cliente recebe tiled. Do outro lado volta pro tamanho flutuante. Win+Cima maximiza, Win+Baixo restaura (pro tamanho de antes do encaixe) e de novo minimiza.
+- Alt+Tab estilo Win11: painel no meio da tela com um cartão por janela (tile do app com a mesma cor da barra + título com reticências), o escolhido com anel accent. Tab/Shift+Tab/setas andam, Esc cancela, soltar Alt escolhe, inclui minimizadas (restaura). Desenhado na CPU só enquanto está aberto, some sem deixar buffer.
+- Teste t27-keys.sh 21/21 (wtype). Suíte inteira passa (t13 ajustado pra coluna nova do dump).
+- Bug achado: o teclado virtual que segura o Alt pode sumir antes de soltar (agora conta como escolher). Win+D iterava a lista enquanto o foco reordenava (agora usa uma cópia).
+- Medição: Xplora DE 20960 / 20235 KB, 0 ticks, 2 threads, 29 ms. IceWM + Xorg 59483 / 57562 KB, 2 ticks, 4 threads, 39 ms.
+- Fase 2 completa. Próximo: 3.1 Tela de bloqueio (ext-session-lock-v1 + PAM, continua bloqueada se o shell crashar).

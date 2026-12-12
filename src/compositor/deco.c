@@ -73,7 +73,7 @@ static void draw_title(struct xde_toplevel *t, int w) {
 	struct xde_server *s = t->server;
 	struct xde_theme *th = &s->theme;
 	bool active = s->focused == t;
-	bool round = !t->maximized;
+	bool round = !t->maximized && !t->snap; /* snapped and maximized windows are square */
 	int b = round ? 1 : 0;           /* border thickness inside the image */
 	int W = w + 2 * b, H = XDE_TITLE_H + b;
 	struct pixbuf *pb = pixbuf_create(W, H);
@@ -183,7 +183,7 @@ void deco_update(struct xde_toplevel *t) {
 	bool same_title = t->title_text && strcmp(t->title_text, title) == 0;
 	if (t->title_w == g->width && t->title_active == active && same_title &&
 			t->drawn_hover == t->hover_btn && t->drawn_press == t->press_btn &&
-			t->drawn_max == t->maximized) {
+			t->drawn_max == t->maximized && t->drawn_snap == t->snap) {
 		return;
 	}
 	t->title_w = g->width;
@@ -191,7 +191,89 @@ void deco_update(struct xde_toplevel *t) {
 	t->drawn_hover = t->hover_btn;
 	t->drawn_press = t->press_btn;
 	t->drawn_max = t->maximized;
+	t->drawn_snap = t->snap;
 	free(t->title_text);
 	t->title_text = strdup(title);
 	draw_title(t, g->width);
+}
+
+/* ---- Alt+Tab switcher, Win11 look: blurred-free acrylic panel, one card per
+ * window (app tile + title), the chosen one ringed in the accent color ---- */
+#define SW_CW 176
+#define SW_CH 132
+#define SW_GAP 8
+#define SW_PAD 16
+
+static uint32_t sw_tile_color(const char *s) {
+	/* same palette and hash as the taskbar tiles, so a window keeps its color */
+	static const uint32_t pal[] = { 0xff0067c0, 0xff8a3ffc, 0xff107c10, 0xffc239b3,
+		0xffca5010, 0xff038387, 0xff5c2e91, 0xffb4009e };
+	uint32_t h = 5381;
+	for (; s && *s; s++) h = h * 33 + (unsigned char)*s;
+	return pal[h % 8];
+}
+
+void switcher_hide(struct xde_server *server) {
+	if (server->switcher) wlr_scene_node_destroy(&server->switcher->node);
+	server->switcher = NULL;
+}
+
+void switcher_draw(struct xde_server *server, struct wlr_box *on) {
+	struct xde_theme *th = &server->theme;
+	if (!server->font_big) {
+		const char *d = getenv("XDE_DATA_DIR");
+		server->font_big = paint_font(d ? d : XDE_DATADIR, "pixelsize=28:weight=semibold");
+	}
+	int n = server->sw_n;
+	int maxn = (on->width - 2 * SW_PAD - 64) / (SW_CW + SW_GAP);
+	if (maxn < 1) maxn = 1;
+	int first = 0, shown = n < maxn ? n : maxn;
+	if (server->sw_sel >= shown) first = server->sw_sel - shown + 1;
+	int W = 2 * SW_PAD + shown * SW_CW + (shown - 1) * SW_GAP, H = 2 * SW_PAD + SW_CH;
+	struct pixbuf *pb = pixbuf_create(W, H);
+	struct canvas c = { pb->data, W, H };
+	paint_rrect(&c, 0, 0, W, H, 8, premul(th->menu_border, 1));
+	paint_rrect(&c, 1, 1, W - 2, H - 2, 7, premul(th->menu_bg, 0.97f));
+	for (int i = 0; i < shown; i++) {
+		struct xde_toplevel *t = server->sw_list[first + i];
+		int x = SW_PAD + i * (SW_CW + SW_GAP), y = SW_PAD;
+		bool sel = first + i == server->sw_sel;
+		if (sel) {
+			paint_rrect(&c, x - 3, y - 3, SW_CW + 6, SW_CH + 6, 9, premul(th->accent, 1));
+			paint_rrect(&c, x, y, SW_CW, SW_CH, 6, premul(th->menu_bg, 1));
+		}
+		paint_rrect(&c, x + 2, y + 2, SW_CW - 4, SW_CH - 4, 5, premul(sel ? th->menu_sel : th->menu_field, 1));
+		const char *app = t->xdg_toplevel->app_id ? t->xdg_toplevel->app_id : "";
+		const char *title = t->xdg_toplevel->title ? t->xdg_toplevel->title : app;
+		/* app tile with its initial, like the taskbar */
+		int ts = 56, tx = x + (SW_CW - ts) / 2, ty = y + 18;
+		char letter[8] = "?";
+		const char *src = *app ? app : title;
+		const char *dot = strrchr(src, '.');
+		if (dot && dot[1]) src = dot + 1;
+		paint_rrect(&c, tx, ty, ts, ts, 12, premul(sw_tile_color(src), t->minimized ? 0.55f : 1));
+		if (*src) { letter[0] = (*src >= 'a' && *src <= 'z') ? *src - 32 : *src; letter[1] = 0; }
+		int lw = paint_text_width(server->font_big, letter);
+		paint_text(&c, server->font_big, letter, tx + (ts - lw) / 2, ty + ts / 2 + 10, tx + ts, 0xffffffff);
+		/* title, cut with an ellipsis to fit the card */
+		char buf[256];
+		snprintf(buf, sizeof(buf), "%s", title);
+		int maxw = SW_CW - 20;
+		if (paint_text_width(server->font, buf) > maxw) {
+			size_t len = strlen(buf);
+			while (len > 1 && paint_text_width(server->font, buf) > maxw - 10) {
+				do len--; while (len > 0 && ((unsigned char)buf[len] & 0xc0) == 0x80);
+				buf[len] = 0;
+			}
+			strncat(buf, "…", sizeof(buf) - strlen(buf) - 1);
+		}
+		int tw = paint_text_width(server->font, buf);
+		paint_text(&c, server->font, buf, x + (SW_CW - tw) / 2, y + SW_CH - 24, x + SW_CW - 8,
+			premul(t->minimized ? th->bar_fg2 : th->bar_fg, 1));
+	}
+	switcher_hide(server);
+	server->switcher = wlr_scene_buffer_create(server->layer_tree[3], &pb->base);
+	wlr_buffer_drop(&pb->base);
+	wlr_scene_node_set_position(&server->switcher->node,
+		on->x + (on->width - W) / 2, on->y + (on->height - H) / 2);
 }
