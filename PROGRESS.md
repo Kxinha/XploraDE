@@ -130,3 +130,14 @@ container.
 - Problemas achados: o mock não seta ActiveAccessPoint (agora cai no SpecificObject da conexão ativa), entrada de AP reaproveitada guardava "ativo" velho, cabeçalho VPN sobrepunha a lista, e o mock emite sinal a cada chamada, o que fazia a barra girar em loop (agora só conta interfaces do NM e de propriedades).
 - Medição (mediana de 3): Xplora DE 21242 / 20435 KB, 0 ticks, 2 threads, barra em 28 ms. IceWM + Xorg 58520 / 56601 KB, 2 ticks, 4 threads, 39 ms. (bench sem barramento de sistema, rede desligada lá.)
 - Próximo: 2.6 Backend do xdg-desktop-portal (screenshot e screencast via PipeWire).
+
+## 2.6 Backend do xdg-desktop-portal (feito 2026-12-12)
+- Novo binário xde-portal (src/portal/portal.c, libexec), nome org.freedesktop.impl.portal.desktop.xde, com xde.portal, xde-portals.conf e serviço D-Bus de ativação. Liga só quando um app pede e sai sozinho após 30 s sem uso, então a sessão parada não paga nada por ele. Uma thread só (wayland + sd-bus + loop do PipeWire no mesmo poll).
+- Screenshot: wlr-screencopy de todas as telas, montadas na posição do layout, PNG em Imagens/Screenshots ("Captura de tela DATA.png"), devolve a uri.
+- ScreenCast: CreateSession, SelectSources, Start, Session.Close. Stream de vídeo PipeWire (BGRx/BGRA, até 60 fps) que manda o primeiro quadro na hora e depois só quando a tela muda (copy_with_damage), então tela parada = 0 CPU. Cursor embutido ou escondido. Só monitores por enquanto (janela individual fica pra depois).
+- Com 2 ou mais telas aparece um seletor estilo Win11 (cartão em cada tela, a de baixo do mouse fica com borda accent, clique escolhe, Esc cancela).
+- Access: o frontend exige um impl de Access pro screenshot, então fiz um diálogo Win11 (Permitir / Negar, Enter/Esc).
+- Testes contra o xdg-desktop-portal oficial no container, com um cliente que faz o papel do app (pega o fd via OpenPipeWireRemote e lê quadros com gst pipewiresrc): t26-portal.sh 10/10, t26b-pick.sh 5/5. Suíte inteira passa.
+- Medição: sessão parada Xplora DE 21145 / 20326 KB, 0 ticks, 2 threads, 29 ms. IceWM + Xorg 59649 / 57797 KB, 2 ticks, 4 threads, 40 ms. xde-portal quando vivo: 4,7 MB PSS parado, 6,7 MB transmitindo.
+- Pendente: escolher janela individual (source type WINDOW), restore_data/persist, teste com OBS/Chrome/Discord reais fica pra quando rodar na máquina.
+- Próximo: 2.7 Atalhos estilo Windows.
