@@ -530,6 +530,7 @@ static void menu_open(void) {
 
 void menu_close(void) {
 	if (!m.open) return;
+	if (b.ptr_surf == m.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(m.ls);
 	wl_surface_destroy(m.surf);
 	m.ls = NULL;

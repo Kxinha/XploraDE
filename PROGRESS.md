@@ -65,12 +65,33 @@
 - Debt: app icons are still letter tiles. Real icons need PNG + SVG decoding of the icon
   theme (plan: rasterize once into $XDG_RUNTIME_DIR cache); no key repeat in the search box.
 
+### 2.1 Notifications (2026-12-12)
+- org.freedesktop.Notifications (spec 1.3, verified at specifications.freedesktop.org/notification)
+  served from the xde-bar process with sd-bus (libsystemd, no threads, fd in the bar poll loop).
+  Methods Notify/GetCapabilities (actions, body)/CloseNotification/GetServerInformation,
+  signals NotificationClosed (1 expired, 2 dismissed, 3 CloseNotification) and ActionInvoked.
+- Toasts: one overlay layer surface bottom right (12 px margins, above the bar), 364 px wide,
+  up to 3 stacked newest at the bottom, app tile + name, summary semibold, body wrapped to 3
+  lines with ellipsis, up to 3 action buttons, close X, accent border for critical.
+  -1 timeout = 5 s (critical never), 0 = never; replaces_id updates in place; hover pauses
+  expiry (+2 s grace after leave); click on body sends "default" when offered.
+  Surface exists only while toasts are visible; one timerfd for the nearest expiry.
+- If no session bus or the name is taken, the bar just runs without notifications.
+- Bug fixed during testing: surface size not reset on destroy, so the next toast never
+  committed. Clears b.ptr_surf when menu/toast surfaces die.
+- Tests: t21-notify.sh 14/14 (notify-send, gdbus, dbus-monitor); screenshots 3 themes OK.
+- Bench now starts a session dbus-daemon for both sides, counted in neither.
+  xde+bar 20.6 MB idle / 19.5 MB with 3 windows (+1.9% vs 1.5), 0 ticks, 2 threads, 29 ms.
+  IceWM+Xorg 58.4 / 56.1 MB, 3 ticks, 4 threads, 41 ms (and IceWM has no notification
+  daemon at all; a real IceWM session would add dunst or similar).
+
 ## Notes / problems
 - Clicks land on a window's invisible CSD resize border, so test points must be well inside the visible area.
 
 ## Next
-2.1 Notifications: org.freedesktop.Notifications server (spec 1.2) on the session bus,
-toolkit-free layer-shell popups (Win11 toast look, bottom right above the bar), actions,
-expire timeouts, replaces_id, CloseNotification + NotificationClosed/ActionInvoked signals.
-Decide process: inside xde-bar (sd-bus or libdbus) vs separate daemon; measure both.
-Test with notify-send + gdbus in the container (dbus-daemon --session).
+2.2 Volume + output switching via PipeWire/WirePlumber: speaker icon in the bar (right side,
+before the clock), Win11 quick settings flyout with a volume slider and output picker,
+OSD on volume keys. Prefer talking to PipeWire directly (libpipewire) only while the flyout
+is open; idle path must stay 0 CPU and no extra threads (pw_thread_loop is a thread, so use
+pw_loop fd inside the bar poll loop). Test with pipewire + wireplumber + null sinks in the
+container.
