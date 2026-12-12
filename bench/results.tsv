@@ -28,3 +28,5 @@ date	step	session	pss0_kb	pss3_kb	idle_ticks_60s	threads	startup_ms	note
 2026-12-12	3.2	icewm	55179	53342	2	4	40	 procs=Xorg,icewm,icewm-session, runs=3
 2026-12-12	3.3	xde	20909	20127	0	2	29	 procs=xde,xde-bar, runs=3
 2026-12-12	3.3	icewm	54895	53058	2	4	40	 procs=Xorg,icewm,icewm-session, runs=3
+2026-12-12	3.4	xde	20823	20183	0	2	29	 procs=xde,xde-bar, runs=3
+2026-12-12	3.4	icewm	54887	53140	1	4	39	 procs=Xorg,icewm,icewm-session, runs=3

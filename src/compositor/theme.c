@@ -21,6 +21,7 @@ void theme_load(struct xde_server *server) {
 		wlr_scene_rect_set_color(server->bg, col);
 	}
 	wallpaper_update(server, true);
+	if (server->tearing_mgr) game_config(server);
 	struct xde_toplevel *tl;
 	wl_list_for_each(tl, &server->all_toplevels, all_link) {
 		tl->title_w = -1; /* force redraw */
