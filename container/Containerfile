@@ -1,0 +1,5 @@
+FROM docker.io/library/archlinux:latest
+RUN pacman -Syu --noconfirm --needed base-devel meson ninja pkgconf git \
+      wlroots0.20 wayland wayland-protocols pixman libxkbcommon libinput \
+      fcft harfbuzz foot grim python procps-ng ttf-dejavu \
+ && pacman -Scc --noconfirm
