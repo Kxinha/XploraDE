@@ -1,6 +1,24 @@
 #include <signal.h>
 #include "xde.h"
 
+void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface) {
+	struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
+	if (!surface) {
+		wlr_seat_keyboard_notify_clear_focus(server->seat);
+	} else if (kb) {
+		wlr_seat_keyboard_notify_enter(server->seat, surface,
+			kb->keycodes, kb->num_keycodes, &kb->modifiers);
+	} else {
+		wlr_seat_keyboard_notify_enter(server->seat, surface, NULL, 0, NULL);
+	}
+}
+
+void xde_kb_restore(struct xde_server *server) {
+	server->layer_kb = NULL;
+	xde_kb_enter(server, server->focused ?
+		server->focused->xdg_toplevel->base->surface : NULL);
+}
+
 static void focus_toplevel(struct xde_toplevel *toplevel) {
 	if (toplevel == NULL) {
 		return;
@@ -18,8 +36,10 @@ static void focus_toplevel(struct xde_toplevel *toplevel) {
 	wl_list_remove(&toplevel->link);
 	wl_list_insert(&server->toplevels, &toplevel->link);
 	if (prev == toplevel) {
+		if (server->layer_kb) xde_kb_restore(server); /* click a window closes the menu */
 		return;
 	}
+	server->layer_kb = NULL;
 	if (prev) {
 		wlr_xdg_toplevel_set_activated(prev->xdg_toplevel, false);
 		if (prev->ftl) wlr_foreign_toplevel_handle_v1_set_activated(prev->ftl, false);
@@ -131,7 +151,7 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 }
 
 static void server_new_keyboard(struct xde_server *server,
-		struct wlr_input_device *device) {
+		struct wlr_input_device *device, bool own_keymap) {
 	struct wlr_keyboard *wlr_keyboard = wlr_keyboard_from_input_device(device);
 
 	struct xde_keyboard *keyboard = calloc(1, sizeof(*keyboard));
@@ -144,7 +164,7 @@ static void server_new_keyboard(struct xde_server *server,
 	struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL,
 		XKB_KEYMAP_COMPILE_NO_FLAGS);
 
-	wlr_keyboard_set_keymap(wlr_keyboard, keymap);
+	if (!own_keymap) wlr_keyboard_set_keymap(wlr_keyboard, keymap);
 	xkb_keymap_unref(keymap);
 	xkb_context_unref(context);
 	wlr_keyboard_set_repeat_info(wlr_keyboard, 25, 600);
@@ -172,6 +192,15 @@ static void server_new_pointer(struct xde_server *server,
 	wlr_cursor_attach_input_device(server->cursor, device);
 }
 
+static void server_new_vkbd(struct wl_listener *listener, void *data) {
+	struct xde_server *server = wl_container_of(listener, server, new_vkbd);
+	struct wlr_virtual_keyboard_v1 *vk = data;
+	server_new_keyboard(server, &vk->keyboard.base, true);
+	/* The focused client must learn the new keymap. */
+	if (server->layer_kb) xde_kb_enter(server, server->layer_kb);
+	else if (server->focused) xde_kb_enter(server, server->focused->xdg_toplevel->base->surface);
+}
+
 static void server_new_input(struct wl_listener *listener, void *data) {
 	/* This event is raised by the backend when a new input device becomes
 	 * available. */
@@ -180,7 +209,7 @@ static void server_new_input(struct wl_listener *listener, void *data) {
 	struct wlr_input_device *device = data;
 	switch (device->type) {
 	case WLR_INPUT_DEVICE_KEYBOARD:
-		server_new_keyboard(server, device);
+		server_new_keyboard(server, device, false);
 		break;
 	case WLR_INPUT_DEVICE_POINTER:
 		server_new_pointer(server, device);
@@ -191,11 +220,10 @@ static void server_new_input(struct wl_listener *listener, void *data) {
 	/* We need to let the wlr_seat know what our capabilities are, which is
 	 * communiciated to the client. In TinyWL we always have a cursor, even if
 	 * there are no pointer devices, so we always include that capability. */
-	uint32_t caps = WL_SEAT_CAPABILITY_POINTER;
-	if (!wl_list_empty(&server->keyboards)) {
-		caps |= WL_SEAT_CAPABILITY_KEYBOARD;
-	}
-	wlr_seat_set_capabilities(server->seat, caps);
+	/* Always both: virtual keyboards and hotplug come and go, and clients
+	 * that lose wl_keyboard rarely rebind it. */
+	wlr_seat_set_capabilities(server->seat,
+		WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
 }
 
 static void seat_request_cursor(struct wl_listener *listener, void *data) {
@@ -482,6 +510,8 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 		if (edges && event->button == 0x110) {
 			focus_toplevel(et);
 			begin_interactive(et, XDE_CURSOR_RESIZE, edges);
+		} else if (server->layer_kb) {
+			xde_kb_restore(server); /* click on the desktop closes the menu */
 		}
 		return;
 	}
@@ -1294,6 +1324,9 @@ int main(int argc, char *argv[]) {
 	server.bg = wlr_scene_rect_create(&server.scene->tree, 16384, 16384, bgc);
 	layers_init(&server);
 	server.ftl_mgr = wlr_foreign_toplevel_manager_v1_create(server.wl_display);
+	server.vkbd_mgr = wlr_virtual_keyboard_manager_v1_create(server.wl_display);
+	server.new_vkbd.notify = server_new_vkbd;
+	wl_signal_add(&server.vkbd_mgr->events.new_virtual_keyboard, &server.new_vkbd);
 	deco_init(&server);
 	theme_watch(&server);
 	server.xdg_shell = wlr_xdg_shell_create(server.wl_display, 3);
@@ -1350,7 +1383,7 @@ int main(int argc, char *argv[]) {
 	server.seat = wlr_seat_create(server.wl_display, "seat0");
 	/* There is always a cursor; advertise the pointer even before a mouse shows up
 	 * (headless tests, hotplugged mice) so shell clients bind wl_pointer. */
-	wlr_seat_set_capabilities(server.seat, WL_SEAT_CAPABILITY_POINTER);
+	wlr_seat_set_capabilities(server.seat, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
 	server.request_cursor.notify = seat_request_cursor;
 	wl_signal_add(&server.seat->events.request_set_cursor,
 			&server.request_cursor);
@@ -1399,11 +1432,13 @@ int main(int argc, char *argv[]) {
 	const char *bar = getenv("XDE_BAR");
 	if (!bar) bar = "xde-bar";
 	if (*bar && strcmp(bar, "none") != 0 && fork() == 0) {
+		signal(SIGCHLD, SIG_DFL); /* SIG_IGN would be inherited by every app */
 		execlp(bar, bar, (void *)NULL);
 		_exit(127);
 	}
 	if (startup_cmd) {
 		if (fork() == 0) {
+			signal(SIGCHLD, SIG_DFL);
 			execl("/bin/sh", "/bin/sh", "-c", startup_cmd, (void *)NULL);
 		}
 	}
@@ -1422,6 +1457,7 @@ int main(int argc, char *argv[]) {
 
 	wl_list_remove(&server.new_decoration.link);
 	wl_list_remove(&server.new_layer_surface.link);
+	wl_list_remove(&server.new_vkbd.link);
 	wl_list_remove(&server.new_xdg_toplevel.link);
 	wl_list_remove(&server.new_xdg_popup.link);
 

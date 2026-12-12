@@ -6,3 +6,5 @@ date	step	session	pss0_kb	pss3_kb	idle_ticks_60s	threads	startup_ms	note
 2026-12-12	1.3	icewm	57501	54761	1	4	38	Win11 SSD + themes, fcft font loaded procs=Xorg,icewm,icewm-session, runs=3
 2026-12-12	1.4	xde	19894	18673	0	2	28	bar xde-bar counted procs=xde,xde-bar, runs=3
 2026-12-12	1.4	icewm	57551	54896	2	4	37	bar xde-bar counted procs=Xorg,icewm,icewm-session, runs=3
+2026-12-12	1.5	xde	20238	18934	0	2	28	start menu in xde-bar (lazy, freed on close) procs=xde,xde-bar, runs=3
+2026-12-12	1.5	icewm	60782	58303	1	4	38	start menu in xde-bar (lazy, freed on close) procs=Xorg,icewm,icewm-session, runs=3

@@ -40,6 +40,7 @@
 #include "../common/themefile.h"
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
+#include <wlr/types/wlr_virtual_keyboard_v1.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 
 #define XDE_TITLE_H 32
@@ -109,6 +110,9 @@ struct xde_server {
 	struct wlr_scene_tree *windows;
 	struct wlr_layer_shell_v1 *layer_shell;
 	struct wl_listener new_layer_surface;
+	struct wlr_surface *layer_kb; /* layer surface holding keyboard focus (Start menu) */
+	struct wlr_virtual_keyboard_manager_v1 *vkbd_mgr;
+	struct wl_listener new_vkbd;
 	struct wl_list layers;
 	struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;
 	double press_x, press_y;
@@ -199,6 +203,9 @@ void theme_load(struct xde_server *server);
 void theme_watch(struct xde_server *server);
 /* layers.c */
 void layers_init(struct xde_server *server);
+void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface);
+/* Give the keyboard back to the focused window (layer surface lost it). */
+void xde_kb_restore(struct xde_server *server);
 void layers_arrange(struct xde_output *output);
 struct xde_output *output_for(struct xde_server *server, struct wlr_output *wo);
 /* xde.c */

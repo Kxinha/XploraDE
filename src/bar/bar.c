@@ -12,58 +12,13 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/input-event-codes.h>
-#include <wayland-client.h>
-#include "wlr-layer-shell-unstable-v1-client-protocol.h"
-#include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
-#include "../common/paint.h"
-#include "../common/themefile.h"
+#include "shell.h"
 
 #ifndef XDE_DATADIR
 #define XDE_DATADIR "/usr/share/xplora-de"
 #endif
 
-#define BAR_H 48
-#define TILE 40
-#define GAP 4
-#define MAXWIN 64
-
-struct win {
-	struct zwlr_foreign_toplevel_handle_v1 *h;
-	char *title, *app_id;
-	bool activated, minimized, pending_activated, pending_minimized;
-};
-
-struct buf {
-	struct wl_buffer *wl;
-	uint32_t *px;
-	size_t size;
-	bool busy;
-	int w;
-};
-
-static struct {
-	struct wl_display *dpy;
-	struct wl_compositor *comp;
-	struct wl_shm *shm;
-	struct wl_seat *seat;
-	struct wl_pointer *ptr;
-	struct zwlr_layer_shell_v1 *ls;
-	struct zwlr_foreign_toplevel_manager_v1 *ftl;
-	struct wl_surface *surf;
-	struct zwlr_layer_surface_v1 *lsurf;
-	struct buf bufs[2];
-	int w, h;
-	bool configured, dirty, frame_pending;
-	struct win wins[MAXWIN];
-	int nwin;
-	int hover, press; /* item index: -1 none, 0 start, 1..n windows, 1000 clock */
-	double px, py;
-	struct xde_theme theme;
-	struct fcft_font *font, *font_big;
-	char conf[512], confdir[512];
-	const char *datadir;
-	char clock_l1[16], clock_l2[32];
-} b = { .hover = -1, .press = -1 };
+struct bar_state b = { .hover = -1, .press = -1 };
 
 /* ---------- shm buffers ---------- */
 
@@ -72,27 +27,37 @@ static void buf_release(void *data, struct wl_buffer *wl) {
 }
 static const struct wl_buffer_listener buf_listener = { .release = buf_release };
 
-static struct buf *get_buf(void) {
+static void buf_drop(struct buf *x) {
+	if (!x->wl) return;
+	wl_buffer_destroy(x->wl);
+	munmap(x->px, x->size);
+	x->wl = NULL;
+}
+
+void shm_bufs_free(struct buf bufs[2]) {
+	buf_drop(&bufs[0]);
+	buf_drop(&bufs[1]);
+}
+
+struct buf *shm_buf(struct buf bufs[2], int w, int h) {
 	for (int i = 0; i < 2; i++) {
-		struct buf *x = &b.bufs[i];
+		struct buf *x = &bufs[i];
 		if (x->busy) continue;
-		if (x->wl && x->w == b.w) return x;
-		if (x->wl) {
-			wl_buffer_destroy(x->wl);
-			munmap(x->px, x->size);
-			x->wl = NULL;
-		}
-		int stride = b.w * 4;
-		x->size = (size_t)stride * b.h;
-		int fd = memfd_create("xde-bar", MFD_CLOEXEC);
-		if (fd < 0 || ftruncate(fd, x->size) < 0) return NULL;
+		if (x->wl && x->w == w && x->h == h) return x;
+		buf_drop(x);
+		int stride = w * 4;
+		x->size = (size_t)stride * h;
+		int fd = memfd_create("xde-shell", MFD_CLOEXEC);
+		if (fd < 0) return NULL;
+		if (ftruncate(fd, x->size) < 0) { close(fd); return NULL; }
 		x->px = mmap(NULL, x->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 		struct wl_shm_pool *pool = wl_shm_create_pool(b.shm, fd, x->size);
-		x->wl = wl_shm_pool_create_buffer(pool, 0, b.w, b.h, stride, WL_SHM_FORMAT_ARGB8888);
+		x->wl = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
 		wl_shm_pool_destroy(pool);
 		close(fd);
 		wl_buffer_add_listener(x->wl, &buf_listener, x);
-		x->w = b.w;
+		x->w = w;
+		x->h = h;
 		return x;
 	}
 	return NULL;
@@ -124,7 +89,7 @@ static int item_at(double x, double y) {
 	return -1;
 }
 
-static uint32_t tile_color(const char *s) {
+uint32_t tile_color(const char *s) {
 	static const uint32_t pal[] = { 0xff0067c0, 0xff8a3ffc, 0xff107c10, 0xffc239b3,
 		0xffca5010, 0xff038387, 0xff5c2e91, 0xffb4009e };
 	uint32_t hsh = 5381;
@@ -154,18 +119,23 @@ static void draw_start(struct canvas *c, int x, int y) {
 	paint_line(c, cx - d, cy + d, cx + d, cy - d, 2.2f, 0xffffffff);
 }
 
-static void draw_app(struct canvas *c, struct win *w, int x, int y) {
-	const char *id = w->app_id && *w->app_id ? w->app_id : (w->title ? w->title : "?");
-	/* Last dotted component reads best (org.kde.dolphin -> dolphin). */
-	const char *base = strrchr(id, '.');
-	base = base && base[1] ? base + 1 : id;
-	paint_rrect(c, x + 8, y + 8, 24, 24, 5, tile_color(base));
+void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name) {
+	const char *base = strrchr(name, '.');
+	base = base && base[1] ? base + 1 : name;
+	paint_rrect(c, x, y, size, size, size * 5 / 24.0f, tile_color(base));
 	char letter[8] = {0};
 	unsigned char ch = (unsigned char)base[0];
 	letter[0] = (ch >= 'a' && ch <= 'z') ? ch - 32 : (ch ? ch : '?');
-	int lw = paint_text_width(b.font_big, letter);
-	int asc = b.font_big ? b.font_big->ascent : 12;
-	paint_text(c, b.font_big, letter, x + 20 - lw / 2, y + 20 + asc / 2 - 1, c->w, 0xffffffff);
+	struct fcft_font *f = size >= 28 ? b.font_big : b.font;
+	int lw = paint_text_width(f, letter);
+	int asc = f ? f->ascent : 12;
+	paint_text(c, f, letter, x + (size - lw) / 2, y + size / 2 + asc / 2 - 1, c->w, 0xffffffff);
+}
+
+static void draw_app(struct canvas *c, struct win *w, int x, int y) {
+	/* Last dotted component reads best (org.kde.dolphin -> dolphin). */
+	const char *id = w->app_id && *w->app_id ? w->app_id : (w->title ? w->title : "?");
+	draw_letter_tile(c, x + 8, y + 8, 24, id);
 	/* Indicator pill: long accent when active, short grey when just open. */
 	int pw = w->activated ? 16 : 6;
 	paint_rrect(c, x + (TILE - pw) / 2, y + TILE - 3, pw, 3, 1.5f,
@@ -186,7 +156,7 @@ static const struct wl_callback_listener frame_listener = { .done = frame_done }
 static void draw(void) {
 	if (!b.configured || b.w <= 0) return;
 	if (b.frame_pending) { b.dirty = true; return; }
-	struct buf *x = get_buf();
+	struct buf *x = shm_buf(b.bufs, b.w, b.h);
 	if (!x) { b.dirty = true; return; }
 	struct canvas c = { x->px, b.w, b.h };
 	paint_fill(&c, 0, 0, b.w, b.h, premul(b.theme.bar_bg, 1));
@@ -296,14 +266,22 @@ static void set_hover(int i) {
 }
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
 		wl_fixed_t x, wl_fixed_t y) {
+	b.ptr_surf = s;
+	if (menu_owns(s)) { menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
 	set_hover(item_at(b.px, b.py));
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
+	b.ptr_surf = NULL;
+	if (menu_owns(s)) { menu_leave(); return; }
 	b.press = -1;
 	set_hover(-1);
 }
 static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
+		menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+		return;
+	}
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
 	set_hover(item_at(b.px, b.py));
 }
@@ -320,11 +298,16 @@ static void activate(int i) {
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 		uint32_t button, uint32_t state) {
 	if (button != BTN_LEFT) return;
+	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
+		menu_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
+		return;
+	}
 	int i = item_at(b.px, b.py);
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
 		b.press = i;
 	} else {
-		if (b.press == i) activate(i); /* Start (0) and clock arrive in 1.5 / later */
+		if (b.press == i && i == 0) menu_toggle();
+		else if (b.press == i) activate(i);
 		b.press = -1;
 	}
 	draw();
@@ -344,6 +327,10 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
 	if ((caps & WL_SEAT_CAPABILITY_POINTER) && !b.ptr) {
 		b.ptr = wl_seat_get_pointer(s);
 		wl_pointer_add_listener(b.ptr, &p_listener, NULL);
+	}
+	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !b.kbd) {
+		b.kbd = wl_seat_get_keyboard(s);
+		wl_keyboard_add_listener(b.kbd, &menu_kbd_listener, NULL);
 	}
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n) {}
@@ -465,7 +452,7 @@ int main(void) {
 					p += sizeof(*ie) + ie->len;
 				}
 			}
-			if (hit) { themefile_load(&b.theme, b.conf, b.datadir); draw(); }
+			if (hit) { themefile_load(&b.theme, b.conf, b.datadir); draw(); menu_redraw(); }
 		}
 	}
 	return 0;
