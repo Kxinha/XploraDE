@@ -150,3 +150,13 @@ container.
 - Bug achado: o teclado virtual que segura o Alt pode sumir antes de soltar (agora conta como escolher). Win+D iterava a lista enquanto o foco reordenava (agora usa uma cópia).
 - Medição: Xplora DE 20960 / 20235 KB, 0 ticks, 2 threads, 29 ms. IceWM + Xorg 59483 / 57562 KB, 2 ticks, 4 threads, 39 ms.
 - Fase 2 completa. Próximo: 3.1 Tela de bloqueio (ext-session-lock-v1 + PAM, continua bloqueada se o shell crashar).
+
+## 3.1 Tela de bloqueio (feito 2026-12-12)
+- Compositor implementa ext-session-lock-v1 (src/compositor/lock.c). Ao bloquear, uma capa opaca cobre todas as telas acima de tudo, foco sai das janelas, teclado e clique só chegam nas superfícies do bloqueio. Segundo bloqueador é recusado.
+- Se o bloqueador morrer sem desbloquear (crash, kill -9), a sessão CONTINUA bloqueada e o compositor relança XDE_LOCKER (padrão xde-lock) no máximo 1 vez por segundo. Crash da barra não afeta nada.
+- Novo cliente xde-lock (src/lock/lock.c, sem toolkit): tela Win11 com relógio grande e data em português, qualquer tecla ou clique leva ao cartão de entrada (avatar, nome, campo Senha, botão seta), "A senha está incorreta", Esc volta. PAM pelo serviço xde-lock (data/pam/xde-lock, include system-auth), senha apagada com explicit_bzero. Win+L bloqueia. Telas plugadas durante o bloqueio ganham superfície.
+- Container ganhou usuário tester (uid 1000, senha de teste) e /etc/pam.d/xde-lock.
+- Teste t31-lock.sh 12/12 (tecla e clique não vazam, senha errada segue bloqueado, kill -9 do bloqueador segue bloqueado, relança, barra morta segue bloqueado, senha certa libera e janela recebe o teclado de volta). Suíte inteira passa.
+- Bug achado: o shutdown abortava por listener do lock manager ainda ligado (removido no fim).
+- Medição: Xplora DE 20687 / 19956 KB, 0 ticks, 2 threads, 29 ms. IceWM + Xorg 55138 / 53293 KB, 2 ticks, 4 threads, 39 ms. xde-lock só existe enquanto bloqueado.
+- Próximo: 3.2 Bluetooth (BlueZ com agente de pareamento).

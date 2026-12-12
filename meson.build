@@ -32,7 +32,7 @@ add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
 cc = meson.get_compiler('c')
 executable('xde',
   'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c',
-  'src/compositor/layers.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
+  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
   dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libdrm'), cc.find_library('m')],
   install: true)
@@ -54,3 +54,13 @@ configure_file(input: 'data/portal/org.freedesktop.impl.portal.desktop.xde.servi
   install_dir: get_option('datadir') / 'dbus-1/services')
 install_data('data/portal/xde.portal', install_dir: get_option('datadir') / 'xdg-desktop-portal/portals')
 install_data('data/portal/xde-portals.conf', install_dir: get_option('datadir') / 'xdg-desktop-portal')
+sl_xml = wl_protocol_dir / 'staging/ext-session-lock/ext-session-lock-v1.xml'
+proto_lock = [custom_target('ext-session-lock-client.h', input: sl_xml, output: 'ext-session-lock-v1-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+  custom_target('ext-session-lock.c', input: sl_xml, output: 'ext-session-lock-v1-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
+executable('xde-lock', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', proto_lock,
+  dependencies: [dependency('wayland-client'), xkb, dependency('pam'), dependency('pixman-1'),
+    dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],
+  install: true)
+install_data('data/pam/xde-lock', install_dir: get_option('sysconfdir') / 'pam.d')

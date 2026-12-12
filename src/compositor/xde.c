@@ -3,6 +3,8 @@
 #include "xde.h"
 
 void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface) {
+	/* locked: nothing but the lock screen may ever get the keyboard */
+	if (server->locked && surface && !xde_lock_surface(surface)) return;
 	struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
 	if (!surface) {
 		wlr_seat_keyboard_notify_clear_focus(server->seat);
@@ -16,6 +18,7 @@ void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface) {
 
 void xde_kb_restore(struct xde_server *server) {
 	server->layer_kb = NULL;
+	if (server->locked) return;
 	xde_kb_enter(server, server->focused ?
 		server->focused->xdg_toplevel->base->surface : NULL);
 }
@@ -25,6 +28,7 @@ static void focus_toplevel(struct xde_toplevel *toplevel) {
 		return;
 	}
 	struct xde_server *server = toplevel->server;
+	if (server->locked) return;
 	struct wlr_seat *seat = server->seat;
 	struct xde_toplevel *prev = server->focused;
 	if (toplevel->minimized) {
@@ -269,6 +273,10 @@ static void keyboard_handle_key(
 	uint32_t mods = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
 
 	bool handled = false;
+	if (server->locked) {
+		server->super_tap = false;
+		goto pass; /* keyboard focus is only ever a lock surface now */
+	}
 	/* Super alone (pressed and released with nothing in between) opens Start */
 	for (int i = 0; i < nsyms; i++) {
 		if (!is_super(syms[i])) continue;
@@ -312,6 +320,7 @@ static void keyboard_handle_key(
 					const char *fm = getenv("XDE_FILES");
 					spawn(fm && *fm ? fm : "xplora");
 				} else if (k == XKB_KEY_d || k == XKB_KEY_D) show_desktop(server);
+				else if (k == XKB_KEY_l || k == XKB_KEY_L) xde_lock_now(server);
 				else if (k == XKB_KEY_Left || k == XKB_KEY_Right || k == XKB_KEY_Up || k == XKB_KEY_Down)
 					win_shortcut(server, k);
 				else if (k == XKB_KEY_a || k == XKB_KEY_A) bar_send("qs\n");
@@ -604,6 +613,7 @@ static void process_cursor_resize(struct xde_server *server) {
 }
 
 static void process_cursor_motion(struct xde_server *server, uint32_t time) {
+	if (server->locked) { xde_lock_pointer(server, time); return; }
 	if (server->cursor_mode == XDE_CURSOR_MOVE) {
 		process_cursor_move(server);
 		return;
@@ -669,6 +679,11 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	struct wlr_pointer_button_event *event = data;
 	bool pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
 	double cx = server->cursor->x, cy = server->cursor->y;
+	if (server->locked) { /* only the lock screen, no window tricks */
+		reset_cursor_mode(server);
+		wlr_seat_pointer_notify_button(server->seat, event->time_msec, event->button, event->state);
+		return;
+	}
 
 	if (!pressed) {
 		if (server->btn_win) { /* click completes only if released on the same button */
@@ -821,6 +836,7 @@ static void output_destroy(struct wl_listener *listener, void *data) {
 static void layout_change(struct wl_listener *listener, void *data) {
 	struct xde_server *server = wl_container_of(listener, server, layout_change);
 	if (wl_list_empty(&server->outputs)) return;
+	xde_lock_layout(server);
 	struct xde_output *xo;
 	wl_list_for_each(xo, &server->outputs, link) {
 		struct wlr_box full;
@@ -1375,6 +1391,7 @@ static void ctl_dump(struct xde_server *server, const char *path) {
 			ob.width, ob.height);
 	}
 	fprintf(f, "cursor\t%.0f\t%.0f\n", server->cursor->x, server->cursor->y);
+	fprintf(f, "lock\t%d\t%d\n", server->locked, server->lock != NULL);
 	fclose(f);
 	rename(tmp, path);
 }
@@ -1591,6 +1608,7 @@ int main(int argc, char *argv[]) {
 	float bgc[4] = {0, 0, 0, 1};
 	server.bg = wlr_scene_rect_create(&server.scene->tree, 16384, 16384, bgc);
 	layers_init(&server);
+	lock_init(&server); /* after the layers: its tree is the topmost */
 	server.ftl_mgr = wlr_foreign_toplevel_manager_v1_create(server.wl_display);
 	server.vkbd_mgr = wlr_virtual_keyboard_manager_v1_create(server.wl_display);
 	server.new_vkbd.notify = server_new_vkbd;
@@ -1741,6 +1759,8 @@ int main(int argc, char *argv[]) {
 	wl_list_remove(&server.request_set_selection.link);
 
 	wl_list_remove(&server.new_output.link);
+	wl_list_remove(&server.new_lock.link);
+	wl_event_source_remove(server.lock_timer);
 
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
