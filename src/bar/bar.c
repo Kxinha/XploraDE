@@ -268,18 +268,24 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 		wl_fixed_t x, wl_fixed_t y) {
 	b.ptr_surf = s;
 	if (menu_owns(s)) { menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
+	if (notify_owns(s)) { notify_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
 	set_hover(item_at(b.px, b.py));
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
 	b.ptr_surf = NULL;
 	if (menu_owns(s)) { menu_leave(); return; }
+	if (notify_owns(s)) { notify_leave(); return; }
 	b.press = -1;
 	set_hover(-1);
 }
 static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
 	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
 		menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+		return;
+	}
+	if (b.ptr_surf && notify_owns(b.ptr_surf)) {
+		notify_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 		return;
 	}
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
@@ -300,6 +306,10 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 	if (button != BTN_LEFT) return;
 	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
 		menu_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
+		return;
+	}
+	if (b.ptr_surf && notify_owns(b.ptr_surf)) {
+		notify_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
 		return;
 	}
 	int i = item_at(b.px, b.py);
@@ -414,7 +424,8 @@ int main(void) {
 	int ifd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
 	inotify_add_watch(ifd, b.confdir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
 
-	struct pollfd fds[3] = {
+	notify_init();
+	struct pollfd fds[5] = {
 		{ .fd = wl_display_get_fd(b.dpy), .events = POLLIN },
 		{ .fd = tfd, .events = POLLIN },
 		{ .fd = ifd, .events = POLLIN },
@@ -422,7 +433,8 @@ int main(void) {
 	for (;;) {
 		while (wl_display_prepare_read(b.dpy) != 0) wl_display_dispatch_pending(b.dpy);
 		if (wl_display_flush(b.dpy) < 0 && errno != EAGAIN) break;
-		if (poll(fds, 3, -1) < 0) {
+		int to = notify_pollfds(&fds[3]);
+		if (poll(fds, 5, to) < 0) {
 			wl_display_cancel_read(b.dpy);
 			if (errno == EINTR) continue;
 			break;
@@ -452,8 +464,14 @@ int main(void) {
 					p += sizeof(*ie) + ie->len;
 				}
 			}
-			if (hit) { themefile_load(&b.theme, b.conf, b.datadir); draw(); menu_redraw(); }
+			if (hit) {
+				themefile_load(&b.theme, b.conf, b.datadir);
+				draw();
+				menu_redraw();
+				notify_redraw();
+			}
 		}
+		notify_dispatch(&fds[3]);
 	}
 	return 0;
 }

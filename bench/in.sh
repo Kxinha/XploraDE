@@ -11,6 +11,8 @@ ticks(){ local t=0; for p in "${pids[@]}"; do v=$(awk '{print $14+$15}' /proc/$p
 thr(){ local t=0; for p in "${pids[@]}"; do t=$((t+$(ls /proc/$p/task 2>/dev/null|wc -l))); done; echo $t; }
 # session = every process that is not a test client, the bench shell or its tools
 collect(){ pids=(); for p in $(pgrep -u $(id -u) -x "$1"); do pids+=($p); done; }
+# Session bus for both sides (every real session has one); not counted in either.
+eval $(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SESSION_BUS_ADDRESS=/')
 if [ $S = xde ]; then
   export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDE_HEADLESS_SIZE=1280x720 XDE_DATA_DIR=/proj/data
   export XDE_BAR=/proj/build/xde-bar XDE_CTL=$XDG_RUNTIME_DIR/xde.ctl

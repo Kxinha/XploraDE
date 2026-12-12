@@ -73,4 +73,15 @@ void menu_button(bool pressed);
 void menu_redraw(void);
 extern const struct wl_keyboard_listener menu_kbd_listener;
 
+/* Notifications (notify.c) */
+struct pollfd;
+bool notify_init(void);
+int notify_pollfds(struct pollfd *p);
+void notify_dispatch(struct pollfd *p);
+bool notify_owns(struct wl_surface *s);
+void notify_motion(double x, double y);
+void notify_leave(void);
+void notify_button(bool pressed);
+void notify_redraw(void);
+
 #endif

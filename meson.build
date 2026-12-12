@@ -31,8 +31,8 @@ executable('xde',
   dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libdrm'), cc.find_library('m')],
   install: true)
-executable('xde-bar', 'src/bar/bar.c', 'src/bar/menu.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli,
-  dependencies: [dependency('wayland-client'), xkb, dependency('pixman-1'), dependency('fcft'),
+executable('xde-bar', 'src/bar/bar.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli,
+  dependencies: [dependency('wayland-client'), xkb, dependency('libsystemd'), dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), cc.find_library('m')],
   install: true)
 install_subdir('data/themes', install_dir: datadir)

@@ -1,5 +1,5 @@
 FROM docker.io/library/archlinux:latest
 RUN pacman -Syu --noconfirm --needed base-devel meson ninja pkgconf git \
       wlroots0.20 wayland wayland-protocols pixman libxkbcommon libinput \
-      fcft tllist harfbuzz foot grim python procps-ng ttf-dejavu icewm xorg-server xf86-video-dummy xorg-xinit xterm xorg-xprop wtype \
+      fcft tllist harfbuzz foot grim python procps-ng ttf-dejavu icewm xorg-server xf86-video-dummy xorg-xinit xterm xorg-xprop wtype libnotify \
  && pacman -Scc --noconfirm
