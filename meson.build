@@ -10,5 +10,14 @@ wayland_scanner = find_program('wayland-scanner')
 xdg_shell_xml = wl_protocol_dir / 'stable/xdg-shell/xdg-shell.xml'
 xdg_shell_h = custom_target('xdg-shell-protocol.h', input: xdg_shell_xml,
   output: 'xdg-shell-protocol.h', command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'])
-executable('xde', 'src/compositor/xde.c', xdg_shell_h,
-  dependencies: [wlroots, wayland_server, xkb], install: true)
+datadir = get_option('prefix') / get_option('datadir') / 'xplora-de'
+add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
+cc = meson.get_compiler('c')
+executable('xde',
+  'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c', xdg_shell_h,
+  dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
+    dependency('fontconfig'), dependency('libdrm'), cc.find_library('m')],
+  install: true)
+install_subdir('data/themes', install_dir: datadir)
+install_data('data/fonts/selawk.ttf', 'data/fonts/selawksb.ttf', 'data/fonts/OFL.txt',
+  install_dir: datadir / 'fonts')

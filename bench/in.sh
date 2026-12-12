@@ -12,7 +12,7 @@ thr(){ local t=0; for p in "${pids[@]}"; do t=$((t+$(ls /proc/$p/task 2>/dev/nul
 # session = every process that is not a test client, the bench shell or its tools
 collect(){ pids=(); for p in $(pgrep -u $(id -u) -x "$1"); do pids+=($p); done; }
 if [ $S = xde ]; then
-  export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDE_HEADLESS_SIZE=1280x720
+  export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDE_HEADLESS_SIZE=1280x720 XDE_DATA_DIR=/proj/data
   t0=$(ms); /proj/build/xde >/dev/null 2>&1 &
   until [ -S $XDG_RUNTIME_DIR/wayland-0 ]; do sleep 0.005; done; t1=$(ms)
   export WAYLAND_DISPLAY=wayland-0
