@@ -17,6 +17,8 @@
 #include <wlr/backend/multi.h>
 #include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_xdg_output_v1.h>
+#include <wlr/types/wlr_output_management_v1.h>
+#include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_cursor.h>
@@ -118,6 +120,11 @@ struct xde_server {
 	struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;
 	double press_x, press_y;
 	struct wlr_scene_rect *bg;
+	struct wlr_scene_tree *wall_tree;      /* wallpaper buffers, one per output */
+	char wall_path[512];                   /* loaded wallpaper ("" = flat color) */
+	struct wlr_output_manager_v1 *out_mgr;
+	struct wl_listener out_apply, out_test;
+	bool out_applying;
 	struct xde_toplevel *btn_win; /* title bar button being pressed */
 	char config_path[512];
 	uint32_t last_title_click;
@@ -235,6 +242,14 @@ void xde_kb_restore(struct xde_server *server);
 /* theme.c */
 void theme_load(struct xde_server *server);
 void theme_watch(struct xde_server *server);
+/* outputs.c: wlr-output-management (Settings > Tela) + saved monitor setup */
+void outputs_init(struct xde_server *server);
+void outputs_publish(struct xde_server *server);
+void outputs_restore(struct xde_server *server, struct wlr_output *wo, struct wlr_output_state *st,
+	int *x, int *y);
+void outputs_finish(struct xde_server *server);
+/* wallpaper.c: decoded once per change, scaled once per output, never live */
+void wallpaper_update(struct xde_server *server, bool reload);
 /* layers.c */
 void layers_init(struct xde_server *server);
 void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface);

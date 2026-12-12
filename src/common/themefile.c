@@ -103,6 +103,16 @@ void themefile_paths(char *dir, int dirlen, char *conf, int conflen) {
 	snprintf(conf, conflen, "%s/xde.conf", dir);
 }
 
+bool themefile_load_name(struct xde_theme *out, const char *datadir, const char *name) {
+	struct xde_theme t = fallback;
+	char path[512];
+	snprintf(path, sizeof(path), "%s/themes/%s.theme", datadir, name);
+	bool ok = themefile_read_kv(path, theme_kv, &t);
+	if (ok) snprintf(t.name, sizeof(t.name), "%s", name);
+	*out = t;
+	return ok;
+}
+
 void themefile_load(struct xde_theme *out, const char *conf, const char *datadir) {
 	char name[64];
 	themefile_conf_get(conf, "theme", name, sizeof(name), "win11-light");
@@ -120,3 +130,29 @@ void themefile_load(struct xde_theme *out, const char *conf, const char *datadir
 	*out = t;
 }
 
+
+/* Sets "key = value" in conf, keeping every other line (comments too).
+ * Written to a temp file and renamed: watchers see one IN_MOVED_TO. */
+bool themefile_conf_set(const char *conf, const char *key, const char *value) {
+	char tmp[600];
+	snprintf(tmp, sizeof(tmp), "%s.new", conf);
+	FILE *in = fopen(conf, "r"), *out = fopen(tmp, "w");
+	if (!out) { if (in) fclose(in); return false; }
+	bool done = false;
+	char line[1024];
+	size_t kl = strlen(key);
+	while (in && fgets(line, sizeof(line), in)) {
+		const char *p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		if (!strncmp(p, key, kl) && (p[kl] == ' ' || p[kl] == '\t' || p[kl] == '=')) {
+			if (!done) fprintf(out, "%s = %s\n", key, value);
+			done = true;
+			continue;
+		}
+		fputs(line, out);
+	}
+	if (!done) fprintf(out, "%s = %s\n", key, value);
+	if (in) fclose(in);
+	bool ok = fclose(out) == 0;
+	return ok && rename(tmp, conf) == 0;
+}

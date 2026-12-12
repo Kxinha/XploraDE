@@ -32,9 +32,9 @@ add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
 cc = meson.get_compiler('c')
 executable('xde',
   'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c',
-  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
+  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/compositor/outputs.c', 'src/compositor/wallpaper.c', 'src/common/image.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
   dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
-    dependency('fontconfig'), dependency('libdrm'), cc.find_library('m')],
+    dependency('fontconfig'), dependency('libdrm'), dependency('libpng'), dependency('libjpeg'), cc.find_library('m')],
   install: true)
 executable('xde-bar', 'src/bar/bar.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/bar/audio.c', 'src/bar/qs.c', 'src/bar/tray.c', 'src/bar/net.c', 'src/bar/bt.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli,
   dependencies: [dependency('wayland-client'), xkb, dependency('libsystemd'), dependency('libpipewire-0.3'), dependency('pixman-1'), dependency('fcft'),
@@ -64,3 +64,21 @@ executable('xde-lock', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/them
     dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],
   install: true)
 install_data('data/pam/xde-lock', install_dir: get_option('sysconfdir') / 'pam.d')
+xdeco_xml = wl_protocol_dir / 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml'
+om_xml = 'protocol/wlr-output-management-unstable-v1.xml'
+proto_settings = []
+foreach pair : [['xdg-decoration-unstable-v1', xdeco_xml], ['wlr-output-management-unstable-v1', om_xml]]
+  proto_settings += custom_target(pair[0] + '-client.h', input: pair[1], output: pair[0] + '-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+  proto_settings += custom_target(pair[0] + '-s.c', input: pair[1], output: pair[0] + '-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+endforeach
+proto_settings += custom_target('xdg-shell-client.h', input: xdg_shell_xml, output: 'xdg-shell-client-protocol.h',
+  command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+executable('xde-settings', 'src/settings/settings.c', 'src/bar/audio.c', 'src/bar/net.c', 'src/bar/bt.c',
+  'src/common/paint.c', 'src/common/themefile.c', 'src/common/image.c', proto_cli, proto_settings,
+  dependencies: [dependency('wayland-client'), xkb, dependency('libsystemd'), dependency('libpipewire-0.3'),
+    dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), dependency('libpng'),
+    dependency('libjpeg'), cc.find_library('m')],
+  install: true)
+install_data('data/xde-settings.desktop', install_dir: get_option('datadir') / 'applications')

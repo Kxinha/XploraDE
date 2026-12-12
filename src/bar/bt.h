@@ -16,6 +16,8 @@ struct bt_dev {
 	bool paired, connected, busy, failed;
 };
 
+/* false before bt_init: no pairing agent (Settings leaves that to the bar) */
+extern bool bt_agent_enabled;
 void bt_init(sd_bus *bus);
 void bt_after_dispatch(void);   /* refresh when a BlueZ signal came in */
 bool bt_ok(void);               /* an adapter exists */

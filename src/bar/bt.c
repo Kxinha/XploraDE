@@ -14,6 +14,8 @@
 #define MAXDEV 24
 #define PAIR_TMO (90ULL * 1000000) /* us, the user may take a while on the phone */
 
+bool bt_agent_enabled = true;
+
 static struct {
 	sd_bus *bus;
 	bool ok, dirty, powered, discovering, agent, scan_wanted;
@@ -143,7 +145,7 @@ static void refresh(void) {
 			t.devs[t.ndev++] = all[i];
 		}
 	qsort(t.devs, t.ndev, sizeof(*t.devs), dev_cmp);
-	if (t.ok && !t.agent) agent_register();
+	if (t.ok && !t.agent && bt_agent_enabled) agent_register();
 	if (t.ok && t.powered && t.scan_wanted && !t.discovering)
 		sd_bus_call_method_async(t.bus, NULL, BZ, t.adapter, BZ ".Adapter1", "StartDiscovery",
 			NULL, NULL, "");
@@ -378,7 +380,7 @@ void bt_scan(bool on) {
 void bt_init(sd_bus *bus) {
 	if (!bus) return;
 	t.bus = bus;
-	sd_bus_add_object_vtable(bus, NULL, AGENT_PATH, BZ ".Agent1", agent_vtable, NULL);
+	if (bt_agent_enabled) sd_bus_add_object_vtable(bus, NULL, AGENT_PATH, BZ ".Agent1", agent_vtable, NULL);
 	sd_bus_add_match(bus, NULL, "type='signal',sender='" BZ "'", on_signal, NULL);
 	sd_bus_add_match(bus, NULL, "type='signal',sender='org.freedesktop.DBus',"
 		"member='NameOwnerChanged',arg0='" BZ "'", on_signal, NULL);

@@ -835,7 +835,9 @@ static void output_destroy(struct wl_listener *listener, void *data) {
  * windows that ended up outside every monitor onto one, like Windows does. */
 static void layout_change(struct wl_listener *listener, void *data) {
 	struct xde_server *server = wl_container_of(listener, server, layout_change);
-	if (wl_list_empty(&server->outputs)) return;
+	/* mid apply the layout passes through odd states (wlroots re-packs auto
+	 * placed outputs): react once, to the final one */
+	if (wl_list_empty(&server->outputs) || server->out_applying) return;
 	xde_lock_layout(server);
 	struct xde_output *xo;
 	wl_list_for_each(xo, &server->outputs, link) {
@@ -846,6 +848,8 @@ static void layout_change(struct wl_listener *listener, void *data) {
 		if (!wlr_box_intersection(&(struct wlr_box){0}, &xo->usable, &full)) xo->usable = full;
 		layers_arrange(xo);
 	}
+	wallpaper_update(server, false);
+	outputs_publish(server);
 	wlr_cursor_warp_closest(server->cursor, NULL, server->cursor->x, server->cursor->y);
 	struct wlr_output *dst = wlr_output_layout_output_at(server->output_layout,
 		server->cursor->x, server->cursor->y);
@@ -895,6 +899,9 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	if (mode != NULL) {
 		wlr_output_state_set_mode(&state, mode);
 	}
+	/* what the user picked in Settings last time for this connector */
+	int sx, sy;
+	outputs_restore(server, wlr_output, &state, &sx, &sy);
 
 	/* Atomically applies the new output state. */
 	wlr_output_commit_state(wlr_output, &state);
@@ -928,8 +935,9 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	 * display, which Wayland clients can see to find out information about the
 	 * output (such as DPI, scale factor, manufacturer, etc).
 	 */
-	struct wlr_output_layout_output *l_output = wlr_output_layout_add_auto(server->output_layout,
-		wlr_output);
+	struct wlr_output_layout_output *l_output = sx != INT32_MIN ?
+		wlr_output_layout_add(server->output_layout, wlr_output, sx, sy) :
+		wlr_output_layout_add_auto(server->output_layout, wlr_output);
 	struct wlr_scene_output *scene_output = wlr_scene_output_create(server->scene, wlr_output);
 	wlr_scene_output_layout_add_output(server->scene_layout, l_output, scene_output);
 	wlr_output_layout_get_box(server->output_layout, wlr_output, &output->usable);
@@ -1607,6 +1615,8 @@ int main(int argc, char *argv[]) {
 	/* Desktop background: one flat rect under everything (wallpaper comes later). */
 	float bgc[4] = {0, 0, 0, 1};
 	server.bg = wlr_scene_rect_create(&server.scene->tree, 16384, 16384, bgc);
+	server.wall_tree = wlr_scene_tree_create(&server.scene->tree);
+	outputs_init(&server);
 	layers_init(&server);
 	lock_init(&server); /* after the layers: its tree is the topmost */
 	server.ftl_mgr = wlr_foreign_toplevel_manager_v1_create(server.wl_display);
@@ -1760,6 +1770,7 @@ int main(int argc, char *argv[]) {
 
 	wl_list_remove(&server.new_output.link);
 	wl_list_remove(&server.new_lock.link);
+	outputs_finish(&server);
 	wl_event_source_remove(server.lock_timer);
 
 	wlr_scene_node_destroy(&server.scene->tree.node);

@@ -20,9 +20,12 @@ struct xde_theme {
 void themefile_paths(char *dir, int dirlen, char *conf, int conflen);
 /* Loads the theme named in conf from datadir; falls back to built in Win11 light. */
 void themefile_load(struct xde_theme *t, const char *conf, const char *datadir);
+/* One theme by name (no conf), for previews. */
+bool themefile_load_name(struct xde_theme *t, const char *datadir, const char *name);
 /* Value of "key" in conf (or def). */
 void themefile_conf_get(const char *conf, const char *key, char *out, int outlen,
 	const char *def);
+bool themefile_conf_set(const char *conf, const char *key, const char *value);
 bool themefile_read_kv(const char *path,
 	void (*fn)(void *, const char *, const char *), void *data);
 
