@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include "shell.h"
 #include "tray.h"
+#include "net.h"
 #include "audio.h"
 
 #ifndef XDE_DATADIR
@@ -81,10 +82,11 @@ static int clock_w(void) {
 }
 
 /* quick settings button (speaker) sits left of the clock */
-static int qs_x(void) { return b.w - clock_w() - 8 - GAP - TILE; }
+static bool qs_shown(void) { return audio_ok() || net_ok(); }
+static int qs_x(void) { return b.w - clock_w() - 8 - GAP - qs_button_w(); }
 /* tray icons sit left of the speaker */
 static int tray_x0(void) {
-	return (audio_ok() ? qs_x() - GAP : qs_x() + TILE) - tray_count() * TRAY_W;
+	return (qs_shown() ? qs_x() - GAP : qs_x() + qs_button_w()) - tray_count() * TRAY_W;
 }
 
 static int item_at(double x, double y) {
@@ -98,7 +100,7 @@ static int item_at(double x, double y) {
 	}
 	if (y >= top && y < top + TILE && x >= tray_x0() && x < tray_x0() + tray_count() * TRAY_W)
 		return 3000 + (int)(x - tray_x0()) / TRAY_W;
-	if (audio_ok() && x >= qs_x() && x < qs_x() + TILE && y >= top && y < top + TILE) return 2000;
+	if (qs_shown() && x >= qs_x() && x < qs_x() + qs_button_w() && y >= top && y < top + TILE) return 2000;
 	if (x >= b.w - clock_w() - 8) return 1000;
 	return -1;
 }
@@ -215,12 +217,14 @@ static void draw_one(struct bout *o) {
 		if (i == 0) draw_start(&c, ix, top);
 		else draw_app(&c, w, ix, top);
 	}
-	if (audio_ok()) {
-		int qx = qs_x();
+	if (qs_shown()) {
+		int qx = qs_x(), gx = qx + 12;
 		if (b.hover == 2000 || qs_is_open())
-			paint_rrect(&c, qx, top, TILE, TILE, 4,
+			paint_rrect(&c, qx, top, qs_button_w(), TILE, 4,
 				b.press == 2000 ? b.theme.bar_press : b.theme.bar_hover);
-		draw_speaker(&c, qx + 12, top + 12, 16, audio_volume(), audio_muted(), b.theme.bar_fg);
+		if (net_ok()) { draw_net_glyph(&c, gx, top + 12, b.theme.bar_fg); gx += 24; }
+		if (audio_ok())
+			draw_speaker(&c, gx, top + 12, 16, audio_volume(), audio_muted(), b.theme.bar_fg);
 	}
 	tray_draw(&c, tray_x0(), top, b.hover >= 3000 ? b.hover - 3000 : -1,
 		b.press >= 3000 ? b.press - 3000 : -1);
@@ -572,6 +576,7 @@ int main(void) {
 
 	notify_init();
 	tray_init(notify_bus());
+	net_init();
 	audio_init();
 	/* control fifo: the compositor writes "vol up|down|mute" for the volume keys */
 	char ctl[512];
@@ -580,7 +585,7 @@ int main(void) {
 	unlink(ctl);
 	mkfifo(ctl, 0600);
 	int cfd = open(ctl, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-	struct pollfd fds[8] = {
+	struct pollfd fds[9] = {
 		{ .fd = wl_display_get_fd(b.dpy), .events = POLLIN },
 		{ .fd = tfd, .events = POLLIN },
 		{ .fd = ifd, .events = POLLIN },
@@ -592,7 +597,8 @@ int main(void) {
 		audio_pollfd(&fds[5]);
 		qs_pollfd(&fds[6]);
 		fds[7] = (struct pollfd){ .fd = cfd, .events = POLLIN };
-		if (poll(fds, 8, to) < 0) {
+		net_pollfd(&fds[8]);
+		if (poll(fds, 9, to) < 0) {
 			wl_display_cancel_read(b.dpy);
 			if (errno == EINTR) continue;
 			break;
@@ -634,6 +640,7 @@ int main(void) {
 		notify_dispatch(&fds[3]);
 		audio_dispatch(&fds[5]);
 		qs_dispatch(&fds[6]);
+		net_dispatch(&fds[8]);
 		if (fds[7].revents & POLLIN) {
 			char cbuf[256];
 			ssize_t k = read(cfd, cbuf, sizeof(cbuf) - 1);
@@ -647,6 +654,13 @@ int main(void) {
 								qs_x() + TILE / 2, b.h / 2, audio_volume(), audio_muted(),
 								audio_nsinks(), audio_default());
 							tray_dump(gf, tray_x0(), b.h / 2);
+							fprintf(gf, "net\t%d\t%d\t%d\t%d\t%d\t%d\n", net_ok(), net_kind(),
+								net_wifi_enabled(), net_naps(), net_nvpn(), net_strength());
+							for (int i = 0; i < net_naps(); i++)
+								fprintf(gf, "ap\t%d\t%s\t%d\t%d\t%d\t%d\n", i, net_ap(i)->ssid,
+									net_ap(i)->strength, net_ap(i)->secure, net_ap(i)->active, net_ap(i)->saved);
+							for (int i = 0; i < net_nvpn(); i++)
+								fprintf(gf, "vpn\t%d\t%s\t%d\n", i, net_vpn(i)->id, net_vpn(i)->active[0] != 0);
 							fclose(gf);
 						}
 					} else qs_command(line);
