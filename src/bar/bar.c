@@ -12,7 +12,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/input-event-codes.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include "shell.h"
+#include "audio.h"
 
 #ifndef XDE_DATADIR
 #define XDE_DATADIR "/usr/share/xplora-de"
@@ -76,6 +79,9 @@ static int clock_w(void) {
 	return (a > c ? a : c) + 24;
 }
 
+/* quick settings button (speaker) sits left of the clock */
+static int qs_x(void) { return b.w - clock_w() - 8 - GAP - TILE; }
+
 static int item_at(double x, double y) {
 	if (y < 0 || y >= b.h) return -1;
 	int x0 = items_x0(), top = (b.h - TILE) / 2;
@@ -85,6 +91,7 @@ static int item_at(double x, double y) {
 			if (x >= ix && x < ix + TILE) return i;
 		}
 	}
+	if (audio_ok() && x >= qs_x() && x < qs_x() + TILE && y >= top && y < top + TILE) return 2000;
 	if (x >= b.w - clock_w() - 8) return 1000;
 	return -1;
 }
@@ -172,6 +179,13 @@ static void draw(void) {
 		if (i == 0) draw_start(&c, ix, top);
 		else draw_app(&c, w, ix, top);
 	}
+	if (audio_ok()) {
+		int qx = qs_x();
+		if (b.hover == 2000 || qs_is_open())
+			paint_rrect(&c, qx, top, TILE, TILE, 4,
+				b.press == 2000 ? b.theme.bar_press : b.theme.bar_hover);
+		draw_speaker(&c, qx + 12, top + 12, 16, audio_volume(), audio_muted(), b.theme.bar_fg);
+	}
 	int cw = clock_w(), cx = b.w - cw - 8;
 	if (b.hover == 1000) paint_rrect(&c, cx, top, cw, TILE, 4, b.theme.bar_hover);
 	int asc = b.font ? b.font->ascent : 12;
@@ -188,6 +202,8 @@ static void draw(void) {
 	x->busy = true;
 	b.dirty = false;
 }
+
+void draw_bar(void) { draw(); }
 
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 	wl_callback_destroy(cb);
@@ -269,6 +285,7 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 	b.ptr_surf = s;
 	if (menu_owns(s)) { menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (notify_owns(s)) { notify_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
+	if (qs_owns(s)) { qs_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
 	set_hover(item_at(b.px, b.py));
 }
@@ -276,6 +293,7 @@ static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 	b.ptr_surf = NULL;
 	if (menu_owns(s)) { menu_leave(); return; }
 	if (notify_owns(s)) { notify_leave(); return; }
+	if (qs_owns(s)) { qs_leave(); return; }
 	b.press = -1;
 	set_hover(-1);
 }
@@ -286,6 +304,10 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl
 	}
 	if (b.ptr_surf && notify_owns(b.ptr_surf)) {
 		notify_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+		return;
+	}
+	if (b.ptr_surf && qs_owns(b.ptr_surf)) {
+		qs_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 		return;
 	}
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
@@ -312,17 +334,26 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 		notify_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
 		return;
 	}
+	if (b.ptr_surf && qs_owns(b.ptr_surf)) {
+		qs_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
+		return;
+	}
 	int i = item_at(b.px, b.py);
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
 		b.press = i;
 	} else {
-		if (b.press == i && i == 0) menu_toggle();
+		if (b.press == i && i == 2000) qs_toggle();
+		else if (b.press == i && i == 0) { if (qs_is_open()) qs_close(); menu_toggle(); }
 		else if (b.press == i) activate(i);
 		b.press = -1;
 	}
 	draw();
 }
-static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {}
+static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
+	/* wheel over the speaker changes the volume, like Windows */
+	if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && b.ptr_surf == b.surf && b.hover == 2000)
+		qs_scroll(wl_fixed_to_double(v));
+}
 static void p_frame(void *d, struct wl_pointer *p) {}
 static void p_axis_source(void *d, struct wl_pointer *p, uint32_t s) {}
 static void p_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) {}
@@ -425,7 +456,15 @@ int main(void) {
 	inotify_add_watch(ifd, b.confdir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
 
 	notify_init();
-	struct pollfd fds[5] = {
+	audio_init();
+	/* control fifo: the compositor writes "vol up|down|mute" for the volume keys */
+	char ctl[512];
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	snprintf(ctl, sizeof(ctl), "%s/xde-bar.ctl", rt ? rt : "/tmp");
+	unlink(ctl);
+	mkfifo(ctl, 0600);
+	int cfd = open(ctl, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	struct pollfd fds[8] = {
 		{ .fd = wl_display_get_fd(b.dpy), .events = POLLIN },
 		{ .fd = tfd, .events = POLLIN },
 		{ .fd = ifd, .events = POLLIN },
@@ -434,7 +473,10 @@ int main(void) {
 		while (wl_display_prepare_read(b.dpy) != 0) wl_display_dispatch_pending(b.dpy);
 		if (wl_display_flush(b.dpy) < 0 && errno != EAGAIN) break;
 		int to = notify_pollfds(&fds[3]);
-		if (poll(fds, 5, to) < 0) {
+		audio_pollfd(&fds[5]);
+		qs_pollfd(&fds[6]);
+		fds[7] = (struct pollfd){ .fd = cfd, .events = POLLIN };
+		if (poll(fds, 8, to) < 0) {
 			wl_display_cancel_read(b.dpy);
 			if (errno == EINTR) continue;
 			break;
@@ -469,9 +511,29 @@ int main(void) {
 				draw();
 				menu_redraw();
 				notify_redraw();
+				qs_redraw();
 			}
 		}
 		notify_dispatch(&fds[3]);
+		audio_dispatch(&fds[5]);
+		qs_dispatch(&fds[6]);
+		if (fds[7].revents & POLLIN) {
+			char cbuf[256];
+			ssize_t k = read(cfd, cbuf, sizeof(cbuf) - 1);
+			if (k > 0) {
+				cbuf[k] = 0;
+				for (char *line = strtok(cbuf, "\n"); line; line = strtok(NULL, "\n"))
+					if (!strncmp(line, "geom ", 5)) { /* test hook */
+						FILE *gf = fopen(line + 5, "w");
+						if (gf) {
+							fprintf(gf, "qs\t%d\t%d\nvol\t%.2f\t%d\nsinks\t%d\t%d\n",
+								qs_x() + TILE / 2, b.h / 2, audio_volume(), audio_muted(),
+								audio_nsinks(), audio_default());
+							fclose(gf);
+						}
+					} else qs_command(line);
+			}
+		}
 	}
 	return 0;
 }

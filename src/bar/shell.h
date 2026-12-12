@@ -84,4 +84,23 @@ void notify_leave(void);
 void notify_button(bool pressed);
 void notify_redraw(void);
 
+/* Taskbar redraw (bar.c) */
+void draw_bar(void);
+
+/* Quick settings + volume OSD (qs.c) */
+void draw_speaker(struct canvas *c, float x, float y, float s, float vol, bool muted,
+	uint32_t color);
+bool qs_is_open(void);
+bool qs_owns(struct wl_surface *s);
+void qs_toggle(void);
+void qs_close(void);
+void qs_motion(double x, double y);
+void qs_leave(void);
+void qs_button(bool pressed);
+void qs_command(const char *cmd);
+void qs_scroll(double delta);
+void qs_pollfd(struct pollfd *p);
+void qs_dispatch(struct pollfd *p);
+void qs_redraw(void);
+
 #endif

@@ -95,3 +95,12 @@ OSD on volume keys. Prefer talking to PipeWire directly (libpipewire) only while
 is open; idle path must stay 0 CPU and no extra threads (pw_thread_loop is a thread, so use
 pw_loop fd inside the bar poll loop). Test with pipewire + wireplumber + null sinks in the
 container.
+
+## 2.2 Volume e saída de som (feito 2026-12-12)
+- src/bar/audio.c: cliente libpipewire sem thread (fd do pw_loop no poll da barra). Volume vai no Route do device quando existe (como o WirePlumber faz), senão no Props do nó. Saída padrão via metadata "default" (default.configured.audio.sink). Escala cúbica na UI, igual wpctl.
+- src/bar/qs.c: ícone de som na barra, flyout de configurações rápidas (mudo, slider, lista de saídas com rádio), OSD central que some em 1,5 s, roda do mouse no ícone ±2%.
+- Compositor manda XF86AudioRaise/Lower/Mute pro fifo da barra. Novo comando ctl "scroll N".
+- Teste t22-audio 16/16 com 2 null sinks. Todos os anteriores verdes. A barra sobrevive à morte do PipeWire.
+- Bench (agora com pipewire+wireplumber nos dois lados, sem contar): Xplora DE 21082/20282 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 58150/55654, 2 ticks, 4 threads, 39 ms.
+- Débito: sem reconexão ao PipeWire depois de restart; ícones de app ainda letras; sem repetição de tecla na busca.
+- Próximo: 2.3 Bandeja (StatusNotifierItem + dbusmenu).
