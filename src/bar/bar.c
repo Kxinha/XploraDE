@@ -164,14 +164,43 @@ static void update_clock(void) {
 	strftime(b.clock_l2, sizeof(b.clock_l2), "%d/%m/%Y", &tm);
 }
 
+/* One taskbar per monitor (Win11 default: every taskbar lists every window).
+ * b.surf/b.w/b.h always describe the "active" bar, the one the pointer was
+ * last on; popups (menu, quick settings, tray) open on that monitor. */
+#define MAXOUT 8
+struct bout {
+	uint32_t name;
+	struct wl_output *out;
+	struct wl_surface *surf;
+	struct zwlr_layer_surface_v1 *lsurf;
+	struct buf bufs[2];
+	int w, h;
+	bool configured, frame_pending, dirty;
+};
+static struct bout outs[MAXOUT];
+static int nout;
+
+static bool is_bar(struct wl_surface *s) {
+	for (int i = 0; i < nout; i++) if (s && outs[i].surf == s) return true;
+	return false;
+}
+static void set_active(struct bout *o) {
+	b.surf = o->surf;
+	if (o->w > 0) { b.w = o->w; b.h = o->h; }
+}
+
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t);
 static const struct wl_callback_listener frame_listener = { .done = frame_done };
 
-static void draw(void) {
-	if (!b.configured || b.w <= 0) return;
-	if (b.frame_pending) { b.dirty = true; return; }
-	struct buf *x = shm_buf(b.bufs, b.w, b.h);
-	if (!x) { b.dirty = true; return; }
+static void draw_one(struct bout *o) {
+	if (!o->configured || o->w <= 0) return;
+	if (o->frame_pending) { o->dirty = true; return; }
+	struct buf *x = shm_buf(o->bufs, o->w, o->h);
+	if (!x) { o->dirty = true; return; }
+	/* layout helpers read b.w/b.h and the hover state: point them at this bar */
+	int sw = b.w, sh = b.h, shov = b.hover, spr = b.press;
+	b.w = o->w; b.h = o->h;
+	if (o->surf != b.surf) b.hover = b.press = -1;
 	struct canvas c = { x->px, b.w, b.h };
 	paint_fill(&c, 0, 0, b.w, b.h, premul(b.theme.bar_bg, 1));
 	paint_fill(&c, 0, 0, b.w, 1, premul(b.theme.bar_border, 1));
@@ -202,22 +231,28 @@ static void draw(void) {
 	paint_text(&c, b.font, b.clock_l1, cx + cw - 12 - w1, top + 4 + asc, b.w, b.theme.bar_fg);
 	paint_text(&c, b.font, b.clock_l2, cx + cw - 12 - w2, top + 21 + asc, b.w, b.theme.bar_fg);
 
-	wl_surface_attach(b.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(b.surf, 0, 0, b.w, b.h);
-	struct wl_callback *cb = wl_surface_frame(b.surf);
-	wl_callback_add_listener(cb, &frame_listener, NULL);
-	b.frame_pending = true;
-	wl_surface_commit(b.surf);
+	b.w = sw; b.h = sh; b.hover = shov; b.press = spr;
+	wl_surface_attach(o->surf, x->wl, 0, 0);
+	wl_surface_damage_buffer(o->surf, 0, 0, o->w, o->h);
+	struct wl_callback *cb = wl_surface_frame(o->surf);
+	wl_callback_add_listener(cb, &frame_listener, o);
+	o->frame_pending = true;
+	wl_surface_commit(o->surf);
 	x->busy = true;
-	b.dirty = false;
+	o->dirty = false;
+}
+
+static void draw(void) {
+	for (int i = 0; i < nout; i++) if (outs[i].surf) draw_one(&outs[i]);
 }
 
 void draw_bar(void) { draw(); }
 
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
+	struct bout *o = data;
 	wl_callback_destroy(cb);
-	b.frame_pending = false;
-	if (b.dirty) draw();
+	o->frame_pending = false;
+	if (o->dirty) draw_one(o);
 }
 
 /* ---------- foreign toplevels ---------- */
@@ -292,6 +327,14 @@ static void set_hover(int i) {
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
 		wl_fixed_t x, wl_fixed_t y) {
 	b.ptr_surf = s;
+	for (int i = 0; i < nout; i++)
+		if (outs[i].surf && outs[i].surf == s && b.surf != s) {
+			/* moving to another monitor's bar closes popups of the old one */
+			if (menu_is_open()) menu_close();
+			if (qs_is_open()) qs_close();
+			if (tray_menu_open()) tray_menu_close();
+			set_active(&outs[i]);
+		}
 	if (menu_owns(s)) { menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (notify_owns(s)) { notify_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (qs_owns(s)) { qs_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
@@ -348,7 +391,7 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 	if (button != BTN_LEFT) {
 		/* right and middle click only mean something on tray icons */
 		int i = item_at(b.px, b.py);
-		if ((button == BTN_RIGHT || button == BTN_MIDDLE) && i >= 3000 && b.ptr_surf == b.surf) {
+		if ((button == BTN_RIGHT || button == BTN_MIDDLE) && i >= 3000 && is_bar(b.ptr_surf)) {
 			if (pressed) b.press = i;
 			else {
 				if (b.press == i) tray_click(i - 3000, button == BTN_RIGHT ? TRAY_RIGHT : TRAY_MIDDLE,
@@ -386,9 +429,9 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 }
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
 	/* wheel over the speaker changes the volume, like Windows */
-	if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && b.ptr_surf == b.surf && b.hover == 2000)
+	if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && is_bar(b.ptr_surf) && b.hover == 2000)
 		qs_scroll(wl_fixed_to_double(v));
-	else if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && b.ptr_surf == b.surf && b.hover >= 3000)
+	else if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && is_bar(b.ptr_surf) && b.hover >= 3000)
 		tray_scroll(b.hover - 3000, wl_fixed_to_double(v));
 }
 static void p_frame(void *d, struct wl_pointer *p) {}
@@ -418,19 +461,38 @@ static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps
 
 static void ls_configure(void *d, struct zwlr_layer_surface_v1 *s, uint32_t serial,
 		uint32_t w, uint32_t h) {
+	struct bout *o = d;
 	zwlr_layer_surface_v1_ack_configure(s, serial);
-	b.w = w; b.h = h ? h : BAR_H;
-	b.configured = true;
-	draw();
+	o->w = w; o->h = h ? h : BAR_H;
+	o->configured = true;
+	if (!b.surf || b.surf == o->surf || b.w <= 0) set_active(o);
+	draw_one(o);
+}
+static void bar_destroy(struct bout *o) {
+	if (b.ptr_surf == o->surf) b.ptr_surf = NULL;
+	zwlr_layer_surface_v1_destroy(o->lsurf);
+	wl_surface_destroy(o->surf);
+	shm_bufs_free(o->bufs);
+	if (o->out) wl_output_release(o->out);
+	bool was_active = b.surf == o->surf;
+	/* slots never move: listeners and frame callbacks hold their address */
+	memset(o, 0, sizeof(*o));
+	if (was_active) {
+		b.surf = NULL;
+		for (int i = 0; i < nout; i++) if (outs[i].surf) { set_active(&outs[i]); break; }
+	}
+	/* popups were on the active monitor: close them so nothing dangles */
+	if (was_active) { menu_close(); qs_close(); tray_menu_close(); }
 }
 static void ls_closed(void *d, struct zwlr_layer_surface_v1 *s) {
-	wl_display_disconnect(b.dpy);
-	exit(0);
+	/* the compositor closes our bar when its monitor is unplugged */
+	bar_destroy(d);
 }
 static const struct zwlr_layer_surface_v1_listener ls_listener = {
 	.configure = ls_configure, .closed = ls_closed,
 };
 
+static void bar_create(struct bout *o);
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface,
 		uint32_t ver) {
 	if (!strcmp(iface, wl_compositor_interface.name))
@@ -442,13 +504,24 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		wl_seat_add_listener(b.seat, &seat_listener, NULL);
 	} else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name))
 		b.ls = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
-	else if (!strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name)) {
+	else if (!strcmp(iface, wl_output_interface.name)) {
+		struct bout *o = NULL;
+		for (int i = 0; i < nout && !o; i++) if (!outs[i].out) o = &outs[i];
+		if (!o && nout < MAXOUT) o = &outs[nout++];
+		if (!o) return;
+		o->name = name;
+		o->out = wl_registry_bind(r, name, &wl_output_interface, ver < 3 ? ver : 3);
+		if (b.ls) bar_create(o);
+	} else if (!strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name)) {
 		b.ftl = wl_registry_bind(r, name, &zwlr_foreign_toplevel_manager_v1_interface,
 			ver < 3 ? ver : 3);
 		zwlr_foreign_toplevel_manager_v1_add_listener(b.ftl, &m_listener, NULL);
 	}
 }
-static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
+	for (int i = 0; i < nout; i++)
+		if (outs[i].out && outs[i].name == name) { bar_destroy(&outs[i]); draw(); return; }
+}
 static const struct wl_registry_listener reg_listener = {
 	.global = reg_global, .global_remove = reg_remove,
 };
@@ -459,6 +532,19 @@ static int arm_clock(int fd) {
 	clock_gettime(CLOCK_REALTIME, &now);
 	struct itimerspec it = { .it_value = { .tv_sec = now.tv_sec - now.tv_sec % 60 + 60 } };
 	return timerfd_settime(fd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &it, NULL);
+}
+
+static void bar_create(struct bout *o) {
+	if (o->surf) return;
+	o->surf = wl_compositor_create_surface(b.comp);
+	o->lsurf = zwlr_layer_shell_v1_get_layer_surface(b.ls, o->surf, o->out,
+		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-bar");
+	zwlr_layer_surface_v1_add_listener(o->lsurf, &ls_listener, o);
+	zwlr_layer_surface_v1_set_size(o->lsurf, 0, BAR_H);
+	zwlr_layer_surface_v1_set_anchor(o->lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	zwlr_layer_surface_v1_set_exclusive_zone(o->lsurf, BAR_H);
+	wl_surface_commit(o->surf);
 }
 
 int main(void) {
@@ -477,15 +563,7 @@ int main(void) {
 	wl_display_roundtrip(b.dpy);
 	if (!b.comp || !b.shm || !b.ls) { fprintf(stderr, "xde-bar: missing globals\n"); return 1; }
 
-	b.surf = wl_compositor_create_surface(b.comp);
-	b.lsurf = zwlr_layer_shell_v1_get_layer_surface(b.ls, b.surf, NULL,
-		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-bar");
-	zwlr_layer_surface_v1_add_listener(b.lsurf, &ls_listener, NULL);
-	zwlr_layer_surface_v1_set_size(b.lsurf, 0, BAR_H);
-	zwlr_layer_surface_v1_set_anchor(b.lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-	zwlr_layer_surface_v1_set_exclusive_zone(b.lsurf, BAR_H);
-	wl_surface_commit(b.surf);
+	for (int i = 0; i < nout; i++) if (outs[i].out) bar_create(&outs[i]);
 
 	int tfd = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
 	arm_clock(tfd);

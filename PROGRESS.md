@@ -113,3 +113,12 @@ container.
 - Bench: Xplora DE 21093/20345 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 58935/56984, 3 ticks, 4 threads, 40 ms.
 - Débito: ícones SVG only; tooltip; ícone de overlay/atenção; nm-applet volta a testar ativo na 2.5 (NM falso).
 - Próximo: 2.4 Multi monitor e hotplug.
+
+## 2.4 Multi monitor e hotplug (feito 2026-12-12)
+- Barra: uma barra por monitor (wl_output preso via registry, global_remove e layer "closed" desmontam), um processo só. Slots fixos (listeners guardam o endereço). A barra onde o ponteiro entra vira a ativa; menu Iniciar, configurações rápidas e menus da bandeja abrem nesse monitor (layer com output NULL = monitor do cursor).
+- Compositor: listener de change do output layout recalcula todas as áreas úteis e traz para um monitor válido as janelas que ficaram fora (maximizada continua maximizada no destino). Monitor removido fecha as layer surfaces dele. Comandos de teste "output add WxH" e "output del NOME", dump com linhas output.
+- Bug pego pelo teste: no fim da sessão o change do layout disparava depois do cursor destruído; listener removido antes.
+- t24-multi 18/18 com 2 saídas headless: barra em cada uma, janela abre no monitor do cursor, maximizar no 2, Iniciar da barra 2 abre no 2, tirar o monitor 2 leva a janela maximizada pro 1, plugar 1920x1080 cria barra nova certa, tirar o 1 deixa tudo no 3. Todos os anteriores verdes.
+- Bench (1 monitor): Xplora DE 21167/20339 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 59244/57338, 2 ticks, 4 threads, 40 ms.
+- Débito: foreign-toplevel output_enter ainda manda todos os outputs; sem config de posição/escala dos monitores (vai pro app de Configurações na 3.3).
+- Próximo: 2.5 Rede via NetworkManager (com NM falso).
