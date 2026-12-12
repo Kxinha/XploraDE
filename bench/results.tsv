@@ -1,2 +1,4 @@
 date	step	session	pss0_kb	pss3_kb	idle_ticks_60s	threads	startup_ms	note
 2026-12-12	1.1	xde-only	12096	14045	0(10s)	1	-	quick check, pixman headless, no bar yet
+2026-12-12	1.2	xde	12028	13336	0	1	6	pixman headless vs Xorg dummy, no bar yet procs=xde, runs=3
+2026-12-12	1.2	icewm	62287	59528	1	4	39	pixman headless vs Xorg dummy, no bar yet procs=Xorg,icewm,icewm-session, runs=3
