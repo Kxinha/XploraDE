@@ -1,0 +1,2 @@
+date	step	session	pss0_kb	pss3_kb	idle_ticks_60s	threads	startup_ms	note
+2026-12-12	1.1	xde-only	12096	14045	0(10s)	1	-	quick check, pixman headless, no bar yet
