@@ -16,7 +16,7 @@ ctl cursor $((X+60)) $((Y+16)); ctl press 0; ctl cursor $((X+160)) $((Y+66)); ct
 f B; check "title drag ($X0,$Y0)->($X,$Y)" "[ $X = $((X0+100)) ] && [ $Y = $((Y0+50)) ]"
 # maximize button
 click $((X+W-46-23)) $((Y+16)); sleep 0.4; f B
-check "maximize button ${W}x${H} at $X,$Y" "[ $MAX = 1 ] && [ $X = 0 ] && [ $Y = 0 ] && [ $W = 1280 ] && [ $H = $((720-32)) ]"
+check "maximize button ${W}x${H} at $X,$Y" "[ $MAX = 1 ] && [ $X = 0 ] && [ $Y = 0 ] && [ $W = 1280 ] && [ $H = $((720-48-32)) ]"
 grim $OUT/t13-max.png
 # restore by clicking the same button again
 click $((1280-46-23)) 16; sleep 0.4; f B

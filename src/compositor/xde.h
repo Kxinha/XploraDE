@@ -37,20 +37,15 @@
 
 #include <pixman.h>
 #include <fcft/fcft.h>
+#include "../common/themefile.h"
 #include <wlr/types/wlr_xdg_decoration_v1.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
+#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 
 #define XDE_TITLE_H 32
 #define XDE_BTN_W 46
 #define XDE_RADIUS 8
 #define XDE_EDGE 6
-
-struct xde_theme {
-	char name[64];
-	uint32_t title_active, title_inactive, fg_active, fg_inactive;
-	uint32_t border_active, border_inactive;
-	uint32_t btn_hover, btn_press, close_hover, close_press, close_fg;
-	uint32_t desktop, accent;
-};
 
 enum xde_btn { XDE_BTN_NONE = -1, XDE_BTN_MIN = 0, XDE_BTN_MAX, XDE_BTN_CLOSE };
 
@@ -110,6 +105,12 @@ struct xde_server {
 	struct fcft_font *font;
 	struct xde_toplevel *hover; /* toplevel whose title bar has a hovered button */
 	int inotify_fd;
+	struct wlr_scene_tree *layer_tree[4]; /* background, bottom, top, overlay */
+	struct wlr_scene_tree *windows;
+	struct wlr_layer_shell_v1 *layer_shell;
+	struct wl_listener new_layer_surface;
+	struct wl_list layers;
+	struct wlr_foreign_toplevel_manager_v1 *ftl_mgr;
 	double press_x, press_y;
 	struct wlr_scene_rect *bg;
 	struct xde_toplevel *btn_win; /* title bar button being pressed */
@@ -127,6 +128,15 @@ struct xde_output {
 	struct wl_listener frame;
 	struct wl_listener request_state;
 	struct wl_listener destroy;
+	struct wlr_box usable; /* output box minus layer-shell exclusive zones */
+};
+
+struct xde_layer {
+	struct wl_list link; /* xde_server.layers */
+	struct xde_server *server;
+	struct wlr_layer_surface_v1 *layer_surface;
+	struct wlr_scene_layer_surface_v1 *scene;
+	struct wl_listener map, unmap, commit, destroy, new_popup;
 };
 
 struct xde_toplevel {
@@ -148,6 +158,8 @@ struct xde_toplevel {
 	int drawn_hover, drawn_press;
 	bool drawn_max;
 	struct wlr_box saved;     /* frame box before maximize */
+	struct wlr_foreign_toplevel_handle_v1 *ftl;
+	struct wl_listener ftl_activate, ftl_minimize, ftl_maximize, ftl_close;
 	struct wl_listener map;
 	struct wl_listener unmap;
 	struct wl_listener commit;
@@ -157,6 +169,7 @@ struct xde_toplevel {
 	struct wl_listener request_maximize;
 	struct wl_listener request_fullscreen;
 	struct wl_listener set_title;
+	struct wl_listener set_app_id;
 };
 
 struct xde_popup {
@@ -184,7 +197,12 @@ int deco_button_at(struct xde_toplevel *t, double fx, double fy);
 /* theme.c */
 void theme_load(struct xde_server *server);
 void theme_watch(struct xde_server *server);
+/* layers.c */
+void layers_init(struct xde_server *server);
+void layers_arrange(struct xde_output *output);
+struct xde_output *output_for(struct xde_server *server, struct wlr_output *wo);
 /* xde.c */
+void xde_refit_maximized(struct xde_output *output);
 void xde_toggle_maximize(struct xde_toplevel *t);
 void xde_minimize(struct xde_toplevel *t);
 void xde_reflow(struct xde_toplevel *t);

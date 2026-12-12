@@ -13,10 +13,12 @@ thr(){ local t=0; for p in "${pids[@]}"; do t=$((t+$(ls /proc/$p/task 2>/dev/nul
 collect(){ pids=(); for p in $(pgrep -u $(id -u) -x "$1"); do pids+=($p); done; }
 if [ $S = xde ]; then
   export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDE_HEADLESS_SIZE=1280x720 XDE_DATA_DIR=/proj/data
+  export XDE_BAR=/proj/build/xde-bar XDE_CTL=$XDG_RUNTIME_DIR/xde.ctl
   t0=$(ms); /proj/build/xde >/dev/null 2>&1 &
-  until [ -S $XDG_RUNTIME_DIR/wayland-0 ]; do sleep 0.005; done; t1=$(ms)
+  # startup = until the taskbar is mapped on screen
+  until [ -p $XDE_CTL ] && { echo "dump /tmp/st" > $XDE_CTL; sleep 0.005; grep -q $'^layer\txde-bar.*\t1$' /tmp/st 2>/dev/null; }; do sleep 0.005; done; t1=$(ms)
   export WAYLAND_DISPLAY=wayland-0
-  NAMES="xde"; CLIENT="foot -o font=DejaVuSansMono:size=10 sh -c 'sleep 600'"
+  NAMES="xde xde-bar"; CLIENT="foot -o font=DejaVuSansMono:size=10 sh -c 'sleep 600'"
 else
   mkdir -p /tmp/xc && cp /proj/bench/xorg-dummy.conf /tmp/xc/
   t0=$(ms); /usr/lib/Xorg :1 -configdir /tmp/xc -logfile /tmp/x.log -noreset -nolisten tcp >/dev/null 2>&1 &
