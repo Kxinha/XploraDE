@@ -663,7 +663,9 @@ int main(void) {
 								fprintf(gf, "vpn\t%d\t%s\t%d\n", i, net_vpn(i)->id, net_vpn(i)->active[0] != 0);
 							fclose(gf);
 						}
-					} else qs_command(line);
+					} else if (!strcmp(line, "start")) { if (qs_is_open()) qs_close(); menu_toggle(); }
+					else if (!strcmp(line, "qs")) { if (menu_is_open()) menu_close(); qs_toggle(); }
+					else qs_command(line);
 			}
 		}
 	}

@@ -2,7 +2,7 @@
 source /proj/tests/lib.sh
 export XDE_HEADLESS_SIZE=1280x720
 xde_start
-f(){ IFS=$'\t' read -r _ _ X Y W H FOC SSD MAX MIN HOV <<<"$(win "$1")"; }
+f(){ IFS=$'\t' read -r _ _ X Y W H FOC SSD MAX MIN HOV _ <<<"$(win "$1")"; }
 click(){ ctl cursor $1 $2; ctl press 0; ctl release 0; }
 foot -T A -w 500x300 sleep 60 & wait_win A
 foot -T B -w 400x250 sleep 60 & wait_win B

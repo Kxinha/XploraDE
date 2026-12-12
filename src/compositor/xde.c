@@ -57,6 +57,7 @@ static void focus_toplevel(struct xde_toplevel *toplevel) {
 	}
 }
 
+static void switcher_end(struct xde_server *server, bool commit);
 static void keyboard_handle_modifiers(
 		struct wl_listener *listener, void *data) {
 	/* This event is raised when a modifier key, such as shift or alt, is
@@ -69,38 +70,186 @@ static void keyboard_handle_modifiers(
 	 * same seat. You can swap out the underlying wlr_keyboard like this and
 	 * wlr_seat handles this transparently.
 	 */
+	struct xde_server *server = keyboard->server;
+	if (server->switching && !(wlr_keyboard_get_modifiers(keyboard->wlr_keyboard) & WLR_MODIFIER_ALT))
+		switcher_end(server, true);
 	wlr_seat_set_keyboard(keyboard->server->seat, keyboard->wlr_keyboard);
 	/* Send modifiers to the client. */
 	wlr_seat_keyboard_notify_modifiers(keyboard->server->seat,
 		&keyboard->wlr_keyboard->modifiers);
 }
 
-static bool handle_keybinding(struct xde_server *server, xkb_keysym_t sym) {
-	/*
-	 * Here we handle compositor keybindings. This is when the compositor is
-	 * processing keys, rather than passing them on to the client for its own
-	 * processing.
-	 *
-	 * This function assumes Alt is held down.
-	 */
-	switch (sym) {
-	case XKB_KEY_Escape:
-		wl_display_terminate(server->wl_display);
-		break;
-	case XKB_KEY_F1:
-		/* Cycle to the next toplevel */
-		if (wl_list_length(&server->toplevels) < 2) {
-			break;
-		}
-		struct xde_toplevel *next_toplevel =
-			wl_container_of(server->toplevels.prev, next_toplevel, link);
-		focus_toplevel(next_toplevel);
-		break;
-	default:
-		return false;
+static void bar_send(const char *cmd) {
+	char path[512];
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	snprintf(path, sizeof(path), "%s/xde-bar.ctl", rt ? rt : "/tmp");
+	int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd >= 0) {
+		(void)!write(fd, cmd, strlen(cmd));
+		close(fd);
 	}
-	return true;
 }
+
+static void spawn(const char *cmd) {
+	if (fork() == 0) {
+		signal(SIGCHLD, SIG_DFL);
+		setsid();
+		execl("/bin/sh", "/bin/sh", "-c", cmd, (void *)NULL);
+		_exit(127);
+	}
+}
+
+static struct wlr_box frame_box(struct xde_toplevel *t);
+static int frame_th(struct xde_toplevel *t);
+static void focus_next(struct xde_server *server);
+
+/* usable area of the screen the window is on (or the cursor's) */
+static struct wlr_box usable_for(struct xde_toplevel *t) {
+	struct xde_server *server = t->server;
+	struct wlr_box fb = frame_box(t);
+	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout,
+		fb.x + fb.width / 2.0, fb.y + fb.height / 2.0);
+	if (!out) out = wlr_output_layout_output_at(server->output_layout,
+		server->cursor->x, server->cursor->y);
+	struct wlr_box ob = {0};
+	struct xde_output *xo = output_for(server, out);
+	if (xo && xo->usable.width > 0) ob = xo->usable;
+	else wlr_output_layout_get_box(server->output_layout, out, &ob);
+	return ob;
+}
+
+static void place(struct xde_toplevel *t, struct wlr_box b) {
+	wlr_scene_node_set_position(&t->scene_tree->node, b.x, b.y);
+	wlr_xdg_toplevel_set_size(t->xdg_toplevel, b.width, b.height - frame_th(t));
+}
+
+/* Win+Left / Win+Right: half of the screen, Win11 snap */
+static void snap_to(struct xde_toplevel *t, int side) {
+	if (!t->maximized && !t->snap) t->saved = frame_box(t);
+	struct wlr_box u = usable_for(t);
+	if (t->maximized) {
+		t->maximized = false;
+		wlr_xdg_toplevel_set_maximized(t->xdg_toplevel, false);
+		if (t->ftl) wlr_foreign_toplevel_handle_v1_set_maximized(t->ftl, false);
+	}
+	t->snap = side;
+	int half = u.width / 2;
+	place(t, (struct wlr_box){ side == 1 ? u.x : u.x + half, u.y,
+		side == 1 ? half : u.width - half, u.height });
+	wlr_xdg_toplevel_set_tiled(t->xdg_toplevel, WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
+		(side == 1 ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT));
+	deco_update(t);
+}
+
+static void unsnap(struct xde_toplevel *t) {
+	t->snap = 0;
+	wlr_xdg_toplevel_set_tiled(t->xdg_toplevel, WLR_EDGE_NONE);
+	place(t, t->saved);
+	deco_update(t);
+}
+
+static void win_shortcut(struct xde_server *server, xkb_keysym_t sym) {
+	struct xde_toplevel *t = server->focused;
+	if (!t || !t->xdg_toplevel->base->initialized) return;
+	switch (sym) {
+	case XKB_KEY_Left:
+	case XKB_KEY_Right: {
+		int side = sym == XKB_KEY_Left ? 1 : 2;
+		/* snapped the other way: back to the floating size, like Windows */
+		if (t->snap && t->snap != side) unsnap(t);
+		else snap_to(t, side);
+		break;
+	}
+	case XKB_KEY_Up:
+		if (!t->maximized) {
+			struct wlr_box keep = t->saved;
+			bool was_snapped = t->snap != 0;
+			if (t->snap) { t->snap = 0; wlr_xdg_toplevel_set_tiled(t->xdg_toplevel, WLR_EDGE_NONE); }
+			xde_toggle_maximize(t);
+			if (was_snapped) t->saved = keep; /* restore goes to the floating size */
+		}
+		break;
+	case XKB_KEY_Down:
+		if (t->maximized) xde_toggle_maximize(t);
+		else if (t->snap) unsnap(t);
+		else xde_minimize(t);
+		break;
+	}
+}
+
+/* Win+D: hide every window, press again to bring them back */
+static void show_desktop(struct xde_server *server) {
+	struct xde_toplevel *t;
+	bool any = false;
+	wl_list_for_each(t, &server->toplevels, link) if (!t->minimized) { any = true; break; }
+	/* focusing and minimizing reorder the list: work on a snapshot, oldest first */
+	struct xde_toplevel *v[64];
+	int n = 0;
+	wl_list_for_each_reverse(t, &server->toplevels, link) if (n < 64) v[n++] = t;
+	for (int i = 0; i < n; i++) {
+		t = v[i];
+		if (any && !t->minimized) { t->desk_hidden = true; xde_minimize(t); }
+		else if (!any && t->desk_hidden) {
+			t->desk_hidden = false;
+			t->minimized = false;
+			if (t->ftl) wlr_foreign_toplevel_handle_v1_set_minimized(t->ftl, false);
+			wlr_scene_node_set_enabled(&t->scene_tree->node, true);
+			focus_toplevel(t);
+		}
+	}
+}
+
+/* ---- Alt+Tab ---- */
+static void switcher_redraw(struct xde_server *server) {
+	struct wlr_output *out = wlr_output_layout_output_at(server->output_layout,
+		server->cursor->x, server->cursor->y);
+	struct wlr_box ob = {0};
+	if (out) wlr_output_layout_get_box(server->output_layout, out, &ob);
+	switcher_draw(server, &ob);
+}
+
+static void switcher_start(struct xde_server *server, bool back) {
+	server->sw_n = 0;
+	struct xde_toplevel *t;
+	wl_list_for_each(t, &server->toplevels, link) /* list is most recent first */
+		if (server->sw_n < 16) server->sw_list[server->sw_n++] = t;
+	if (!server->sw_n) return;
+	server->switching = true;
+	server->sw_sel = server->sw_n == 1 ? 0 : back ? server->sw_n - 1 : 1;
+	switcher_redraw(server);
+}
+
+static void switcher_step(struct xde_server *server, int d) {
+	server->sw_sel = (server->sw_sel + d + server->sw_n) % server->sw_n;
+	switcher_redraw(server);
+}
+
+static void switcher_end(struct xde_server *server, bool commit) {
+	server->switching = false;
+	switcher_hide(server);
+	if (!commit || server->sw_sel >= server->sw_n) return;
+	struct xde_toplevel *t = server->sw_list[server->sw_sel];
+	if (t->minimized) {
+		t->minimized = false;
+		t->desk_hidden = false;
+		if (t->ftl) wlr_foreign_toplevel_handle_v1_set_minimized(t->ftl, false);
+		wlr_scene_node_set_enabled(&t->scene_tree->node, true);
+	}
+	focus_toplevel(t);
+}
+
+/* a toplevel went away: drop it from the open switcher */
+void switcher_forget(struct xde_server *server, struct xde_toplevel *gone) {
+	if (!server->switching) return;
+	int k = 0;
+	for (int i = 0; i < server->sw_n; i++) if (server->sw_list[i] != gone) server->sw_list[k++] = server->sw_list[i];
+	server->sw_n = k;
+	if (!k) { switcher_end(server, false); return; }
+	if (server->sw_sel >= k) server->sw_sel = k - 1;
+	switcher_redraw(server);
+}
+
+static bool is_super(xkb_keysym_t s) { return s == XKB_KEY_Super_L || s == XKB_KEY_Super_R; }
 
 static void keyboard_handle_key(
 		struct wl_listener *listener, void *data) {
@@ -113,47 +262,68 @@ static void keyboard_handle_key(
 
 	/* Translate libinput keycode -> xkbcommon */
 	uint32_t keycode = event->keycode + 8;
-	/* Get a list of keysyms based on the keymap for this keyboard */
 	const xkb_keysym_t *syms;
 	int nsyms = xkb_state_key_get_syms(
 			keyboard->wlr_keyboard->xkb_state, keycode, &syms);
+	bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
+	uint32_t mods = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
 
 	bool handled = false;
-	/* Volume keys go to the shell (xde-bar control fifo); it owns PipeWire. */
-	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		for (int i = 0; i < nsyms; i++) {
-			const char *cmd = syms[i] == XKB_KEY_XF86AudioRaiseVolume ? "vol up\n" :
-				syms[i] == XKB_KEY_XF86AudioLowerVolume ? "vol down\n" :
-				syms[i] == XKB_KEY_XF86AudioMute ? "mute\n" : NULL;
-			if (!cmd) continue;
-			char path[512];
-			const char *rt = getenv("XDG_RUNTIME_DIR");
-			snprintf(path, sizeof(path), "%s/xde-bar.ctl", rt ? rt : "/tmp");
-			int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-			if (fd >= 0) {
-				(void)!write(fd, cmd, strlen(cmd));
-				close(fd);
+	/* Super alone (pressed and released with nothing in between) opens Start */
+	for (int i = 0; i < nsyms; i++) {
+		if (!is_super(syms[i])) continue;
+		if (pressed) server->super_tap = true;
+		else if (server->super_tap) { server->super_tap = false; bar_send("start\n"); }
+		goto pass; /* the client still sees the modifier itself */
+	}
+	if (pressed) server->super_tap = false;
+
+	/* while the switcher is open it owns the keyboard */
+	if (server->switching) {
+		if (pressed)
+			for (int i = 0; i < nsyms; i++) {
+				if (syms[i] == XKB_KEY_Tab || syms[i] == XKB_KEY_ISO_Left_Tab)
+					switcher_step(server, (mods & WLR_MODIFIER_SHIFT) || syms[i] == XKB_KEY_ISO_Left_Tab ? -1 : 1);
+				else if (syms[i] == XKB_KEY_Right) switcher_step(server, 1);
+				else if (syms[i] == XKB_KEY_Left) switcher_step(server, -1);
+				else if (syms[i] == XKB_KEY_Escape) switcher_end(server, false);
+				else if (syms[i] == XKB_KEY_Return) switcher_end(server, true);
 			}
-			handled = true;
+		return;
+	}
+
+	if (pressed) {
+		for (int i = 0; i < nsyms && !handled; i++) {
+			xkb_keysym_t k = syms[i];
+			/* Volume keys go to the shell (xde-bar control fifo); it owns PipeWire. */
+			const char *cmd = k == XKB_KEY_XF86AudioRaiseVolume ? "vol up\n" :
+				k == XKB_KEY_XF86AudioLowerVolume ? "vol down\n" :
+				k == XKB_KEY_XF86AudioMute ? "mute\n" : NULL;
+			if (cmd) { bar_send(cmd); handled = true; continue; }
+			if ((mods & WLR_MODIFIER_ALT) && (k == XKB_KEY_Tab || k == XKB_KEY_ISO_Left_Tab)) {
+				switcher_start(server, (mods & WLR_MODIFIER_SHIFT) || k == XKB_KEY_ISO_Left_Tab);
+				handled = true;
+			} else if ((mods & WLR_MODIFIER_ALT) && k == XKB_KEY_F4) {
+				if (server->focused) wlr_xdg_toplevel_send_close(server->focused->xdg_toplevel);
+				handled = true;
+			} else if (mods & WLR_MODIFIER_LOGO) {
+				handled = true;
+				if (k == XKB_KEY_e || k == XKB_KEY_E) {
+					const char *fm = getenv("XDE_FILES");
+					spawn(fm && *fm ? fm : "xplora");
+				} else if (k == XKB_KEY_d || k == XKB_KEY_D) show_desktop(server);
+				else if (k == XKB_KEY_Left || k == XKB_KEY_Right || k == XKB_KEY_Up || k == XKB_KEY_Down)
+					win_shortcut(server, k);
+				else if (k == XKB_KEY_a || k == XKB_KEY_A) bar_send("qs\n");
+				else handled = false;
+			}
 		}
 	}
 	if (handled) return;
-	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
-	if ((modifiers & WLR_MODIFIER_ALT) &&
-			event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		/* If alt is held down and this button was _pressed_, we attempt to
-		 * process it as a compositor keybinding. */
-		for (int i = 0; i < nsyms; i++) {
-			handled = handle_keybinding(server, syms[i]);
-		}
-	}
-
-	if (!handled) {
-		/* Otherwise, we pass it along to the client. */
-		wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
-		wlr_seat_keyboard_notify_key(seat, event->time_msec,
-			event->keycode, event->state);
-	}
+pass:
+	wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
+	wlr_seat_keyboard_notify_key(seat, event->time_msec,
+		event->keycode, event->state);
 }
 
 static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
@@ -163,6 +333,8 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 	 */
 	struct xde_keyboard *keyboard =
 		wl_container_of(listener, keyboard, destroy);
+	/* the keyboard holding Alt went away (unplugged, virtual one closed): take the pick */
+	if (keyboard->server->switching) switcher_end(keyboard->server, true);
 	wl_list_remove(&keyboard->modifiers.link);
 	wl_list_remove(&keyboard->key.link);
 	wl_list_remove(&keyboard->destroy.link);
@@ -846,6 +1018,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	if (server->hover == toplevel) server->hover = NULL;
 	if (server->btn_win == toplevel) server->btn_win = NULL;
 	if (server->last_title_win == toplevel) server->last_title_win = NULL;
+	switcher_forget(server, toplevel);
 	wl_list_remove(&toplevel->link);
 	ftl_destroy(toplevel);
 	if (server->focused == toplevel) {
@@ -1178,11 +1351,11 @@ static void ctl_dump(struct xde_server *server, const char *path) {
 	wl_list_for_each(t, &server->toplevels, link) {
 		struct wlr_box *g = &t->xdg_toplevel->base->geometry;
 		/* frame x y (title bar top left), content w h, flags */
-		fprintf(f, "win\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+		fprintf(f, "win\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
 			t->xdg_toplevel->title ? t->xdg_toplevel->title : "",
 			t->scene_tree->node.x, t->scene_tree->node.y,
 			g->width, g->height,
-			t == server->focused, t->ssd, t->maximized, t->minimized, t->hover_btn);
+			t == server->focused, t->ssd, t->maximized, t->minimized, t->hover_btn, t->snap);
 	}
 	fprintf(f, "theme\t%s\n", server->theme.name);
 	struct xde_layer *ly;

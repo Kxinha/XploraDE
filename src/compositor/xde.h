@@ -124,6 +124,13 @@ struct xde_server {
 	struct xde_toplevel *last_title_win;
 	char ctl_buf[4096];
 	size_t ctl_len;
+	/* Windows style shortcuts */
+	bool super_tap;              /* Super pressed alone so far: release opens Start */
+	bool switching;              /* Alt+Tab switcher on screen */
+	int sw_sel, sw_n;
+	struct xde_toplevel *sw_list[16];
+	struct wlr_scene_buffer *switcher;
+	struct fcft_font *font_big;
 };
 
 struct xde_output {
@@ -162,7 +169,10 @@ struct xde_toplevel {
 	char *title_text;         /* title it was drawn with */
 	int drawn_hover, drawn_press;
 	bool drawn_max;
-	struct wlr_box saved;     /* frame box before maximize */
+	int drawn_snap;
+	struct wlr_box saved;     /* frame box before maximize or snap */
+	int snap;                 /* 0 free, 1 left half, 2 right half */
+	bool desk_hidden;         /* minimized by Win+D */
 	struct wlr_foreign_toplevel_handle_v1 *ftl;
 	struct wl_listener ftl_activate, ftl_minimize, ftl_maximize, ftl_close;
 	struct wl_listener map;
@@ -199,6 +209,11 @@ void deco_init(struct xde_server *server);
 void deco_update(struct xde_toplevel *t);
 void deco_set_ssd(struct xde_toplevel *t, bool ssd);
 int deco_button_at(struct xde_toplevel *t, double fx, double fy);
+/* deco.c: Alt+Tab switcher, drawn on the CPU only while it is open */
+void switcher_draw(struct xde_server *server, struct wlr_box *on);
+void switcher_hide(struct xde_server *server);
+void switcher_forget(struct xde_server *server, struct xde_toplevel *gone);
+
 /* theme.c */
 void theme_load(struct xde_server *server);
 void theme_watch(struct xde_server *server);
