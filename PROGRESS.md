@@ -25,9 +25,28 @@
 - Tests: t13-deco.sh 15/15, t11 12/12. Screens tests/out/t13-{win11-light,win11-dark,dark,max}.png checked by eye.
 - Bench: xde 15.9 MB idle / 14.9 MB with 3 windows (was 12.0 / 13.3), IceWM+Xorg 57.5 / 54.8. The +3.9 MB is harfbuzz (+glib/gobject it links), freetype, fontconfig: shared libs every GTK/Qt app maps too (PSS drops once windows open), IceWM uses Xft/freetype as well. Accepted for that reason. Biggest single item is the 3.6 MB headless swapchain in /dev/shm (same before).
 
+### 1.4 Taskbar (2026-12-12)
+- Compositor: wlr-layer-shell v4 (4 layer trees, exclusive zones, usable area per output,
+  maximized windows refit), wlr-foreign-toplevel-management (title, app_id, activated,
+  minimized, maximized; activate/minimize/maximize/close requests), spawns `xde-bar`
+  (XDE_BAR env, `none` to skip) as a separate process so a bar crash never kills the session.
+- Seat always advertises POINTER (headless had caps 0, clients never bound wl_pointer).
+- `xde-bar` (src/bar/bar.c): plain wayland-client, pixman + fcft, 48 px, centered Start mark
+  (own diamond X, not the Windows logo) + letter tiles per app_id, Win11 pills (accent when
+  active, grey when open), click active = minimize, otherwise restore + activate; clock
+  HH:MM over date via minute aligned timerfd; theme live via inotify. 1 thread, 0 idle ticks.
+- common/paint + common/themefile shared by compositor and bar.
+- Tests: t14-bar.sh 12/12, t11 12/12, t13 15/15 (maximize now 1280x(672-32)).
+- Bench (median of 3): xde+bar PSS 19.9 MB idle / 18.7 MB with 3 windows, 0 ticks, 2 threads,
+  28 ms to bar on screen. IceWM+Xorg 57.6 / 54.9 MB, 2 ticks, 4 threads, 37 ms.
+  +4 MB vs 1.3 is the new bar process (its own fcft/fontconfig/libwayland-client copies of
+  private dirty pages); accepted, still ~2.9x lighter than IceWM.
+
 ## Notes / problems
 - Clicks land on a window's invisible CSD resize border, so test points must be well inside the visible area.
 
 ## Next
-1.4 Bar: separate layer-shell client (src/bar), wlr-layer-shell in the compositor (exclusive zone so maximize leaves room), wlr-foreign-toplevel-management for the window list (activate, minimize toggle like Win11), centered Start button + window buttons, clock on the right, theme colors from the same .theme files. Bar draws with pixman + fcft, no toolkit. Measure: whole session = xde + bar.
-- Later: rounded bottom corners of client content need clipping the scene supports (wlroots scene has no corner radius); maybe draw corner masks with the desktop color under no window, or skip.
+1.5 Start menu: layer-shell popup from the bar (overlay layer, keyboard exclusive while open),
+pinned apps grid + search over .desktop files (XDG_DATA_DIRS/applications), launch via
+fork/exec with field codes stripped, icons from icon theme (rasterized once, cached in
+$XDG_RUNTIME_DIR). Consider merging the menu into xde-bar process to avoid a 3rd process.

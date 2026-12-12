@@ -1,0 +1,53 @@
+#ifndef XDE_PAINT_H
+#define XDE_PAINT_H
+/* Small CPU painter shared by the compositor and the shell clients:
+ * premultiplied ARGB32 canvas, AA lines, rounded rect coverage, fcft text. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pixman.h>
+#include <fcft/fcft.h>
+
+struct canvas { uint32_t *px; int w, h; };
+
+static inline uint32_t premul(uint32_t c, float cov) {
+	float a = ((c >> 24) & 0xff) / 255.0f * cov;
+	uint32_t r = (uint32_t)(((c >> 16) & 0xff) * a + 0.5f);
+	uint32_t g = (uint32_t)(((c >> 8) & 0xff) * a + 0.5f);
+	uint32_t b = (uint32_t)((c & 0xff) * a + 0.5f);
+	return ((uint32_t)(a * 255 + 0.5f) << 24) | (r << 16) | (g << 8) | b;
+}
+
+static inline uint32_t over(uint32_t src, uint32_t dst) {
+	uint32_t ia = 255 - (src >> 24);
+	uint32_t out = 0;
+	for (int s = 0; s < 32; s += 8) {
+		uint32_t c = ((src >> s) & 0xff) + (((dst >> s) & 0xff) * ia + 127) / 255;
+		out |= (c > 255 ? 255 : c) << s;
+	}
+	return out;
+}
+
+static inline uint32_t scale(uint32_t p, float k) {
+	uint32_t out = 0;
+	for (int s = 0; s < 32; s += 8) {
+		out |= ((uint32_t)(((p >> s) & 0xff) * k + 0.5f)) << s;
+	}
+	return out;
+}
+
+void paint_fill(struct canvas *c, int x, int y, int w, int h, uint32_t color);
+void paint_line(struct canvas *c, float x0, float y0, float x1, float y1,
+	float width, uint32_t color);
+float paint_rr_cov(int i, int j, float x0, float y0, float x1, float r);
+/* Rounded rect fill (all four corners), AA. */
+void paint_rrect(struct canvas *c, int x, int y, int w, int h, float r, uint32_t color);
+uint32_t *paint_utf8_to_32(const char *s, size_t *len);
+/* Draws text with its baseline at y, clipped to [clip_x0, clip_x1); returns advance width. */
+int paint_text(struct canvas *c, struct fcft_font *font, const char *s,
+	int x, int baseline, int max_x, uint32_t color);
+int paint_text_width(struct fcft_font *font, const char *s);
+struct fcft_font *paint_font(const char *datadir, const char *attrs);
+
+#endif

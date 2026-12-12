@@ -2,6 +2,7 @@
 export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export XDE_CTL=$XDG_RUNTIME_DIR/xde.ctl
+export XDE_BAR=${XDE_BAR:-/proj/build/xde-bar}
 export XDE_DATA_DIR=/proj/data XDG_CONFIG_HOME=/tmp/cfg; mkdir -p $XDG_CONFIG_HOME/xplora-de
 OUT=${OUT:-/proj/tests/out}; mkdir -p $OUT
 PASS=0; FAIL=0

@@ -10,13 +10,30 @@ wayland_scanner = find_program('wayland-scanner')
 xdg_shell_xml = wl_protocol_dir / 'stable/xdg-shell/xdg-shell.xml'
 xdg_shell_h = custom_target('xdg-shell-protocol.h', input: xdg_shell_xml,
   output: 'xdg-shell-protocol.h', command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'])
+proto_srv = []
+proto_cli = [custom_target('xdg-shell-protocol.c', input: xdg_shell_xml,
+  output: 'xdg-shell-protocol.c', command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
+foreach p : ['wlr-layer-shell-unstable-v1', 'wlr-foreign-toplevel-management-unstable-v1']
+  x = 'protocol' / p + '.xml'
+  proto_srv += custom_target(p + '-protocol.h', input: x, output: p + '-protocol.h',
+    command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'])
+  proto_cli += custom_target(p + '-client-protocol.h', input: x, output: p + '-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+  proto_cli += custom_target(p + '-protocol.c', input: x, output: p + '-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+endforeach
 datadir = get_option('prefix') / get_option('datadir') / 'xplora-de'
 add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
 cc = meson.get_compiler('c')
 executable('xde',
-  'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c', xdg_shell_h,
+  'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c',
+  'src/compositor/layers.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
   dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libdrm'), cc.find_library('m')],
+  install: true)
+executable('xde-bar', 'src/bar/bar.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli,
+  dependencies: [dependency('wayland-client'), dependency('pixman-1'), dependency('fcft'),
+    dependency('fontconfig'), cc.find_library('m')],
   install: true)
 install_subdir('data/themes', install_dir: datadir)
 install_data('data/fonts/selawk.ttf', 'data/fonts/selawksb.ttf', 'data/fonts/OFL.txt',

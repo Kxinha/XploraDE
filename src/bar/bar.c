@@ -1,0 +1,472 @@
+/* xde-bar: Win11 style taskbar for Xplora DE.
+ * Plain Wayland client, layer-shell surface, pixman + fcft drawing, no toolkit.
+ * Idle cost: one poll() sleeping on the display fd, a minute aligned timerfd
+ * for the clock and an inotify fd for theme changes. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <sys/inotify.h>
+#include <sys/mman.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
+#include <linux/input-event-codes.h>
+#include <wayland-client.h>
+#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+#include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
+#include "../common/paint.h"
+#include "../common/themefile.h"
+
+#ifndef XDE_DATADIR
+#define XDE_DATADIR "/usr/share/xplora-de"
+#endif
+
+#define BAR_H 48
+#define TILE 40
+#define GAP 4
+#define MAXWIN 64
+
+struct win {
+	struct zwlr_foreign_toplevel_handle_v1 *h;
+	char *title, *app_id;
+	bool activated, minimized, pending_activated, pending_minimized;
+};
+
+struct buf {
+	struct wl_buffer *wl;
+	uint32_t *px;
+	size_t size;
+	bool busy;
+	int w;
+};
+
+static struct {
+	struct wl_display *dpy;
+	struct wl_compositor *comp;
+	struct wl_shm *shm;
+	struct wl_seat *seat;
+	struct wl_pointer *ptr;
+	struct zwlr_layer_shell_v1 *ls;
+	struct zwlr_foreign_toplevel_manager_v1 *ftl;
+	struct wl_surface *surf;
+	struct zwlr_layer_surface_v1 *lsurf;
+	struct buf bufs[2];
+	int w, h;
+	bool configured, dirty, frame_pending;
+	struct win wins[MAXWIN];
+	int nwin;
+	int hover, press; /* item index: -1 none, 0 start, 1..n windows, 1000 clock */
+	double px, py;
+	struct xde_theme theme;
+	struct fcft_font *font, *font_big;
+	char conf[512], confdir[512];
+	const char *datadir;
+	char clock_l1[16], clock_l2[32];
+} b = { .hover = -1, .press = -1 };
+
+/* ---------- shm buffers ---------- */
+
+static void buf_release(void *data, struct wl_buffer *wl) {
+	((struct buf *)data)->busy = false;
+}
+static const struct wl_buffer_listener buf_listener = { .release = buf_release };
+
+static struct buf *get_buf(void) {
+	for (int i = 0; i < 2; i++) {
+		struct buf *x = &b.bufs[i];
+		if (x->busy) continue;
+		if (x->wl && x->w == b.w) return x;
+		if (x->wl) {
+			wl_buffer_destroy(x->wl);
+			munmap(x->px, x->size);
+			x->wl = NULL;
+		}
+		int stride = b.w * 4;
+		x->size = (size_t)stride * b.h;
+		int fd = memfd_create("xde-bar", MFD_CLOEXEC);
+		if (fd < 0 || ftruncate(fd, x->size) < 0) return NULL;
+		x->px = mmap(NULL, x->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		struct wl_shm_pool *pool = wl_shm_create_pool(b.shm, fd, x->size);
+		x->wl = wl_shm_pool_create_buffer(pool, 0, b.w, b.h, stride, WL_SHM_FORMAT_ARGB8888);
+		wl_shm_pool_destroy(pool);
+		close(fd);
+		wl_buffer_add_listener(x->wl, &buf_listener, x);
+		x->w = b.w;
+		return x;
+	}
+	return NULL;
+}
+
+/* ---------- layout ---------- */
+
+static int items_x0(void) {
+	int n = 1 + b.nwin;
+	int total = n * TILE + (n - 1) * GAP;
+	return (b.w - total) / 2;
+}
+
+static int clock_w(void) {
+	int a = paint_text_width(b.font, b.clock_l1), c = paint_text_width(b.font, b.clock_l2);
+	return (a > c ? a : c) + 24;
+}
+
+static int item_at(double x, double y) {
+	if (y < 0 || y >= b.h) return -1;
+	int x0 = items_x0(), top = (b.h - TILE) / 2;
+	if (y >= top && y < top + TILE) {
+		for (int i = 0; i <= b.nwin; i++) {
+			int ix = x0 + i * (TILE + GAP);
+			if (x >= ix && x < ix + TILE) return i;
+		}
+	}
+	if (x >= b.w - clock_w() - 8) return 1000;
+	return -1;
+}
+
+static uint32_t tile_color(const char *s) {
+	static const uint32_t pal[] = { 0xff0067c0, 0xff8a3ffc, 0xff107c10, 0xffc239b3,
+		0xffca5010, 0xff038387, 0xff5c2e91, 0xffb4009e };
+	uint32_t hsh = 5381;
+	for (; s && *s; s++) hsh = hsh * 33 + (unsigned char)*s;
+	return pal[hsh % (sizeof(pal) / sizeof(pal[0]))];
+}
+
+/* ---------- drawing ---------- */
+
+static void draw_start(struct canvas *c, int x, int y) {
+	/* Xplora DE mark: an accent diamond with a light X cut through it.
+	 * Deliberately not the Windows logo. */
+	float cx = x + TILE / 2.0f, cy = y + TILE / 2.0f, r = 11;
+	uint32_t acc = b.theme.accent;
+	for (int j = y; j < y + TILE; j++) {
+		for (int i = x; i < x + TILE; i++) {
+			float cov = 0;
+			for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
+				float fx = i + (sx + 0.5f) / 4 - cx, fy = j + (sy + 0.5f) / 4 - cy;
+				if ((fx < 0 ? -fx : fx) + (fy < 0 ? -fy : fy) <= r) cov += 1.0f / 16;
+			}
+			if (cov > 0) c->px[j * c->w + i] = over(premul(acc, cov), c->px[j * c->w + i]);
+		}
+	}
+	float d = 4.2f;
+	paint_line(c, cx - d, cy - d, cx + d, cy + d, 2.2f, 0xffffffff);
+	paint_line(c, cx - d, cy + d, cx + d, cy - d, 2.2f, 0xffffffff);
+}
+
+static void draw_app(struct canvas *c, struct win *w, int x, int y) {
+	const char *id = w->app_id && *w->app_id ? w->app_id : (w->title ? w->title : "?");
+	/* Last dotted component reads best (org.kde.dolphin -> dolphin). */
+	const char *base = strrchr(id, '.');
+	base = base && base[1] ? base + 1 : id;
+	paint_rrect(c, x + 8, y + 8, 24, 24, 5, tile_color(base));
+	char letter[8] = {0};
+	unsigned char ch = (unsigned char)base[0];
+	letter[0] = (ch >= 'a' && ch <= 'z') ? ch - 32 : (ch ? ch : '?');
+	int lw = paint_text_width(b.font_big, letter);
+	int asc = b.font_big ? b.font_big->ascent : 12;
+	paint_text(c, b.font_big, letter, x + 20 - lw / 2, y + 20 + asc / 2 - 1, c->w, 0xffffffff);
+	/* Indicator pill: long accent when active, short grey when just open. */
+	int pw = w->activated ? 16 : 6;
+	paint_rrect(c, x + (TILE - pw) / 2, y + TILE - 3, pw, 3, 1.5f,
+		w->activated ? b.theme.accent : b.theme.indicator);
+}
+
+static void update_clock(void) {
+	time_t now = time(NULL);
+	struct tm tm;
+	localtime_r(&now, &tm);
+	strftime(b.clock_l1, sizeof(b.clock_l1), "%H:%M", &tm);
+	strftime(b.clock_l2, sizeof(b.clock_l2), "%d/%m/%Y", &tm);
+}
+
+static void frame_done(void *data, struct wl_callback *cb, uint32_t t);
+static const struct wl_callback_listener frame_listener = { .done = frame_done };
+
+static void draw(void) {
+	if (!b.configured || b.w <= 0) return;
+	if (b.frame_pending) { b.dirty = true; return; }
+	struct buf *x = get_buf();
+	if (!x) { b.dirty = true; return; }
+	struct canvas c = { x->px, b.w, b.h };
+	paint_fill(&c, 0, 0, b.w, b.h, premul(b.theme.bar_bg, 1));
+	paint_fill(&c, 0, 0, b.w, 1, premul(b.theme.bar_border, 1));
+	int x0 = items_x0(), top = (b.h - TILE) / 2;
+	for (int i = 0; i <= b.nwin; i++) {
+		int ix = x0 + i * (TILE + GAP);
+		struct win *w = i ? &b.wins[i - 1] : NULL;
+		uint32_t bg = 0;
+		if (b.press == i && b.hover == i) bg = b.theme.bar_press;
+		else if (b.hover == i || (w && w->activated)) bg = b.theme.bar_hover;
+		if (bg) paint_rrect(&c, ix, top, TILE, TILE, 4, bg);
+		if (i == 0) draw_start(&c, ix, top);
+		else draw_app(&c, w, ix, top);
+	}
+	int cw = clock_w(), cx = b.w - cw - 8;
+	if (b.hover == 1000) paint_rrect(&c, cx, top, cw, TILE, 4, b.theme.bar_hover);
+	int asc = b.font ? b.font->ascent : 12;
+	int w1 = paint_text_width(b.font, b.clock_l1), w2 = paint_text_width(b.font, b.clock_l2);
+	paint_text(&c, b.font, b.clock_l1, cx + cw - 12 - w1, top + 4 + asc, b.w, b.theme.bar_fg);
+	paint_text(&c, b.font, b.clock_l2, cx + cw - 12 - w2, top + 21 + asc, b.w, b.theme.bar_fg);
+
+	wl_surface_attach(b.surf, x->wl, 0, 0);
+	wl_surface_damage_buffer(b.surf, 0, 0, b.w, b.h);
+	struct wl_callback *cb = wl_surface_frame(b.surf);
+	wl_callback_add_listener(cb, &frame_listener, NULL);
+	b.frame_pending = true;
+	wl_surface_commit(b.surf);
+	x->busy = true;
+	b.dirty = false;
+}
+
+static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
+	wl_callback_destroy(cb);
+	b.frame_pending = false;
+	if (b.dirty) draw();
+}
+
+/* ---------- foreign toplevels ---------- */
+
+static struct win *win_of(struct zwlr_foreign_toplevel_handle_v1 *h) {
+	for (int i = 0; i < b.nwin; i++) if (b.wins[i].h == h) return &b.wins[i];
+	return NULL;
+}
+
+static void t_title(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *s) {
+	struct win *w = win_of(h);
+	if (w) { free(w->title); w->title = strdup(s); }
+}
+static void t_app_id(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *s) {
+	struct win *w = win_of(h);
+	if (w) { free(w->app_id); w->app_id = strdup(s); }
+}
+static void t_out(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {}
+static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *st) {
+	struct win *w = win_of(h);
+	if (!w) return;
+	w->pending_activated = w->pending_minimized = false;
+	uint32_t *s;
+	wl_array_for_each(s, st) {
+		if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) w->pending_activated = true;
+		if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) w->pending_minimized = true;
+	}
+}
+static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
+	struct win *w = win_of(h);
+	if (!w) return;
+	w->activated = w->pending_activated;
+	w->minimized = w->pending_minimized;
+	draw();
+}
+static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
+	struct win *w = win_of(h);
+	if (w) {
+		free(w->title);
+		free(w->app_id);
+		int i = w - b.wins;
+		memmove(&b.wins[i], &b.wins[i + 1], (b.nwin - i - 1) * sizeof(struct win));
+		b.nwin--;
+		b.hover = b.press = -1;
+	}
+	zwlr_foreign_toplevel_handle_v1_destroy(h);
+	draw();
+}
+static void t_parent(void *d, struct zwlr_foreign_toplevel_handle_v1 *h,
+		struct zwlr_foreign_toplevel_handle_v1 *p) {}
+static const struct zwlr_foreign_toplevel_handle_v1_listener t_listener = {
+	.title = t_title, .app_id = t_app_id, .output_enter = t_out, .output_leave = t_out,
+	.state = t_state, .done = t_done, .closed = t_closed, .parent = t_parent,
+};
+
+static void m_toplevel(void *d, struct zwlr_foreign_toplevel_manager_v1 *m,
+		struct zwlr_foreign_toplevel_handle_v1 *h) {
+	if (b.nwin >= MAXWIN) { zwlr_foreign_toplevel_handle_v1_destroy(h); return; }
+	b.wins[b.nwin++] = (struct win){ .h = h };
+	zwlr_foreign_toplevel_handle_v1_add_listener(h, &t_listener, NULL);
+}
+static void m_finished(void *d, struct zwlr_foreign_toplevel_manager_v1 *m) {}
+static const struct zwlr_foreign_toplevel_manager_v1_listener m_listener = {
+	.toplevel = m_toplevel, .finished = m_finished,
+};
+
+/* ---------- pointer ---------- */
+
+static void set_hover(int i) {
+	if (i != b.hover) { b.hover = i; draw(); }
+}
+static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
+		wl_fixed_t x, wl_fixed_t y) {
+	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
+	set_hover(item_at(b.px, b.py));
+}
+static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
+	b.press = -1;
+	set_hover(-1);
+}
+static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
+	set_hover(item_at(b.px, b.py));
+}
+static void activate(int i) {
+	if (i < 1 || i > b.nwin) return;
+	struct win *w = &b.wins[i - 1];
+	if (w->activated && !w->minimized) {
+		zwlr_foreign_toplevel_handle_v1_set_minimized(w->h);
+	} else {
+		if (w->minimized) zwlr_foreign_toplevel_handle_v1_unset_minimized(w->h);
+		zwlr_foreign_toplevel_handle_v1_activate(w->h, b.seat);
+	}
+}
+static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
+		uint32_t button, uint32_t state) {
+	if (button != BTN_LEFT) return;
+	int i = item_at(b.px, b.py);
+	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		b.press = i;
+	} else {
+		if (b.press == i) activate(i); /* Start (0) and clock arrive in 1.5 / later */
+		b.press = -1;
+	}
+	draw();
+}
+static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {}
+static void p_frame(void *d, struct wl_pointer *p) {}
+static void p_axis_source(void *d, struct wl_pointer *p, uint32_t s) {}
+static void p_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) {}
+static void p_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) {}
+static const struct wl_pointer_listener p_listener = {
+	.enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button,
+	.axis = p_axis, .frame = p_frame, .axis_source = p_axis_source,
+	.axis_stop = p_axis_stop, .axis_discrete = p_axis_discrete,
+};
+
+static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
+	if ((caps & WL_SEAT_CAPABILITY_POINTER) && !b.ptr) {
+		b.ptr = wl_seat_get_pointer(s);
+		wl_pointer_add_listener(b.ptr, &p_listener, NULL);
+	}
+}
+static void seat_name(void *d, struct wl_seat *s, const char *n) {}
+static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = seat_name };
+
+/* ---------- layer surface ---------- */
+
+static void ls_configure(void *d, struct zwlr_layer_surface_v1 *s, uint32_t serial,
+		uint32_t w, uint32_t h) {
+	zwlr_layer_surface_v1_ack_configure(s, serial);
+	b.w = w; b.h = h ? h : BAR_H;
+	b.configured = true;
+	draw();
+}
+static void ls_closed(void *d, struct zwlr_layer_surface_v1 *s) {
+	wl_display_disconnect(b.dpy);
+	exit(0);
+}
+static const struct zwlr_layer_surface_v1_listener ls_listener = {
+	.configure = ls_configure, .closed = ls_closed,
+};
+
+static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface,
+		uint32_t ver) {
+	if (!strcmp(iface, wl_compositor_interface.name))
+		b.comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
+	else if (!strcmp(iface, wl_shm_interface.name))
+		b.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+	else if (!strcmp(iface, wl_seat_interface.name) && !b.seat) {
+		b.seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5);
+		wl_seat_add_listener(b.seat, &seat_listener, NULL);
+	} else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name))
+		b.ls = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
+	else if (!strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name)) {
+		b.ftl = wl_registry_bind(r, name, &zwlr_foreign_toplevel_manager_v1_interface,
+			ver < 3 ? ver : 3);
+		zwlr_foreign_toplevel_manager_v1_add_listener(b.ftl, &m_listener, NULL);
+	}
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
+static const struct wl_registry_listener reg_listener = {
+	.global = reg_global, .global_remove = reg_remove,
+};
+
+static int arm_clock(int fd) {
+	/* Fire exactly at the next minute boundary; CANCEL_ON_SET catches clock jumps. */
+	struct timespec now;
+	clock_gettime(CLOCK_REALTIME, &now);
+	struct itimerspec it = { .it_value = { .tv_sec = now.tv_sec - now.tv_sec % 60 + 60 } };
+	return timerfd_settime(fd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &it, NULL);
+}
+
+int main(void) {
+	b.datadir = getenv("XDE_DATA_DIR");
+	if (!b.datadir) b.datadir = XDE_DATADIR;
+	themefile_paths(b.confdir, sizeof(b.confdir), b.conf, sizeof(b.conf));
+	themefile_load(&b.theme, b.conf, b.datadir);
+	b.font = paint_font(b.datadir, "pixelsize=12");
+	b.font_big = paint_font(b.datadir, "pixelsize=15:weight=semibold");
+	update_clock();
+
+	b.dpy = wl_display_connect(NULL);
+	if (!b.dpy) { fprintf(stderr, "xde-bar: no wayland display\n"); return 1; }
+	struct wl_registry *reg = wl_display_get_registry(b.dpy);
+	wl_registry_add_listener(reg, &reg_listener, NULL);
+	wl_display_roundtrip(b.dpy);
+	if (!b.comp || !b.shm || !b.ls) { fprintf(stderr, "xde-bar: missing globals\n"); return 1; }
+
+	b.surf = wl_compositor_create_surface(b.comp);
+	b.lsurf = zwlr_layer_shell_v1_get_layer_surface(b.ls, b.surf, NULL,
+		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-bar");
+	zwlr_layer_surface_v1_add_listener(b.lsurf, &ls_listener, NULL);
+	zwlr_layer_surface_v1_set_size(b.lsurf, 0, BAR_H);
+	zwlr_layer_surface_v1_set_anchor(b.lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	zwlr_layer_surface_v1_set_exclusive_zone(b.lsurf, BAR_H);
+	wl_surface_commit(b.surf);
+
+	int tfd = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
+	arm_clock(tfd);
+	int ifd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+	inotify_add_watch(ifd, b.confdir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+
+	struct pollfd fds[3] = {
+		{ .fd = wl_display_get_fd(b.dpy), .events = POLLIN },
+		{ .fd = tfd, .events = POLLIN },
+		{ .fd = ifd, .events = POLLIN },
+	};
+	for (;;) {
+		while (wl_display_prepare_read(b.dpy) != 0) wl_display_dispatch_pending(b.dpy);
+		if (wl_display_flush(b.dpy) < 0 && errno != EAGAIN) break;
+		if (poll(fds, 3, -1) < 0) {
+			wl_display_cancel_read(b.dpy);
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (fds[0].revents & POLLIN) {
+			if (wl_display_read_events(b.dpy) < 0) break;
+		} else {
+			wl_display_cancel_read(b.dpy);
+		}
+		if (fds[0].revents & (POLLERR | POLLHUP)) break;
+		if (wl_display_dispatch_pending(b.dpy) < 0) break;
+		if (fds[1].revents & POLLIN) {
+			uint64_t n;
+			(void)!read(tfd, &n, sizeof(n));
+			arm_clock(tfd);
+			update_clock();
+			draw();
+		}
+		if (fds[2].revents & POLLIN) {
+			char ev[4096];
+			bool hit = false;
+			ssize_t n;
+			while ((n = read(ifd, ev, sizeof(ev))) > 0) {
+				for (char *p = ev; p < ev + n;) {
+					struct inotify_event *ie = (struct inotify_event *)p;
+					if (ie->len && !strcmp(ie->name, "xde.conf")) hit = true;
+					p += sizeof(*ie) + ie->len;
+				}
+			}
+			if (hit) { themefile_load(&b.theme, b.conf, b.datadir); draw(); }
+		}
+	}
+	return 0;
+}
