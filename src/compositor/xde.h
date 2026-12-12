@@ -131,6 +131,15 @@ struct xde_server {
 	struct xde_toplevel *sw_list[16];
 	struct wlr_scene_buffer *switcher;
 	struct fcft_font *font_big;
+	/* session lock */
+	struct wlr_session_lock_manager_v1 *lock_mgr;
+	struct wlr_session_lock_v1 *lock; /* live locker, NULL if none */
+	bool locked;                      /* true until a locker unlocks, even if it died */
+	struct wl_listener new_lock, lock_new_surface, lock_unlock, lock_destroy;
+	struct wlr_scene_tree *lock_tree;
+	struct wlr_scene_rect *lock_cover;
+	struct wl_event_source *lock_timer;
+	time_t lock_spawned;
 };
 
 struct xde_output {
@@ -213,6 +222,15 @@ int deco_button_at(struct xde_toplevel *t, double fx, double fy);
 void switcher_draw(struct xde_server *server, struct wlr_box *on);
 void switcher_hide(struct xde_server *server);
 void switcher_forget(struct xde_server *server, struct xde_toplevel *gone);
+
+/* lock.c */
+void lock_init(struct xde_server *server);
+bool xde_lock_surface(struct wlr_surface *s);
+void xde_lock_pointer(struct xde_server *server, uint32_t time);
+void xde_lock_layout(struct xde_server *server);
+void xde_lock_now(struct xde_server *server);
+void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface);
+void xde_kb_restore(struct xde_server *server);
 
 /* theme.c */
 void theme_load(struct xde_server *server);
