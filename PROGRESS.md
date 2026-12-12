@@ -122,3 +122,11 @@ container.
 - Bench (1 monitor): Xplora DE 21167/20339 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 59244/57338, 2 ticks, 4 threads, 40 ms.
 - Débito: foreign-toplevel output_enter ainda manda todos os outputs; sem config de posição/escala dos monitores (vai pro app de Configurações na 3.3).
 - Próximo: 2.5 Rede via NetworkManager (com NM falso).
+
+## 2.5 Rede via NetworkManager (feito 2026-12-12)
+- src/bar/net.c fala com o NM pelo barramento de sistema (sd-bus, mesma thread, só acorda com sinal). Lê dispositivos, WirelessEnabled, perfis salvos, conexões ativas, pontos de acesso (um por SSID, o mais forte).
+- Configurações rápidas ganham a parte de rede em cima, igual Win11: chave do Wi-Fi, lista com força do sinal, cadeado e "Conectado", senha inline com botão Conectar (AddAndActivateConnection com wpa-psk), rede salva conecta direto (ActivateConnection), clique na conectada desconecta, VPN com chave liga/desliga. Ícone da barra mostra Wi-Fi, cabo ou sem rede.
+- Teste t25-net.sh 17/17 com python-dbusmock (template networkmanager) num barramento de sistema privado; dbus-monitor confirma que a senha sai na chamada. Todos os testes antigos passam.
+- Problemas achados: o mock não seta ActiveAccessPoint (agora cai no SpecificObject da conexão ativa), entrada de AP reaproveitada guardava "ativo" velho, cabeçalho VPN sobrepunha a lista, e o mock emite sinal a cada chamada, o que fazia a barra girar em loop (agora só conta interfaces do NM e de propriedades).
+- Medição (mediana de 3): Xplora DE 21242 / 20435 KB, 0 ticks, 2 threads, barra em 28 ms. IceWM + Xorg 58520 / 56601 KB, 2 ticks, 4 threads, 39 ms. (bench sem barramento de sistema, rede desligada lá.)
+- Próximo: 2.6 Backend do xdg-desktop-portal (screenshot e screencast via PipeWire).

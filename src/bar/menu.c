@@ -620,7 +620,13 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 		uint32_t state) {
 	if (!m.state || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(m.state, key + 8);
-	if (qs_is_open() && sym == XKB_KEY_Escape) { qs_close(); return; }
+	if (qs_is_open()) {
+		/* the Wi-Fi password box gets the keys while it is open */
+		char qu[16] = "";
+		if (sym != XKB_KEY_Escape) xkb_state_key_get_utf8(m.state, key + 8, qu, sizeof(qu));
+		if (qs_key(sym, qu)) return;
+		if (sym == XKB_KEY_Escape) { qs_close(); return; }
+	}
 	if (tray_menu_open() && sym == XKB_KEY_Escape) { tray_menu_close(); return; }
 	if (!m.open) return;
 	switch (sym) {

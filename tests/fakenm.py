@@ -1,0 +1,27 @@
+# Drives the python-dbusmock NetworkManager template on $DBUS_SYSTEM_BUS_ADDRESS.
+# usage: fakenm.py setup | ethernet | vpn-add | kill-check
+import sys, dbus
+bus = dbus.SystemBus()
+nm = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager")
+mock = dbus.Interface(nm, "org.freedesktop.DBus.Mock")
+cmd = sys.argv[1]
+if cmd == "setup":
+    mock.SetNetworkingEnabled(True)
+    dev = mock.AddWiFiDevice("wlan0", "wlan0", 30)  # DISCONNECTED
+    # name, ssid, bssid, mode 2 = infra, freq, rate, strength, security (0x100 = KEY_MGMT_PSK)
+    mock.AddAccessPoint(dev, "ap1", "CasaKx", "00:11:22:33:44:01", 2, 2437, 54000, 82, 0x100)
+    mock.AddAccessPoint(dev, "ap2", "Vizinho", "00:11:22:33:44:02", 2, 2412, 54000, 41, 0x100)
+    mock.AddAccessPoint(dev, "ap3", "CafeAberto", "00:11:22:33:44:03", 2, 5180, 54000, 63, 0)
+    # Vizinho was used before: a saved profile exists, no password needed
+    mock.AddWiFiConnection(dev, "savedviz", "Vizinho", "wpa-psk")
+    nm.Set("org.freedesktop.NetworkManager", "WirelessEnabled", True,
+           dbus_interface="org.freedesktop.DBus.Properties")
+    print(dev)
+elif cmd == "vpn-add":
+    s = dbus.Dictionary({
+        "connection": dbus.Dictionary({"id": "Trabalho VPN", "type": "vpn",
+                                       "uuid": "11111111-2222-3333-4444-555555555555"}, signature="sv"),
+        "vpn": dbus.Dictionary({"service-type": "org.freedesktop.NetworkManager.openvpn"}, signature="sv"),
+    }, signature="sa{sv}")
+    st = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager/Settings")
+    print(dbus.Interface(st, "org.freedesktop.NetworkManager.Settings").AddConnection(s))
