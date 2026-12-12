@@ -92,6 +92,7 @@ struct xde_server {
 	struct wlr_output_layout *output_layout;
 	struct wl_list outputs;
 	struct wl_listener new_output;
+	struct wl_listener layout_change;
 
 	/* test control fifo (XDE_CTL) */
 	int ctl_fd;

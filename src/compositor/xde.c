@@ -627,12 +627,59 @@ static void output_request_state(struct wl_listener *listener, void *data) {
 
 static void output_destroy(struct wl_listener *listener, void *data) {
 	struct xde_output *output = wl_container_of(listener, output, destroy);
+	/* unplugged: its bar and popups get "closed", the client recreates
+	 * nothing for a monitor that is gone */
+	struct xde_layer *ly, *tmp;
+	wl_list_for_each_safe(ly, tmp, &output->server->layers, link) {
+		if (ly->layer_surface->output == output->wlr_output) {
+			ly->layer_surface->output = NULL;
+			wlr_layer_surface_v1_destroy(ly->layer_surface);
+		}
+	}
 
 	wl_list_remove(&output->frame.link);
 	wl_list_remove(&output->request_state.link);
 	wl_list_remove(&output->destroy.link);
 	wl_list_remove(&output->link);
 	free(output);
+}
+
+/* Monitors came or went (or moved): recompute every usable area and bring
+ * windows that ended up outside every monitor onto one, like Windows does. */
+static void layout_change(struct wl_listener *listener, void *data) {
+	struct xde_server *server = wl_container_of(listener, server, layout_change);
+	if (wl_list_empty(&server->outputs)) return;
+	struct xde_output *xo;
+	wl_list_for_each(xo, &server->outputs, link) {
+		struct wlr_box full;
+		wlr_output_layout_get_box(server->output_layout, xo->wlr_output, &full);
+		if (wlr_box_empty(&full)) continue;
+		/* stale usable box from the old position: start over from the full box */
+		if (!wlr_box_intersection(&(struct wlr_box){0}, &xo->usable, &full)) xo->usable = full;
+		layers_arrange(xo);
+	}
+	wlr_cursor_warp_closest(server->cursor, NULL, server->cursor->x, server->cursor->y);
+	struct wlr_output *dst = wlr_output_layout_output_at(server->output_layout,
+		server->cursor->x, server->cursor->y);
+	if (!dst) { xo = wl_container_of(server->outputs.next, xo, link); dst = xo->wlr_output; }
+	struct xde_output *dxo = output_for(server, dst);
+	struct wlr_box u = dxo && dxo->usable.width > 0 ? dxo->usable : (struct wlr_box){0};
+	if (wlr_box_empty(&u)) wlr_output_layout_get_box(server->output_layout, dst, &u);
+	struct xde_toplevel *t;
+	wl_list_for_each(t, &server->toplevels, link) {
+		struct wlr_box fb = frame_box(t);
+		if (wlr_output_layout_output_at(server->output_layout,
+				fb.x + fb.width / 2.0, fb.y + fb.height / 2.0)) continue;
+		if (t->maximized) {
+			wlr_scene_node_set_position(&t->scene_tree->node, u.x, u.y);
+			wlr_xdg_toplevel_set_size(t->xdg_toplevel, u.width, u.height - frame_th(t));
+			continue;
+		}
+		int nx = u.x + (u.width - fb.width) / 2, ny = u.y + (u.height - fb.height) / 2;
+		if (nx < u.x) nx = u.x;
+		if (ny < u.y) ny = u.y;
+		wlr_scene_node_set_position(&t->scene_tree->node, nx, ny); /* node = frame top left */
+	}
 }
 
 static void server_new_output(struct wl_listener *listener, void *data) {
@@ -1115,6 +1162,11 @@ static uint32_t now_msec(void) {
 	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static void add_one_output(struct wlr_backend *backend, void *data) {
+	int *wh = data;
+	if (wlr_backend_is_headless(backend)) wlr_headless_add_output(backend, wh[0], wh[1]);
+}
+
 static void ctl_dump(struct xde_server *server, const char *path) {
 	char tmp[512];
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
@@ -1144,6 +1196,10 @@ static void ctl_dump(struct xde_server *server, const char *path) {
 	wl_list_for_each(xo, &server->outputs, link) {
 		fprintf(f, "usable\t%s\t%d\t%d\t%d\t%d\n", xo->wlr_output->name,
 			xo->usable.x, xo->usable.y, xo->usable.width, xo->usable.height);
+		struct wlr_box ob;
+		wlr_output_layout_get_box(server->output_layout, xo->wlr_output, &ob);
+		fprintf(f, "output\t%s\t%d\t%d\t%d\t%d\n", xo->wlr_output->name, ob.x, ob.y,
+			ob.width, ob.height);
 	}
 	fprintf(f, "cursor\t%.0f\t%.0f\n", server->cursor->x, server->cursor->y);
 	fclose(f);
@@ -1196,6 +1252,19 @@ static void ctl_command(struct xde_server *server, char *line) {
 		wlr_seat_pointer_notify_axis(server->seat, now_msec(), WL_POINTER_AXIS_VERTICAL_SCROLL,
 			a, 0, WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
 		wlr_seat_pointer_notify_frame(server->seat);
+	} else if (strcmp(cmd, "output") == 0) {
+		/* hotplug test hooks: "output add 1920x1080", "output del HEADLESS-2" */
+		char op[16] = {0}, val[64] = {0};
+		sscanf(rest, "%15s %63s", op, val);
+		if (!strcmp(op, "add")) {
+			int wh[2] = { 1280, 720 };
+			sscanf(val, "%dx%d", &wh[0], &wh[1]);
+			wlr_multi_for_each_backend(server->backend, add_one_output, wh);
+		} else if (!strcmp(op, "del")) {
+			struct xde_output *xo, *tmp;
+			wl_list_for_each_safe(xo, tmp, &server->outputs, link)
+				if (!strcmp(xo->wlr_output->name, val)) { wlr_output_destroy(xo->wlr_output); break; }
+		}
 	} else if (strcmp(cmd, "quit") == 0) {
 		wl_display_terminate(server->wl_display);
 	}
@@ -1317,6 +1386,8 @@ int main(int argc, char *argv[]) {
 	/* Creates an output layout, which a wlroots utility for working with an
 	 * arrangement of screens in a physical layout. */
 	server.output_layout = wlr_output_layout_create(server.wl_display);
+	server.layout_change.notify = layout_change;
+	wl_signal_add(&server.output_layout->events.change, &server.layout_change);
 
 	/* Configure a listener to be notified when new outputs are available on the
 	 * backend. */
@@ -1500,6 +1571,7 @@ int main(int argc, char *argv[]) {
 
 	wlr_scene_node_destroy(&server.scene->tree.node);
 	wlr_xcursor_manager_destroy(server.cursor_mgr);
+	wl_list_remove(&server.layout_change.link);
 	wlr_cursor_destroy(server.cursor);
 	wlr_allocator_destroy(server.allocator);
 	wlr_renderer_destroy(server.renderer);
