@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "shell.h"
+#include "tray.h"
 #include "audio.h"
 
 #ifndef XDE_DATADIR
@@ -81,6 +82,10 @@ static int clock_w(void) {
 
 /* quick settings button (speaker) sits left of the clock */
 static int qs_x(void) { return b.w - clock_w() - 8 - GAP - TILE; }
+/* tray icons sit left of the speaker */
+static int tray_x0(void) {
+	return (audio_ok() ? qs_x() - GAP : qs_x() + TILE) - tray_count() * TRAY_W;
+}
 
 static int item_at(double x, double y) {
 	if (y < 0 || y >= b.h) return -1;
@@ -91,6 +96,8 @@ static int item_at(double x, double y) {
 			if (x >= ix && x < ix + TILE) return i;
 		}
 	}
+	if (y >= top && y < top + TILE && x >= tray_x0() && x < tray_x0() + tray_count() * TRAY_W)
+		return 3000 + (int)(x - tray_x0()) / TRAY_W;
 	if (audio_ok() && x >= qs_x() && x < qs_x() + TILE && y >= top && y < top + TILE) return 2000;
 	if (x >= b.w - clock_w() - 8) return 1000;
 	return -1;
@@ -186,6 +193,8 @@ static void draw(void) {
 				b.press == 2000 ? b.theme.bar_press : b.theme.bar_hover);
 		draw_speaker(&c, qx + 12, top + 12, 16, audio_volume(), audio_muted(), b.theme.bar_fg);
 	}
+	tray_draw(&c, tray_x0(), top, b.hover >= 3000 ? b.hover - 3000 : -1,
+		b.press >= 3000 ? b.press - 3000 : -1);
 	int cw = clock_w(), cx = b.w - cw - 8;
 	if (b.hover == 1000) paint_rrect(&c, cx, top, cw, TILE, 4, b.theme.bar_hover);
 	int asc = b.font ? b.font->ascent : 12;
@@ -286,6 +295,7 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 	if (menu_owns(s)) { menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (notify_owns(s)) { notify_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (qs_owns(s)) { qs_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
+	if (tray_owns(s)) { tray_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
 	set_hover(item_at(b.px, b.py));
 }
@@ -294,6 +304,7 @@ static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 	if (menu_owns(s)) { menu_leave(); return; }
 	if (notify_owns(s)) { notify_leave(); return; }
 	if (qs_owns(s)) { qs_leave(); return; }
+	if (tray_owns(s)) { tray_leave(); return; }
 	b.press = -1;
 	set_hover(-1);
 }
@@ -308,6 +319,10 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl
 	}
 	if (b.ptr_surf && qs_owns(b.ptr_surf)) {
 		qs_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+		return;
+	}
+	if (b.ptr_surf && tray_owns(b.ptr_surf)) {
+		tray_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 		return;
 	}
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
@@ -325,7 +340,25 @@ static void activate(int i) {
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 		uint32_t button, uint32_t state) {
-	if (button != BTN_LEFT) return;
+	bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+	if (b.ptr_surf && tray_owns(b.ptr_surf)) {
+		tray_button(pressed, button == BTN_RIGHT ? TRAY_RIGHT : button == BTN_MIDDLE ? TRAY_MIDDLE : TRAY_LEFT, t);
+		return;
+	}
+	if (button != BTN_LEFT) {
+		/* right and middle click only mean something on tray icons */
+		int i = item_at(b.px, b.py);
+		if ((button == BTN_RIGHT || button == BTN_MIDDLE) && i >= 3000 && b.ptr_surf == b.surf) {
+			if (pressed) b.press = i;
+			else {
+				if (b.press == i) tray_click(i - 3000, button == BTN_RIGHT ? TRAY_RIGHT : TRAY_MIDDLE,
+					tray_x0() + (i - 3000) * TRAY_W + TRAY_W / 2);
+				b.press = -1;
+			}
+			draw();
+		}
+		return;
+	}
 	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
 		menu_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
 		return;
@@ -342,7 +375,9 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
 		b.press = i;
 	} else {
-		if (b.press == i && i == 2000) qs_toggle();
+		if (b.press == i && i == 2000) { if (tray_menu_open()) tray_menu_close(); qs_toggle(); }
+		else if (b.press == i && i >= 3000)
+			tray_click(i - 3000, TRAY_LEFT, tray_x0() + (i - 3000) * TRAY_W + TRAY_W / 2);
 		else if (b.press == i && i == 0) { if (qs_is_open()) qs_close(); menu_toggle(); }
 		else if (b.press == i) activate(i);
 		b.press = -1;
@@ -353,6 +388,8 @@ static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fix
 	/* wheel over the speaker changes the volume, like Windows */
 	if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && b.ptr_surf == b.surf && b.hover == 2000)
 		qs_scroll(wl_fixed_to_double(v));
+	else if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && b.ptr_surf == b.surf && b.hover >= 3000)
+		tray_scroll(b.hover - 3000, wl_fixed_to_double(v));
 }
 static void p_frame(void *d, struct wl_pointer *p) {}
 static void p_axis_source(void *d, struct wl_pointer *p, uint32_t s) {}
@@ -456,6 +493,7 @@ int main(void) {
 	inotify_add_watch(ifd, b.confdir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
 
 	notify_init();
+	tray_init(notify_bus());
 	audio_init();
 	/* control fifo: the compositor writes "vol up|down|mute" for the volume keys */
 	char ctl[512];
@@ -512,6 +550,7 @@ int main(void) {
 				menu_redraw();
 				notify_redraw();
 				qs_redraw();
+				tray_redraw();
 			}
 		}
 		notify_dispatch(&fds[3]);
@@ -529,6 +568,7 @@ int main(void) {
 							fprintf(gf, "qs\t%d\t%d\nvol\t%.2f\t%d\nsinks\t%d\t%d\n",
 								qs_x() + TILE / 2, b.h / 2, audio_volume(), audio_muted(),
 								audio_nsinks(), audio_default());
+							tray_dump(gf, tray_x0(), b.h / 2);
 							fclose(gf);
 						}
 					} else qs_command(line);

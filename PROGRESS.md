@@ -104,3 +104,12 @@ container.
 - Bench (agora com pipewire+wireplumber nos dois lados, sem contar): Xplora DE 21082/20282 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 58150/55654, 2 ticks, 4 threads, 39 ms.
 - Débito: sem reconexão ao PipeWire depois de restart; ícones de app ainda letras; sem repetição de tecla na busca.
 - Próximo: 2.3 Bandeja (StatusNotifierItem + dbusmenu).
+
+## 2.3 Bandeja (feito 2026-12-12)
+- src/bar/tray.c: StatusNotifierWatcher (org.kde.StatusNotifierWatcher, nomes que KSNI, Qt, libappindicator e Electron usam) + host + cliente com.canonical.dbusmenu, tudo na mesma conexão sd-bus das notificações, sem thread. Spec conferida em freedesktop.org (StatusNotifierItem, Watcher, Icons em network byte order).
+- Ícones: IconName procurado como PNG (IconThemePath, hicolor, Adwaita, breeze, pixmaps) via libpng (já carregada pelo freetype), IconPixmap como reserva, reduzido uma vez para 16 px. SVG puro cai na letra (débito).
+- Itens Passive vão para o botão ^ (Mostrar ícones ocultos, igual Win11). Clique esquerdo = Activate (se falhar ou ItemIsMenu, abre o menu), direito = menu dbusmenu (AboutToShow + GetLayout), meio = SecondaryActivate, roda = Scroll. Submenus abrem no lugar. Separadores sobrando são limpos. Esc e perda de foco fecham.
+- Testado com apps reais no container: CopyQ (Qt 6/KStatusNotifierItem) e nm-applet (GTK/libappindicator, Passive sem NetworkManager). t23-tray 16/16: Activate abre a janela do CopyQ, menu GTK do nm-applet, "Exit" via dbusmenu Event fecha o CopyQ de verdade e o item some. Todos os anteriores verdes.
+- Bench: Xplora DE 21093/20345 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 58935/56984, 3 ticks, 4 threads, 40 ms.
+- Débito: ícones SVG only; tooltip; ícone de overlay/atenção; nm-applet volta a testar ativo na 2.5 (NM falso).
+- Próximo: 2.4 Multi monitor e hotplug.

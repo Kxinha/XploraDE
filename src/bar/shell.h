@@ -83,6 +83,8 @@ void notify_motion(double x, double y);
 void notify_leave(void);
 void notify_button(bool pressed);
 void notify_redraw(void);
+struct sd_bus;
+struct sd_bus *notify_bus(void);
 
 /* Taskbar redraw (bar.c) */
 void draw_bar(void);

@@ -16,6 +16,7 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
 #include "shell.h"
+#include "tray.h"
 
 #define MW 640
 #define MH 600
@@ -599,6 +600,7 @@ static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_s
 	/* Win11: the menu closes when something else takes focus. */
 	if (menu_owns(s)) menu_close();
 	if (qs_owns(s)) qs_close();
+	if (tray_owns(s)) tray_menu_close();
 }
 
 static void move_sel(int dx, int dy) {
@@ -619,6 +621,7 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 	if (!m.state || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(m.state, key + 8);
 	if (qs_is_open() && sym == XKB_KEY_Escape) { qs_close(); return; }
+	if (tray_menu_open() && sym == XKB_KEY_Escape) { tray_menu_close(); return; }
 	if (!m.open) return;
 	switch (sym) {
 	case XKB_KEY_Escape:
