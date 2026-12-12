@@ -127,9 +127,10 @@ void paint_rrect(struct canvas *c, int x, int y, int w, int h, float r, uint32_t
 				int hits = 0;
 				for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
 					float px = i + (sx + 0.5f) / 4, py = j + (sy + 0.5f) / 4;
-					float cx = px < x + r ? x + r : x + w - r;
-					float cy = py < y + r ? y + r : y + h - r;
-					float dx = px - cx, dy = py - cy;
+					/* 0 along an axis where the sample is between the corner centers
+					 * (fractional radii put pixels on both sides of the boundary) */
+					float dx = px < x + r ? px - (x + r) : px > x + w - r ? px - (x + w - r) : 0;
+					float dy = py < y + r ? py - (y + r) : py > y + h - r ? py - (y + h - r) : 0;
 					if (dx * dx + dy * dy <= r * r) hits++;
 				}
 				cov = hits / 16.0f;

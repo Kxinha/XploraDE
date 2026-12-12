@@ -13,6 +13,7 @@ struct xde_theme {
 	uint32_t btn_hover, btn_press, close_hover, close_press, close_fg;
 	uint32_t desktop, accent;
 	uint32_t bar_bg, bar_fg, bar_fg2, bar_hover, bar_press, bar_border, indicator;
+	uint32_t menu_bg, menu_border, menu_field, menu_field_border, menu_sel;
 };
 
 /* Fills dir (xplora-de config dir) and conf (xde.conf path). */

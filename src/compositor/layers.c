@@ -36,12 +36,20 @@ void layers_arrange(struct xde_output *output) {
 
 static void layer_map(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, map);
-	struct xde_output *o = output_for(ly->server, ly->layer_surface->output);
+	struct wlr_layer_surface_v1 *ls = ly->layer_surface;
+	struct xde_output *o = output_for(ly->server, ls->output);
 	if (o) layers_arrange(o);
+	/* Menus and launchers on top/overlay that want the keyboard get it on map. */
+	if (ls->current.keyboard_interactive != ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE &&
+			ls->current.layer >= ZWLR_LAYER_SHELL_V1_LAYER_TOP) {
+		ly->server->layer_kb = ls->surface;
+		xde_kb_enter(ly->server, ls->surface);
+	}
 }
 
 static void layer_unmap(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, unmap);
+	if (ly->server->layer_kb == ly->layer_surface->surface) xde_kb_restore(ly->server);
 	struct xde_output *o = output_for(ly->server, ly->layer_surface->output);
 	if (o) layers_arrange(o);
 }
@@ -63,6 +71,7 @@ static void layer_commit(struct wl_listener *l, void *data) {
 
 static void layer_destroy(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, destroy);
+	if (ly->server->layer_kb == ly->layer_surface->surface) xde_kb_restore(ly->server);
 	wl_list_remove(&ly->link);
 	wl_list_remove(&ly->map.link);
 	wl_list_remove(&ly->unmap.link);

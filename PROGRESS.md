@@ -42,11 +42,35 @@
   +4 MB vs 1.3 is the new bar process (its own fcft/fontconfig/libwayland-client copies of
   private dirty pages); accepted, still ~2.9x lighter than IceWM.
 
+### 1.5 Start menu (2026-12-12)
+- Lives inside the xde-bar process (no 3rd process). Opens as a 640x600 layer-shell surface
+  (top layer, keyboard ON_DEMAND, 12 px above the bar). App list, surface and buffers are
+  built on open and freed on close (malloc_trim), so it costs nothing while closed.
+- .desktop scan per Desktop Entry spec: XDG_DATA_HOME then XDG_DATA_DIRS, subdir ids
+  (sub/x.desktop -> sub-x.desktop), first id wins, Name[ll_CC]/Name[ll], NoDisplay/Hidden,
+  OnlyShowIn/NotShowIn vs XDG_CURRENT_DESKTOP (default XploraDE), TryExec, Terminal.
+- Pinned grid 6x4 from `pinned = a.desktop;b.desktop` in xde.conf, filled alphabetically.
+  Search ranks name prefix > word prefix > substring > GenericName/Keywords/Exec, top 10.
+- Keys: type to search, arrows, Enter launches, Esc clears then closes. Mouse hover/click.
+  Closes on focus loss (click a window, the desktop, a taskbar app) or Start again.
+- Launch: field codes stripped, double fork + setsid, /bin/sh -c, Terminal=true via $TERMINAL/foot.
+- Compositor: keyboard focus for top/overlay layer surfaces, restored to the window on
+  unmap or click; zwp_virtual_keyboard (wtype in tests); seat always advertises pointer +
+  keyboard; children get SIGCHLD back to default (was SIG_IGN inherited by every app).
+- Fixed paint_rrect AA bug with fractional radii (stray pixels at tile corners).
+- Tests: t15-menu.sh 16/16, t11 12/12, t13 15/15, t14 12/12; screenshots of pinned, search,
+  no results, keyboard selection, both dark themes checked by eye.
+- Bench (median of 3): xde+bar 20.2 MB idle / 18.9 MB with 3 windows (+1.7% vs 1.4),
+  0 ticks, 2 threads, 28 ms. IceWM+Xorg 60.8 / 58.3 MB, 1 tick, 4 threads, 38 ms.
+- Debt: app icons are still letter tiles. Real icons need PNG + SVG decoding of the icon
+  theme (plan: rasterize once into $XDG_RUNTIME_DIR cache); no key repeat in the search box.
+
 ## Notes / problems
 - Clicks land on a window's invisible CSD resize border, so test points must be well inside the visible area.
 
 ## Next
-1.5 Start menu: layer-shell popup from the bar (overlay layer, keyboard exclusive while open),
-pinned apps grid + search over .desktop files (XDG_DATA_DIRS/applications), launch via
-fork/exec with field codes stripped, icons from icon theme (rasterized once, cached in
-$XDG_RUNTIME_DIR). Consider merging the menu into xde-bar process to avoid a 3rd process.
+2.1 Notifications: org.freedesktop.Notifications server (spec 1.2) on the session bus,
+toolkit-free layer-shell popups (Win11 toast look, bottom right above the bar), actions,
+expire timeouts, replaces_id, CloseNotification + NotificationClosed/ActionInvoked signals.
+Decide process: inside xde-bar (sd-bus or libdbus) vs separate daemon; measure both.
+Test with notify-send + gdbus in the container (dbus-daemon --session).

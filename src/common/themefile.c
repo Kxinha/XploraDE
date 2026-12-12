@@ -15,6 +15,8 @@ static const struct xde_theme fallback = {
 	.bar_bg = 0xffeef2f7, .bar_fg = 0xff1b1b1b, .bar_fg2 = 0xff5f5f5f,
 	.bar_hover = 0x12000000, .bar_press = 0x0a000000, .bar_border = 0xffd9d9d9,
 	.indicator = 0xff8a8a8a,
+	.menu_bg = 0xfff3f3f3, .menu_border = 0xffd6d6d6, .menu_field = 0xffffffff,
+	.menu_field_border = 0xffe0e0e0, .menu_sel = 0x0f000000,
 };
 
 static char *trim(char *s) {
@@ -66,6 +68,9 @@ static void theme_kv(void *data, const char *k, const char *v) {
 		{"bar_bg", &t->bar_bg}, {"bar_fg", &t->bar_fg}, {"bar_fg2", &t->bar_fg2},
 		{"bar_hover", &t->bar_hover}, {"bar_press", &t->bar_press},
 		{"bar_border", &t->bar_border}, {"indicator", &t->indicator},
+		{"menu_bg", &t->menu_bg}, {"menu_border", &t->menu_border},
+		{"menu_field", &t->menu_field}, {"menu_field_border", &t->menu_field_border},
+		{"menu_sel", &t->menu_sel},
 	};
 	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
 		if (strcmp(k, map[i].k) == 0) {
