@@ -13,7 +13,7 @@ xdg_shell_h = custom_target('xdg-shell-protocol.h', input: xdg_shell_xml,
 proto_srv = []
 proto_cli = [custom_target('xdg-shell-protocol.c', input: xdg_shell_xml,
   output: 'xdg-shell-protocol.c', command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
-foreach p : ['wlr-layer-shell-unstable-v1', 'wlr-foreign-toplevel-management-unstable-v1']
+foreach p : ['wlr-layer-shell-unstable-v1', 'wlr-foreign-toplevel-management-unstable-v1', 'wlr-screencopy-unstable-v1']
   x = 'protocol' / p + '.xml'
   proto_srv += custom_target(p + '-protocol.h', input: x, output: p + '-protocol.h',
     command: [wayland_scanner, 'server-header', '@INPUT@', '@OUTPUT@'])
@@ -22,6 +22,11 @@ foreach p : ['wlr-layer-shell-unstable-v1', 'wlr-foreign-toplevel-management-uns
   proto_cli += custom_target(p + '-protocol.c', input: x, output: p + '-protocol.c',
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
 endforeach
+xo_xml = wl_protocol_dir / 'unstable/xdg-output/xdg-output-unstable-v1.xml'
+proto_portal = [custom_target('xdg-output-client.h', input: xo_xml, output: 'xdg-output-unstable-v1-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+  custom_target('xdg-output.c', input: xo_xml, output: 'xdg-output-unstable-v1-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
 datadir = get_option('prefix') / get_option('datadir') / 'xplora-de'
 add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
 cc = meson.get_compiler('c')
@@ -38,3 +43,14 @@ executable('xde-bar', 'src/bar/bar.c', 'src/bar/menu.c', 'src/bar/notify.c', 'sr
 install_subdir('data/themes', install_dir: datadir)
 install_data('data/fonts/selawk.ttf', 'data/fonts/selawksb.ttf', 'data/fonts/OFL.txt',
   install_dir: datadir / 'fonts')
+executable('xde-portal', 'src/portal/portal.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli, proto_portal,
+  dependencies: [dependency('wayland-client'), dependency('libsystemd'), dependency('libpipewire-0.3'),
+    dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), dependency('libpng'), cc.find_library('m')],
+  install: true, install_dir: get_option('libexecdir'))
+conf_portal = configuration_data()
+conf_portal.set('libexecdir', get_option('prefix') / get_option('libexecdir'))
+configure_file(input: 'data/portal/org.freedesktop.impl.portal.desktop.xde.service.in',
+  output: 'org.freedesktop.impl.portal.desktop.xde.service', configuration: conf_portal,
+  install_dir: get_option('datadir') / 'dbus-1/services')
+install_data('data/portal/xde.portal', install_dir: get_option('datadir') / 'xdg-desktop-portal/portals')
+install_data('data/portal/xde-portals.conf', install_dir: get_option('datadir') / 'xdg-desktop-portal')
