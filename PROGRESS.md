@@ -171,3 +171,13 @@ container.
 - Medição: Xplora DE 20906 / 20070 KB (+1%), 0 ticks, 2 threads, 28 ms. IceWM + Xorg 55179 / 53342 KB, 2 ticks, 4 threads, 40 ms.
 - Pendente: teste com adaptador real fica pra quando rodar na máquina.
 - Próximo: 3.3 App de Configurações próprio.
+
+## 3.3 App de Configurações (feito 2026-12-12)
+- xde-settings: janela xdg sem toolkit (pixman + fcft), páginas Tela, Bluetooth, Rede, Personalização, Som.
+- Monitores via wlr-output-management (compositor src/compositor/outputs.c), salvo em ~/.config/xplora-de/outputs.conf e restaurado no hotplug/reinício.
+- Papel de parede PNG/JPEG (src/common/image.c, wallpaper.c), escalado uma vez por saída, malloc_trim depois.
+- Temas trocáveis pela app (grava xde.conf, inotify recarrega).
+- t33-settings 17/17, suíte inteira verde. Settings ~10.6 MB PSS só enquanto aberta.
+- Bench: xde 20909 / 20127 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 54895 / 53058 KB, 2 ticks, 4 threads, 40 ms.
+- Dívidas: desligar monitor não persiste, Mica (blur do papel) ainda não, não testado em hardware real.
+- Próximo: 3.4 tearing e VRR.

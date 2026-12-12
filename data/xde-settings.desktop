@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Configurações
+Comment=Temas, telas, papel de parede, som, rede e Bluetooth
+Exec=xde-settings
+Icon=preferences-system
+Categories=Settings;

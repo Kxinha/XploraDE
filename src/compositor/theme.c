@@ -20,6 +20,7 @@ void theme_load(struct xde_server *server) {
 			(c & 0xff) / 255.0f, 1 };
 		wlr_scene_rect_set_color(server->bg, col);
 	}
+	wallpaper_update(server, true);
 	struct xde_toplevel *tl;
 	wl_list_for_each(tl, &server->all_toplevels, all_link) {
 		tl->title_w = -1; /* force redraw */
