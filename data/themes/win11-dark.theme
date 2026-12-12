@@ -1,0 +1,14 @@
+# Xplora DE theme: Windows 11 dark (palette from Xplora dark)
+title_active    = #202020
+title_inactive  = #2b2b2b
+fg_active       = #ffffff
+fg_inactive     = #9a9a9a
+border_active   = #4a4a4a
+border_inactive = #353535
+btn_hover       = #10ffffff
+btn_press       = #1cffffff
+close_hover     = #c42b1c
+close_press     = #b4271a
+close_fg        = #ffffff
+desktop         = #10161f
+accent          = #60cdff

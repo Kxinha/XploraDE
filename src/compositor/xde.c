@@ -1,179 +1,33 @@
-#include <assert.h>
-#include <getopt.h>
-#include <stdbool.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <time.h>
-#include <unistd.h>
-#include <wayland-server-core.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <wlr/backend.h>
-#include <wlr/backend/headless.h>
-#include <wlr/backend/multi.h>
-#include <wlr/types/wlr_screencopy_v1.h>
-#include <wlr/types/wlr_xdg_output_v1.h>
-#include <wlr/render/allocator.h>
-#include <wlr/render/wlr_renderer.h>
-#include <wlr/types/wlr_cursor.h>
-#include <wlr/types/wlr_compositor.h>
-#include <wlr/types/wlr_data_device.h>
-#include <wlr/types/wlr_input_device.h>
-#include <wlr/types/wlr_keyboard.h>
-#include <wlr/types/wlr_output.h>
-#include <wlr/types/wlr_output_layout.h>
-#include <wlr/types/wlr_pointer.h>
-#include <wlr/types/wlr_scene.h>
-#include <wlr/types/wlr_seat.h>
-#include <wlr/types/wlr_subcompositor.h>
-#include <wlr/types/wlr_xcursor_manager.h>
-#include <wlr/types/wlr_xdg_shell.h>
-#include <wlr/util/log.h>
-#include <xkbcommon/xkbcommon.h>
-
-/* For brevity's sake, struct members are annotated where they are used. */
-enum xde_cursor_mode {
-	XDE_CURSOR_PASSTHROUGH,
-	XDE_CURSOR_MOVE,
-	XDE_CURSOR_RESIZE,
-};
-
-struct xde_server {
-	struct wl_display *wl_display;
-	struct wlr_backend *backend;
-	struct wlr_renderer *renderer;
-	struct wlr_allocator *allocator;
-	struct wlr_scene *scene;
-	struct wlr_scene_output_layout *scene_layout;
-
-	struct wlr_xdg_shell *xdg_shell;
-	struct wl_listener new_xdg_toplevel;
-	struct wl_listener new_xdg_popup;
-	struct wl_list toplevels;
-
-	struct wlr_cursor *cursor;
-	struct wlr_xcursor_manager *cursor_mgr;
-	struct wl_listener cursor_motion;
-	struct wl_listener cursor_motion_absolute;
-	struct wl_listener cursor_button;
-	struct wl_listener cursor_axis;
-	struct wl_listener cursor_frame;
-
-	struct wlr_seat *seat;
-	struct wl_listener new_input;
-	struct wl_listener request_cursor;
-	struct wl_listener pointer_focus_change;
-	struct wl_listener request_set_selection;
-	struct wl_list keyboards;
-	enum xde_cursor_mode cursor_mode;
-	struct xde_toplevel *grabbed_toplevel;
-	double grab_x, grab_y;
-	struct wlr_box grab_geobox;
-	uint32_t resize_edges;
-
-	struct wlr_output_layout *output_layout;
-	struct wl_list outputs;
-	struct wl_listener new_output;
-
-	/* test control fifo (XDE_CTL) */
-	int ctl_fd;
-	bool fake_alt;
-	struct xde_toplevel *focused;
-	int cascade;
-	char ctl_buf[4096];
-	size_t ctl_len;
-};
-
-struct xde_output {
-	struct wl_list link;
-	struct xde_server *server;
-	struct wlr_output *wlr_output;
-	struct wl_listener frame;
-	struct wl_listener request_state;
-	struct wl_listener destroy;
-};
-
-struct xde_toplevel {
-	struct wl_list link;
-	struct xde_server *server;
-	struct wlr_xdg_toplevel *xdg_toplevel;
-	struct wlr_scene_tree *scene_tree;
-	struct wl_listener map;
-	struct wl_listener unmap;
-	struct wl_listener commit;
-	struct wl_listener destroy;
-	struct wl_listener request_move;
-	struct wl_listener request_resize;
-	struct wl_listener request_maximize;
-	struct wl_listener request_fullscreen;
-};
-
-struct xde_popup {
-	struct wlr_xdg_popup *xdg_popup;
-	struct wl_listener commit;
-	struct wl_listener destroy;
-};
-
-struct xde_keyboard {
-	struct wl_list link;
-	struct xde_server *server;
-	struct wlr_keyboard *wlr_keyboard;
-
-	struct wl_listener modifiers;
-	struct wl_listener key;
-	struct wl_listener destroy;
-};
+#include "xde.h"
 
 static void focus_toplevel(struct xde_toplevel *toplevel) {
-	/* Note: this function only deals with keyboard focus. */
 	if (toplevel == NULL) {
 		return;
 	}
 	struct xde_server *server = toplevel->server;
 	struct wlr_seat *seat = server->seat;
-	struct wlr_surface *prev_surface = seat->keyboard_state.focused_surface;
-	struct wlr_surface *surface = toplevel->xdg_toplevel->base->surface;
-	wlr_log(WLR_DEBUG, "xde: focus %p (was %p)", (void *)toplevel,
-		(void *)server->focused);
-	if (server->focused == toplevel) {
-		return;
+	struct xde_toplevel *prev = server->focused;
+	if (toplevel->minimized) {
+		toplevel->minimized = false;
+		wlr_scene_node_set_enabled(&toplevel->scene_tree->node, true);
 	}
-	if (server->focused) {
-		wlr_xdg_toplevel_set_activated(server->focused->xdg_toplevel, false);
-	}
-	server->focused = toplevel;
-	if (prev_surface == surface) {
-		/* Don't re-focus an already focused surface. */
-		return;
-	}
-	if (prev_surface) {
-		/*
-		 * Deactivate the previously focused surface. This lets the client know
-		 * it no longer has focus and the client will repaint accordingly, e.g.
-		 * stop displaying a caret.
-		 */
-		struct wlr_xdg_toplevel *prev_toplevel =
-			wlr_xdg_toplevel_try_from_wlr_surface(prev_surface);
-		if (prev_toplevel != NULL) {
-			wlr_xdg_toplevel_set_activated(prev_toplevel, false);
-		}
-	}
-	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
-	/* Move the toplevel to the front */
+	/* Raise even when already focused (click on the active window). */
 	wlr_scene_node_raise_to_top(&toplevel->scene_tree->node);
 	wl_list_remove(&toplevel->link);
 	wl_list_insert(&server->toplevels, &toplevel->link);
-	/* Activate the new surface */
+	if (prev == toplevel) {
+		return;
+	}
+	if (prev) {
+		wlr_xdg_toplevel_set_activated(prev->xdg_toplevel, false);
+	}
+	server->focused = toplevel;
 	wlr_xdg_toplevel_set_activated(toplevel->xdg_toplevel, true);
-	/*
-	 * Tell the seat to have the keyboard enter this surface. wlroots will keep
-	 * track of this and automatically send key events to the appropriate
-	 * clients without additional work on your part.
-	 */
+	if (prev) deco_update(prev);
+	deco_update(toplevel);
+	struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);
 	if (keyboard != NULL) {
-		wlr_seat_keyboard_notify_enter(seat, surface,
+		wlr_seat_keyboard_notify_enter(seat, toplevel->xdg_toplevel->base->surface,
 			keyboard->keycodes, keyboard->num_keycodes, &keyboard->modifiers);
 	}
 }
@@ -382,32 +236,90 @@ static void seat_request_set_selection(struct wl_listener *listener, void *data)
 	wlr_seat_set_selection(server->seat, event->source, event->serial);
 }
 
+static int frame_th(struct xde_toplevel *t) {
+	return t->ssd ? XDE_TITLE_H : 0;
+}
+
+/* Visible frame box in layout coords (title bar included). */
+static struct wlr_box frame_box(struct xde_toplevel *t) {
+	struct wlr_box *g = &t->xdg_toplevel->base->geometry;
+	return (struct wlr_box){ t->scene_tree->node.x, t->scene_tree->node.y,
+		g->width, g->height + frame_th(t) };
+}
+
+/* Topmost toplevel at a point. *surface is NULL when the point is on our
+ * own decoration (title bar or border) rather than on a client surface. */
 static struct xde_toplevel *desktop_toplevel_at(
 		struct xde_server *server, double lx, double ly,
 		struct wlr_surface **surface, double *sx, double *sy) {
-	/* This returns the topmost node in the scene at the given layout coords.
-	 * We only care about surface nodes as we are specifically looking for a
-	 * surface in the surface tree of a xde_toplevel. */
+	*surface = NULL;
 	struct wlr_scene_node *node = wlr_scene_node_at(
 		&server->scene->tree.node, lx, ly, sx, sy);
-	if (node == NULL || node->type != WLR_SCENE_NODE_BUFFER) {
+	if (node == NULL) {
 		return NULL;
 	}
-	struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
-	struct wlr_scene_surface *scene_surface =
-		wlr_scene_surface_try_from_buffer(scene_buffer);
-	if (!scene_surface) {
-		return NULL;
+	if (node->type == WLR_SCENE_NODE_BUFFER) {
+		struct wlr_scene_surface *ss =
+			wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
+		if (ss) {
+			*surface = ss->surface;
+		}
 	}
-
-	*surface = scene_surface->surface;
-	/* Find the node corresponding to the xde_toplevel at the root of this
-	 * surface tree, it is the only one for which we set the data field. */
 	struct wlr_scene_tree *tree = node->parent;
 	while (tree != NULL && tree->node.data == NULL) {
 		tree = tree->node.parent;
 	}
-	return tree->node.data;
+	return tree ? tree->node.data : NULL;
+}
+
+/* Resize edges when the pointer is in the invisible band just outside an
+ * SSD window (Windows 11 has the same grab area). */
+static uint32_t edge_at(struct xde_server *server, double x, double y,
+		struct xde_toplevel **out) {
+	struct xde_toplevel *t;
+	wl_list_for_each(t, &server->toplevels, link) {
+		if (t->minimized) continue;
+		struct wlr_box b = frame_box(t);
+		bool inside = x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;
+		if (inside) return 0; /* a window above covers the point */
+		if (!t->ssd || t->maximized) continue;
+		if (x < b.x - XDE_EDGE || x >= b.x + b.width + XDE_EDGE ||
+				y < b.y - XDE_EDGE || y >= b.y + b.height + XDE_EDGE) continue;
+		uint32_t e = 0;
+		if (x < b.x) e |= WLR_EDGE_LEFT;
+		if (x >= b.x + b.width) e |= WLR_EDGE_RIGHT;
+		if (y < b.y) e |= WLR_EDGE_TOP;
+		if (y >= b.y + b.height) e |= WLR_EDGE_BOTTOM;
+		*out = t;
+		return e;
+	}
+	return 0;
+}
+
+static const char *edge_cursor(uint32_t e) {
+	switch (e) {
+	case WLR_EDGE_TOP: return "n-resize";
+	case WLR_EDGE_BOTTOM: return "s-resize";
+	case WLR_EDGE_LEFT: return "w-resize";
+	case WLR_EDGE_RIGHT: return "e-resize";
+	case WLR_EDGE_TOP | WLR_EDGE_LEFT: return "nw-resize";
+	case WLR_EDGE_TOP | WLR_EDGE_RIGHT: return "ne-resize";
+	case WLR_EDGE_BOTTOM | WLR_EDGE_LEFT: return "sw-resize";
+	case WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT: return "se-resize";
+	}
+	return "default";
+}
+
+static void set_hover(struct xde_server *server, struct xde_toplevel *t, int btn) {
+	if (server->hover && server->hover != t) {
+		server->hover->hover_btn = XDE_BTN_NONE;
+		deco_update(server->hover);
+	}
+	server->hover = t;
+	if (t && t->hover_btn != btn) {
+		t->hover_btn = btn;
+		deco_update(t);
+	}
 }
 
 static void begin_interactive(struct xde_toplevel *toplevel,
@@ -420,24 +332,24 @@ static void reset_cursor_mode(struct xde_server *server) {
 }
 
 static void process_cursor_move(struct xde_server *server) {
-	/* Move the grabbed toplevel to the new position. */
 	struct xde_toplevel *toplevel = server->grabbed_toplevel;
+	if (toplevel->maximized) {
+		/* Like Windows: a maximized window only restores once it is really
+		 * dragged, so a plain click or double click on the title stays put. */
+		double dx = server->cursor->x - server->press_x, dy = server->cursor->y - server->press_y;
+		if (dx * dx + dy * dy < 25) return;
+		struct wlr_box fb = frame_box(toplevel);
+		double rel = fb.width ? (server->press_x - fb.x) / fb.width : 0.5;
+		xde_toggle_maximize(toplevel);
+		server->grab_x = rel * toplevel->saved.width;
+		server->grab_y = server->press_y - fb.y;
+	}
 	wlr_scene_node_set_position(&toplevel->scene_tree->node,
 		server->cursor->x - server->grab_x,
 		server->cursor->y - server->grab_y);
 }
 
 static void process_cursor_resize(struct xde_server *server) {
-	/*
-	 * Resizing the grabbed toplevel can be a little bit complicated, because we
-	 * could be resizing from any corner or edge. This not only resizes the
-	 * toplevel on one or two axes, but can also move the toplevel if you resize
-	 * from the top or left edges (or top-left corner).
-	 *
-	 * Note that some shortcuts are taken here. In a more fleshed-out
-	 * compositor, you'd wait for the client to prepare a buffer at the new
-	 * size, then commit any movement that was prepared.
-	 */
 	struct xde_toplevel *toplevel = server->grabbed_toplevel;
 	double border_x = server->cursor->x - server->grab_x;
 	double border_y = server->cursor->y - server->grab_y;
@@ -445,41 +357,29 @@ static void process_cursor_resize(struct xde_server *server) {
 	int new_right = server->grab_geobox.x + server->grab_geobox.width;
 	int new_top = server->grab_geobox.y;
 	int new_bottom = server->grab_geobox.y + server->grab_geobox.height;
+	int th = frame_th(toplevel);
+	int min_w = toplevel->ssd ? 3 * XDE_BTN_W + 40 : 1, min_h = th + 1;
 
 	if (server->resize_edges & WLR_EDGE_TOP) {
 		new_top = border_y;
-		if (new_top >= new_bottom) {
-			new_top = new_bottom - 1;
-		}
+		if (new_top > new_bottom - min_h) new_top = new_bottom - min_h;
 	} else if (server->resize_edges & WLR_EDGE_BOTTOM) {
 		new_bottom = border_y;
-		if (new_bottom <= new_top) {
-			new_bottom = new_top + 1;
-		}
+		if (new_bottom < new_top + min_h) new_bottom = new_top + min_h;
 	}
 	if (server->resize_edges & WLR_EDGE_LEFT) {
 		new_left = border_x;
-		if (new_left >= new_right) {
-			new_left = new_right - 1;
-		}
+		if (new_left > new_right - min_w) new_left = new_right - min_w;
 	} else if (server->resize_edges & WLR_EDGE_RIGHT) {
 		new_right = border_x;
-		if (new_right <= new_left) {
-			new_right = new_left + 1;
-		}
+		if (new_right < new_left + min_w) new_right = new_left + min_w;
 	}
-
-	struct wlr_box *geo_box = &toplevel->xdg_toplevel->base->geometry;
-	wlr_scene_node_set_position(&toplevel->scene_tree->node,
-		new_left - geo_box->x, new_top - geo_box->y);
-
-	int new_width = new_right - new_left;
-	int new_height = new_bottom - new_top;
-	wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, new_width, new_height);
+	wlr_scene_node_set_position(&toplevel->scene_tree->node, new_left, new_top);
+	wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel,
+		new_right - new_left, new_bottom - new_top - th);
 }
 
 static void process_cursor_motion(struct xde_server *server, uint32_t time) {
-	/* If the mode is non-passthrough, delegate to those functions. */
 	if (server->cursor_mode == XDE_CURSOR_MOVE) {
 		process_cursor_move(server);
 		return;
@@ -488,50 +388,34 @@ static void process_cursor_motion(struct xde_server *server, uint32_t time) {
 		return;
 	}
 
-	/* Otherwise, find the toplevel under the pointer and send the event along. */
 	double sx, sy;
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = NULL;
 	struct xde_toplevel *toplevel = desktop_toplevel_at(server,
 			server->cursor->x, server->cursor->y, &surface, &sx, &sy);
-	if (!toplevel) {
-		/* If there's no toplevel under the cursor, set the cursor image to a
-		 * default. This is what makes the cursor image appear when you move it
-		 * around the screen, not over any toplevels. */
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
-	}
-	if (surface) {
-		/*
-		 * Send pointer enter and motion events.
-		 *
-		 * The enter event gives the surface "pointer focus", which is distinct
-		 * from keyboard focus. You get pointer focus by moving the pointer over
-		 * a window.
-		 *
-		 * Note that wlroots will avoid sending duplicate enter/motion events if
-		 * the surface has already has pointer focus or if the client is already
-		 * aware of the coordinates passed.
-		 */
-		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
-		wlr_seat_pointer_notify_motion(seat, time, sx, sy);
+	struct xde_toplevel *et = NULL;
+	uint32_t edges = toplevel ? 0 : edge_at(server, server->cursor->x, server->cursor->y, &et);
+
+	if (toplevel && !surface) {
+		struct wlr_box b = frame_box(toplevel);
+		int btn = deco_button_at(toplevel, server->cursor->x - b.x, server->cursor->y - b.y);
+		set_hover(server, toplevel, btn >= 0 ? btn : XDE_BTN_NONE);
 	} else {
-		/* Clear pointer focus so future button events and such are not sent to
-		 * the last client to have the cursor over it. */
-		wlr_seat_pointer_clear_focus(seat);
+		set_hover(server, NULL, XDE_BTN_NONE);
 	}
+	if (!surface) {
+		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, edge_cursor(edges));
+		wlr_seat_pointer_clear_focus(seat);
+		return;
+	}
+	wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
+	wlr_seat_pointer_notify_motion(seat, time, sx, sy);
 }
 
 static void server_cursor_motion(struct wl_listener *listener, void *data) {
-	/* This event is forwarded by the cursor when a pointer emits a _relative_
-	 * pointer motion event (i.e. a delta) */
 	struct xde_server *server =
 		wl_container_of(listener, server, cursor_motion);
 	struct wlr_pointer_motion_event *event = data;
-	/* The cursor doesn't move unless we tell it to. The cursor automatically
-	 * handles constraining the motion to the output layout, as well as any
-	 * special configuration applied for the specific input device which
-	 * generated the event. You can pass NULL for the device if you want to move
-	 * the cursor around without any input. */
 	wlr_cursor_move(server->cursor, &event->pointer->base,
 			event->delta_x, event->delta_y);
 	process_cursor_motion(server, event->time_msec);
@@ -539,12 +423,6 @@ static void server_cursor_motion(struct wl_listener *listener, void *data) {
 
 static void server_cursor_motion_absolute(
 		struct wl_listener *listener, void *data) {
-	/* This event is forwarded by the cursor when a pointer emits an _absolute_
-	 * motion event, from 0..1 on each axis. This happens, for example, when
-	 * wlroots is running under a Wayland window rather than KMS+DRM, and you
-	 * move the mouse over the window. You could enter the window from any edge,
-	 * so we have to warp the mouse there. There is also some hardware which
-	 * emits these events. */
 	struct xde_server *server =
 		wl_container_of(listener, server, cursor_motion_absolute);
 	struct wlr_pointer_motion_absolute_event *event = data;
@@ -553,39 +431,90 @@ static void server_cursor_motion_absolute(
 	process_cursor_motion(server, event->time_msec);
 }
 
+static void title_button_action(struct xde_toplevel *t, int btn) {
+	switch (btn) {
+	case XDE_BTN_CLOSE: wlr_xdg_toplevel_send_close(t->xdg_toplevel); break;
+	case XDE_BTN_MAX: xde_toggle_maximize(t); break;
+	case XDE_BTN_MIN: xde_minimize(t); break;
+	}
+}
+
 static void server_cursor_button(struct wl_listener *listener, void *data) {
-	/* This event is forwarded by the cursor when a pointer emits a button
-	 * event. */
 	struct xde_server *server =
 		wl_container_of(listener, server, cursor_button);
 	struct wlr_pointer_button_event *event = data;
-	/* Notify the client with pointer focus that a button press has occurred */
-	wlr_seat_pointer_notify_button(server->seat,
-			event->time_msec, event->button, event->state);
-	if (event->state == WL_POINTER_BUTTON_STATE_RELEASED) {
-		/* If you released any buttons, we exit interactive move/resize mode. */
+	bool pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
+	double cx = server->cursor->x, cy = server->cursor->y;
+
+	if (!pressed) {
+		if (server->btn_win) { /* click completes only if released on the same button */
+			struct xde_toplevel *t = server->btn_win;
+			struct wlr_box b = frame_box(t);
+			int btn = deco_button_at(t, cx - b.x, cy - b.y);
+			int was = t->press_btn;
+			server->btn_win = NULL;
+			t->press_btn = XDE_BTN_NONE;
+			deco_update(t);
+			if (btn == was) title_button_action(t, btn);
+			return;
+		}
+		wlr_seat_pointer_notify_button(server->seat,
+				event->time_msec, event->button, event->state);
 		reset_cursor_mode(server);
-	} else {
-		/* Focus that client if the button was _pressed_ */
-		double sx, sy;
-		struct wlr_surface *surface = NULL;
-		struct xde_toplevel *toplevel = desktop_toplevel_at(server,
-				server->cursor->x, server->cursor->y, &surface, &sx, &sy);
-		wlr_log(WLR_DEBUG, "xde: press at %.0f,%.0f hits %p",
-			server->cursor->x, server->cursor->y, (void *)toplevel);
-		focus_toplevel(toplevel);
-		struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
-		bool alt = (kb && (wlr_keyboard_get_modifiers(kb) & WLR_MODIFIER_ALT)) ||
-			server->fake_alt;
-		if (toplevel && alt) {
-			if (event->button == 0x110 /* BTN_LEFT */) {
+		return;
+	}
+
+	double sx, sy;
+	struct wlr_surface *surface = NULL;
+	struct xde_toplevel *toplevel = desktop_toplevel_at(server, cx, cy, &surface, &sx, &sy);
+	if (!toplevel) {
+		struct xde_toplevel *et = NULL;
+		uint32_t edges = edge_at(server, cx, cy, &et);
+		if (edges && event->button == 0x110) {
+			focus_toplevel(et);
+			begin_interactive(et, XDE_CURSOR_RESIZE, edges);
+		}
+		return;
+	}
+	focus_toplevel(toplevel);
+
+	struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
+	bool alt = (kb && (wlr_keyboard_get_modifiers(kb) & WLR_MODIFIER_ALT)) ||
+		server->fake_alt;
+	if (alt) {
+		if (event->button == 0x110 /* BTN_LEFT */) {
+			begin_interactive(toplevel, XDE_CURSOR_MOVE, 0);
+		} else if (event->button == 0x111 /* BTN_RIGHT */) {
+			begin_interactive(toplevel, XDE_CURSOR_RESIZE,
+				WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT);
+		}
+		return;
+	}
+
+	if (!surface) { /* our decoration */
+		struct wlr_box b = frame_box(toplevel);
+		int btn = deco_button_at(toplevel, cx - b.x, cy - b.y);
+		if (event->button != 0x110) return;
+		if (btn >= 0) {
+			server->btn_win = toplevel;
+			toplevel->press_btn = btn;
+			toplevel->hover_btn = btn;
+			deco_update(toplevel);
+		} else if (btn == XDE_BTN_NONE) { /* title area: double click maximizes */
+			if (server->last_title_win == toplevel &&
+					event->time_msec - server->last_title_click < 400) {
+				server->last_title_win = NULL;
+				xde_toggle_maximize(toplevel);
+			} else {
+				server->last_title_win = toplevel;
+				server->last_title_click = event->time_msec;
 				begin_interactive(toplevel, XDE_CURSOR_MOVE, 0);
-			} else if (event->button == 0x111 /* BTN_RIGHT */) {
-				begin_interactive(toplevel, XDE_CURSOR_RESIZE,
-					WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT);
 			}
 		}
+		return;
 	}
+	wlr_seat_pointer_notify_button(server->seat,
+			event->time_msec, event->button, event->state);
 }
 
 static void server_cursor_axis(struct wl_listener *listener, void *data) {
@@ -712,9 +641,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 }
 
 static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
-	/* Called when the surface is mapped, or ready to display on-screen. */
 	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, map);
-
 	struct xde_server *server = toplevel->server;
 	wl_list_insert(&server->toplevels, &toplevel->link);
 
@@ -724,55 +651,112 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 		server->cursor->x, server->cursor->y);
 	struct wlr_box ob = {0};
 	wlr_output_layout_get_box(server->output_layout, out, &ob);
-	struct wlr_box *g = &toplevel->xdg_toplevel->base->geometry;
+	struct wlr_box fb = frame_box(toplevel);
 	int off = (server->cascade++ % 6) * 32;
-	int x = ob.x + (ob.width - g->width) / 2 + off - 80;
-	int y = ob.y + (ob.height - g->height) / 2 + off - 80;
+	int x = ob.x + (ob.width - fb.width) / 2 + off - 80;
+	int y = ob.y + (ob.height - fb.height) / 2 + off - 80;
 	if (x < ob.x) x = ob.x;
 	if (y < ob.y) y = ob.y;
-	wlr_scene_node_set_position(&toplevel->scene_tree->node, x - g->x, y - g->y);
+	wlr_scene_node_set_position(&toplevel->scene_tree->node, x, y);
+	deco_update(toplevel);
 
 	focus_toplevel(toplevel);
 }
 
-static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
-	/* Called when the surface is unmapped, and should no longer be shown. */
-	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, unmap);
-
-	/* Reset the cursor mode if the grabbed toplevel was unmapped. */
-	if (toplevel == toplevel->server->grabbed_toplevel) {
-		reset_cursor_mode(toplevel->server);
-	}
-
-	wl_list_remove(&toplevel->link);
-	if (toplevel->server->focused == toplevel) {
-		toplevel->server->focused = NULL;
-		/* Give focus to the next window in stacking order. */
-		if (!wl_list_empty(&toplevel->server->toplevels)) {
-			struct xde_toplevel *next = wl_container_of(
-				toplevel->server->toplevels.next, next, link);
-			focus_toplevel(next);
+static void focus_next(struct xde_server *server) {
+	struct xde_toplevel *t;
+	wl_list_for_each(t, &server->toplevels, link) {
+		if (!t->minimized) {
+			focus_toplevel(t);
+			return;
 		}
 	}
 }
 
-static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
-	/* Called when a new surface state is committed. */
-	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, commit);
+static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
+	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, unmap);
+	struct xde_server *server = toplevel->server;
 
-	if (toplevel->xdg_toplevel->base->initial_commit) {
-		/* When an xdg_surface performs an initial commit, the compositor must
-		 * reply with a configure so the client can map the surface. xde
-		 * configures the xdg_toplevel with 0,0 size to let the client pick the
-		 * dimensions itself. */
-		wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, 0, 0);
+	if (toplevel == server->grabbed_toplevel) {
+		reset_cursor_mode(server);
+	}
+	if (server->hover == toplevel) server->hover = NULL;
+	if (server->btn_win == toplevel) server->btn_win = NULL;
+	if (server->last_title_win == toplevel) server->last_title_win = NULL;
+	wl_list_remove(&toplevel->link);
+	if (server->focused == toplevel) {
+		server->focused = NULL;
+		focus_next(server);
 	}
 }
 
+static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
+	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, commit);
+	struct wlr_xdg_toplevel *xt = toplevel->xdg_toplevel;
+
+	if (xt->base->initial_commit) {
+		/* Ask for server side decorations: Windows 11 style title bars. */
+		if (toplevel->decoration) {
+			wlr_xdg_toplevel_decoration_v1_set_mode(toplevel->decoration,
+				WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+		}
+		wlr_xdg_toplevel_set_size(xt, 0, 0);
+		return;
+	}
+	toplevel->ssd = toplevel->decoration && toplevel->decoration->current.mode ==
+		WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+	deco_update(toplevel);
+}
+
+static void deco_handle_request_mode(struct wl_listener *listener, void *data) {
+	struct xde_toplevel *t = wl_container_of(listener, t, deco_request_mode);
+	if (t->xdg_toplevel->base->initialized) {
+		wlr_xdg_toplevel_decoration_v1_set_mode(t->decoration,
+			WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+	}
+}
+
+static void deco_handle_destroy(struct wl_listener *listener, void *data) {
+	struct xde_toplevel *t = wl_container_of(listener, t, deco_destroy);
+	wl_list_remove(&t->deco_request_mode.link);
+	wl_list_remove(&t->deco_destroy.link);
+	t->decoration = NULL;
+	t->ssd = false;
+	deco_update(t);
+}
+
+static void server_new_decoration(struct wl_listener *listener, void *data) {
+	struct xde_server *server = wl_container_of(listener, server, new_decoration);
+	struct wlr_xdg_toplevel_decoration_v1 *deco = data;
+	struct xde_toplevel *t;
+	wl_list_for_each(t, &server->all_toplevels, all_link) {
+		if (t->xdg_toplevel != deco->toplevel) continue;
+		t->decoration = deco;
+		t->deco_request_mode.notify = deco_handle_request_mode;
+		wl_signal_add(&deco->events.request_mode, &t->deco_request_mode);
+		t->deco_destroy.notify = deco_handle_destroy;
+		wl_signal_add(&deco->events.destroy, &t->deco_destroy);
+		if (deco->toplevel->base->initialized) {
+			wlr_xdg_toplevel_decoration_v1_set_mode(deco,
+				WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+		}
+		return;
+	}
+}
+
+static void xdg_toplevel_set_title(struct wl_listener *listener, void *data) {
+	struct xde_toplevel *t = wl_container_of(listener, t, set_title);
+	deco_update(t);
+}
+
 static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
-	/* Called when the xdg_toplevel is destroyed. */
 	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, destroy);
 
+	if (toplevel->decoration) {
+		wl_list_remove(&toplevel->deco_request_mode.link);
+		wl_list_remove(&toplevel->deco_destroy.link);
+	}
+	wl_list_remove(&toplevel->all_link);
 	wl_list_remove(&toplevel->map.link);
 	wl_list_remove(&toplevel->unmap.link);
 	wl_list_remove(&toplevel->commit.link);
@@ -781,83 +765,94 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&toplevel->request_resize.link);
 	wl_list_remove(&toplevel->request_maximize.link);
 	wl_list_remove(&toplevel->request_fullscreen.link);
-
+	wl_list_remove(&toplevel->set_title.link);
+	wlr_scene_node_destroy(&toplevel->scene_tree->node);
+	free(toplevel->title_text);
 	free(toplevel);
 }
 
 static void begin_interactive(struct xde_toplevel *toplevel,
 		enum xde_cursor_mode mode, uint32_t edges) {
-	/* This function sets up an interactive move or resize operation, where the
-	 * compositor stops propagating pointer events to clients and instead
-	 * consumes them itself, to move or resize windows. */
 	struct xde_server *server = toplevel->server;
+	double cx = server->cursor->x, cy = server->cursor->y;
 
+	if (toplevel->maximized && mode != XDE_CURSOR_MOVE) return;
+	server->press_x = cx;
+	server->press_y = cy;
 	server->grabbed_toplevel = toplevel;
 	server->cursor_mode = mode;
 
+	struct wlr_box fb = frame_box(toplevel);
 	if (mode == XDE_CURSOR_MOVE) {
-		server->grab_x = server->cursor->x - toplevel->scene_tree->node.x;
-		server->grab_y = server->cursor->y - toplevel->scene_tree->node.y;
+		server->grab_x = cx - fb.x;
+		server->grab_y = cy - fb.y;
 	} else {
-		struct wlr_box *geo_box = &toplevel->xdg_toplevel->base->geometry;
-
-		double border_x = (toplevel->scene_tree->node.x + geo_box->x) +
-			((edges & WLR_EDGE_RIGHT) ? geo_box->width : 0);
-		double border_y = (toplevel->scene_tree->node.y + geo_box->y) +
-			((edges & WLR_EDGE_BOTTOM) ? geo_box->height : 0);
-		server->grab_x = server->cursor->x - border_x;
-		server->grab_y = server->cursor->y - border_y;
-
-		server->grab_geobox = *geo_box;
-		server->grab_geobox.x += toplevel->scene_tree->node.x;
-		server->grab_geobox.y += toplevel->scene_tree->node.y;
-
+		double border_x = fb.x + ((edges & WLR_EDGE_RIGHT) ? fb.width : 0);
+		double border_y = fb.y + ((edges & WLR_EDGE_BOTTOM) ? fb.height : 0);
+		server->grab_x = cx - border_x;
+		server->grab_y = cy - border_y;
+		server->grab_geobox = fb;
 		server->resize_edges = edges;
 	}
 }
 
-static void xdg_toplevel_request_move(
-		struct wl_listener *listener, void *data) {
-	/* This event is raised when a client would like to begin an interactive
-	 * move, typically because the user clicked on their client-side
-	 * decorations. Note that a more sophisticated compositor should check the
-	 * provided serial against a list of button press serials sent to this
-	 * client, to prevent the client from requesting this whenever they want. */
+static void xdg_toplevel_request_move(struct wl_listener *listener, void *data) {
 	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, request_move);
 	begin_interactive(toplevel, XDE_CURSOR_MOVE, 0);
 }
 
-static void xdg_toplevel_request_resize(
-		struct wl_listener *listener, void *data) {
-	/* This event is raised when a client would like to begin an interactive
-	 * resize, typically because the user clicked on their client-side
-	 * decorations. Note that a more sophisticated compositor should check the
-	 * provided serial against a list of button press serials sent to this
-	 * client, to prevent the client from requesting this whenever they want. */
+static void xdg_toplevel_request_resize(struct wl_listener *listener, void *data) {
 	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct xde_toplevel *toplevel = wl_container_of(listener, toplevel, request_resize);
 	begin_interactive(toplevel, XDE_CURSOR_RESIZE, event->edges);
 }
 
-static void xdg_toplevel_request_maximize(
-		struct wl_listener *listener, void *data) {
-	/* This event is raised when a client would like to maximize itself,
-	 * typically because the user clicked on the maximize button on client-side
-	 * decorations. xde doesn't support maximization, but to conform to
-	 * xdg-shell protocol we still must send a configure.
-	 * wlr_xdg_surface_schedule_configure() is used to send an empty reply.
-	 * However, if the request was sent before an initial commit, we don't do
-	 * anything and let the client finish the initial surface setup. */
-	struct xde_toplevel *toplevel =
-		wl_container_of(listener, toplevel, request_maximize);
-	if (toplevel->xdg_toplevel->base->initialized) {
-		wlr_xdg_surface_schedule_configure(toplevel->xdg_toplevel->base);
+void xde_toggle_maximize(struct xde_toplevel *t) {
+	struct xde_server *server = t->server;
+	if (!t->xdg_toplevel->base->initialized) return;
+	int th = frame_th(t);
+	if (!t->maximized) {
+		struct wlr_box fb = frame_box(t);
+		t->saved = fb;
+		struct wlr_output *out = wlr_output_layout_output_at(server->output_layout,
+			fb.x + fb.width / 2.0, fb.y + fb.height / 2.0);
+		if (!out) out = wlr_output_layout_output_at(server->output_layout,
+			server->cursor->x, server->cursor->y);
+		struct wlr_box ob = {0};
+		wlr_output_layout_get_box(server->output_layout, out, &ob);
+		t->maximized = true;
+		wlr_scene_node_set_position(&t->scene_tree->node, ob.x, ob.y);
+		wlr_xdg_toplevel_set_size(t->xdg_toplevel, ob.width, ob.height - th);
+	} else {
+		t->maximized = false;
+		wlr_scene_node_set_position(&t->scene_tree->node, t->saved.x, t->saved.y);
+		wlr_xdg_toplevel_set_size(t->xdg_toplevel, t->saved.width, t->saved.height - th);
+	}
+	wlr_xdg_toplevel_set_maximized(t->xdg_toplevel, t->maximized);
+	deco_update(t);
+}
+
+void xde_minimize(struct xde_toplevel *t) {
+	t->minimized = true;
+	wlr_scene_node_set_enabled(&t->scene_tree->node, false);
+	if (t->server->focused == t) {
+		wlr_xdg_toplevel_set_activated(t->xdg_toplevel, false);
+		t->server->focused = NULL;
+		focus_next(t->server);
 	}
 }
 
-static void xdg_toplevel_request_fullscreen(
-		struct wl_listener *listener, void *data) {
-	/* Just as with request_maximize, we must send a configure here. */
+static void xdg_toplevel_request_maximize(struct wl_listener *listener, void *data) {
+	struct xde_toplevel *t = wl_container_of(listener, t, request_maximize);
+	if (!t->xdg_toplevel->base->initialized) return;
+	if (t->xdg_toplevel->requested.maximized != t->maximized) {
+		xde_toggle_maximize(t);
+	} else {
+		wlr_xdg_surface_schedule_configure(t->xdg_toplevel->base);
+	}
+}
+
+static void xdg_toplevel_request_fullscreen(struct wl_listener *listener, void *data) {
 	struct xde_toplevel *toplevel =
 		wl_container_of(listener, toplevel, request_fullscreen);
 	if (toplevel->xdg_toplevel->base->initialized) {
@@ -866,31 +861,28 @@ static void xdg_toplevel_request_fullscreen(
 }
 
 static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
-	/* This event is raised when a client creates a new toplevel (application window). */
 	struct xde_server *server = wl_container_of(listener, server, new_xdg_toplevel);
 	struct wlr_xdg_toplevel *xdg_toplevel = data;
 
-	/* Allocate a xde_toplevel for this surface */
 	struct xde_toplevel *toplevel = calloc(1, sizeof(*toplevel));
 	toplevel->server = server;
 	toplevel->xdg_toplevel = xdg_toplevel;
-	toplevel->scene_tree =
-		wlr_scene_xdg_surface_create(&toplevel->server->scene->tree, xdg_toplevel->base);
+	toplevel->hover_btn = toplevel->press_btn = XDE_BTN_NONE;
+	toplevel->title_w = -1;
+	toplevel->scene_tree = wlr_scene_tree_create(&server->scene->tree);
 	toplevel->scene_tree->node.data = toplevel;
-	xdg_toplevel->base->data = toplevel->scene_tree;
+	toplevel->xdg_tree = wlr_scene_xdg_surface_create(toplevel->scene_tree, xdg_toplevel->base);
+	xdg_toplevel->base->data = toplevel->xdg_tree;
+	wl_list_insert(&server->all_toplevels, &toplevel->all_link);
 
-	/* Listen to the various events it can emit */
 	toplevel->map.notify = xdg_toplevel_map;
 	wl_signal_add(&xdg_toplevel->base->surface->events.map, &toplevel->map);
 	toplevel->unmap.notify = xdg_toplevel_unmap;
 	wl_signal_add(&xdg_toplevel->base->surface->events.unmap, &toplevel->unmap);
 	toplevel->commit.notify = xdg_toplevel_commit;
 	wl_signal_add(&xdg_toplevel->base->surface->events.commit, &toplevel->commit);
-
 	toplevel->destroy.notify = xdg_toplevel_destroy;
 	wl_signal_add(&xdg_toplevel->events.destroy, &toplevel->destroy);
-
-	/* cotd */
 	toplevel->request_move.notify = xdg_toplevel_request_move;
 	wl_signal_add(&xdg_toplevel->events.request_move, &toplevel->request_move);
 	toplevel->request_resize.notify = xdg_toplevel_request_resize;
@@ -899,6 +891,8 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 	wl_signal_add(&xdg_toplevel->events.request_maximize, &toplevel->request_maximize);
 	toplevel->request_fullscreen.notify = xdg_toplevel_request_fullscreen;
 	wl_signal_add(&xdg_toplevel->events.request_fullscreen, &toplevel->request_fullscreen);
+	toplevel->set_title.notify = xdg_toplevel_set_title;
+	wl_signal_add(&xdg_toplevel->events.set_title, &toplevel->set_title);
 }
 
 static void xdg_popup_commit(struct wl_listener *listener, void *data) {
@@ -979,12 +973,14 @@ static void ctl_dump(struct xde_server *server, const char *path) {
 	struct xde_toplevel *t;
 	wl_list_for_each(t, &server->toplevels, link) {
 		struct wlr_box *g = &t->xdg_toplevel->base->geometry;
-		fprintf(f, "win\t%s\t%d\t%d\t%d\t%d\t%d\n",
+		/* frame x y (title bar top left), content w h, flags */
+		fprintf(f, "win\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
 			t->xdg_toplevel->title ? t->xdg_toplevel->title : "",
-			t->scene_tree->node.x + g->x, t->scene_tree->node.y + g->y,
+			t->scene_tree->node.x, t->scene_tree->node.y,
 			g->width, g->height,
-			t == server->focused);
+			t == server->focused, t->ssd, t->maximized, t->minimized, t->hover_btn);
 	}
+	fprintf(f, "theme\t%s\n", server->theme.name);
 	fprintf(f, "cursor\t%.0f\t%.0f\n", server->cursor->x, server->cursor->y);
 	fclose(f);
 	rename(tmp, path);
@@ -1024,6 +1020,12 @@ static void ctl_command(struct xde_server *server, char *line) {
 		if (t) {
 			wlr_xdg_toplevel_send_close(t->xdg_toplevel);
 		}
+	} else if (strcmp(cmd, "restore") == 0) {
+		struct xde_toplevel *t = find_toplevel(server, arg);
+		if (t) focus_toplevel(t);
+	} else if (strcmp(cmd, "maximize") == 0) {
+		struct xde_toplevel *t = find_toplevel(server, arg);
+		if (t) xde_toggle_maximize(t);
 	} else if (strcmp(cmd, "dump") == 0) {
 		ctl_dump(server, arg);
 	} else if (strcmp(cmd, "quit") == 0) {
@@ -1169,6 +1171,15 @@ int main(int argc, char *argv[]) {
 	 * https://drewdevault.com/2018/07/29/Wayland-shells.html.
 	 */
 	wl_list_init(&server.toplevels);
+	wl_list_init(&server.all_toplevels);
+	server.deco_mgr = wlr_xdg_decoration_manager_v1_create(server.wl_display);
+	server.new_decoration.notify = server_new_decoration;
+	wl_signal_add(&server.deco_mgr->events.new_toplevel_decoration, &server.new_decoration);
+	/* Desktop background: one flat rect under everything (wallpaper comes later). */
+	float bgc[4] = {0, 0, 0, 1};
+	server.bg = wlr_scene_rect_create(&server.scene->tree, 16384, 16384, bgc);
+	deco_init(&server);
+	theme_watch(&server);
 	server.xdg_shell = wlr_xdg_shell_create(server.wl_display, 3);
 	server.new_xdg_toplevel.notify = server_new_xdg_toplevel;
 	wl_signal_add(&server.xdg_shell->events.new_toplevel, &server.new_xdg_toplevel);
@@ -1281,6 +1292,7 @@ int main(int argc, char *argv[]) {
 	 * server. */
 	wl_display_destroy_clients(server.wl_display);
 
+	wl_list_remove(&server.new_decoration.link);
 	wl_list_remove(&server.new_xdg_toplevel.link);
 	wl_list_remove(&server.new_xdg_popup.link);
 

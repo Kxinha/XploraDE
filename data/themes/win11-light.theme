@@ -1,0 +1,15 @@
+# Xplora DE theme: Windows 11 light (palette from Xplora light)
+# Colors are #rrggbb or #aarrggbb (alpha first).
+title_active    = #eef2f7
+title_inactive  = #f9f9f9
+fg_active       = #1b1b1b
+fg_inactive     = #8a8a8a
+border_active   = #c8c8c8
+border_inactive = #e5e5e5
+btn_hover       = #10000000
+btn_press       = #1c000000
+close_hover     = #c42b1c
+close_press     = #c74f44
+close_fg        = #ffffff
+desktop         = #dbe6f2
+accent          = #005fb8

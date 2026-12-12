@@ -1,0 +1,14 @@
+# Xplora DE theme: Dark (true black, palette from Xplora Dark)
+title_active    = #0d0d0d
+title_inactive  = #000000
+fg_active       = #f2f2f2
+fg_inactive     = #7a7a7a
+border_active   = #2e2e2e
+border_inactive = #1e1e1e
+btn_hover       = #12ffffff
+btn_press       = #1effffff
+close_hover     = #c42b1c
+close_press     = #b4271a
+close_fg        = #ffffff
+desktop         = #000000
+accent          = #60cdff
