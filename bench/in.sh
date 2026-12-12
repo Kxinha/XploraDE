@@ -1,0 +1,34 @@
+#!/bin/bash
+# One measurement run, inside the container. Usage: bench/in.sh xde|icewm
+# Prints: session pss0_kb pss3_kb idle_ticks threads startup_ms procs
+set -u
+S=$1; IDLE=${IDLE:-60}
+export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
+ms(){ date +%s%3N; }
+pids=()
+pss(){ local t=0; for p in "${pids[@]}"; do v=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null); t=$((t+${v:-0})); done; echo $t; }
+ticks(){ local t=0; for p in "${pids[@]}"; do v=$(awk '{print $14+$15}' /proc/$p/stat 2>/dev/null); t=$((t+${v:-0})); done; echo $t; }
+thr(){ local t=0; for p in "${pids[@]}"; do t=$((t+$(ls /proc/$p/task 2>/dev/null|wc -l))); done; echo $t; }
+# session = every process that is not a test client, the bench shell or its tools
+collect(){ pids=(); for p in $(pgrep -u $(id -u) -x "$1"); do pids+=($p); done; }
+if [ $S = xde ]; then
+  export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDE_HEADLESS_SIZE=1280x720
+  t0=$(ms); /proj/build/xde >/dev/null 2>&1 &
+  until [ -S $XDG_RUNTIME_DIR/wayland-0 ]; do sleep 0.005; done; t1=$(ms)
+  export WAYLAND_DISPLAY=wayland-0
+  NAMES="xde"; CLIENT="foot -o font=DejaVuSansMono:size=10 sh -c 'sleep 600'"
+else
+  mkdir -p /tmp/xc && cp /proj/bench/xorg-dummy.conf /tmp/xc/
+  t0=$(ms); /usr/lib/Xorg :1 -configdir /tmp/xc -logfile /tmp/x.log -noreset -nolisten tcp >/dev/null 2>&1 &
+  export DISPLAY=:1
+  until xprop -root >/dev/null 2>&1; do sleep 0.005; done
+  icewm-session >/dev/null 2>&1 &
+  until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q window; do sleep 0.005; done; t1=$(ms)
+  NAMES="Xorg icewm-session icewm icewmbg icewmtray"; CLIENT="xterm -fa DejaVuSansMono -fs 10 -e sh -c 'sleep 600'"
+fi
+sleep 3
+all(){ pids=(); for n in $NAMES; do for p in $(pgrep -u $(id -u) -x "$n"); do pids+=($p); done; done; }
+all; P0=$(pss); A=$(ticks); sleep $IDLE; all; B=$(ticks); TH=$(thr); PROCS=$(for p in "${pids[@]}"; do cat /proc/$p/comm; done | sort | tr '\n' ,)
+for i in 1 2 3; do eval "$CLIENT" >/dev/null 2>&1 & done; sleep 4
+all; P3=$(pss)
+echo -e "$S\t$P0\t$P3\t$((B-A))\t$TH\t$((t1-t0))\t$PROCS"
