@@ -598,6 +598,7 @@ static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_s
 static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
 	/* Win11: the menu closes when something else takes focus. */
 	if (menu_owns(s)) menu_close();
+	if (qs_owns(s)) qs_close();
 }
 
 static void move_sel(int dx, int dy) {
@@ -615,8 +616,10 @@ static void move_sel(int dx, int dy) {
 
 static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key,
 		uint32_t state) {
-	if (!m.open || !m.state || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+	if (!m.state || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(m.state, key + 8);
+	if (qs_is_open() && sym == XKB_KEY_Escape) { qs_close(); return; }
+	if (!m.open) return;
 	switch (sym) {
 	case XKB_KEY_Escape:
 		if (m.query[0]) { m.query[0] = 0; m.sel = -1; m.hover = -1; draw(); }

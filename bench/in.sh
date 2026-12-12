@@ -13,6 +13,9 @@ thr(){ local t=0; for p in "${pids[@]}"; do t=$((t+$(ls /proc/$p/task 2>/dev/nul
 collect(){ pids=(); for p in $(pgrep -u $(id -u) -x "$1"); do pids+=($p); done; }
 # Session bus for both sides (every real session has one); not counted in either.
 eval $(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SESSION_BUS_ADDRESS=/')
+# audio stack for both sessions, not counted (same as a real desktop has)
+pipewire >/dev/null 2>&1 & sleep 0.5; wireplumber >/dev/null 2>&1 & sleep 1
+pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=spk node.description=Speakers media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" >/dev/null; sleep 0.5
 if [ $S = xde ]; then
   export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDE_HEADLESS_SIZE=1280x720 XDE_DATA_DIR=/proj/data
   export XDE_BAR=/proj/build/xde-bar XDE_CTL=$XDG_RUNTIME_DIR/xde.ctl

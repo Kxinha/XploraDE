@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <signal.h>
 #include "xde.h"
 
@@ -118,6 +119,25 @@ static void keyboard_handle_key(
 			keyboard->wlr_keyboard->xkb_state, keycode, &syms);
 
 	bool handled = false;
+	/* Volume keys go to the shell (xde-bar control fifo); it owns PipeWire. */
+	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+		for (int i = 0; i < nsyms; i++) {
+			const char *cmd = syms[i] == XKB_KEY_XF86AudioRaiseVolume ? "vol up\n" :
+				syms[i] == XKB_KEY_XF86AudioLowerVolume ? "vol down\n" :
+				syms[i] == XKB_KEY_XF86AudioMute ? "mute\n" : NULL;
+			if (!cmd) continue;
+			char path[512];
+			const char *rt = getenv("XDG_RUNTIME_DIR");
+			snprintf(path, sizeof(path), "%s/xde-bar.ctl", rt ? rt : "/tmp");
+			int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+			if (fd >= 0) {
+				(void)!write(fd, cmd, strlen(cmd));
+				close(fd);
+			}
+			handled = true;
+		}
+	}
+	if (handled) return;
 	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
 	if ((modifiers & WLR_MODIFIER_ALT) &&
 			event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
@@ -1172,6 +1192,10 @@ static void ctl_command(struct xde_server *server, char *line) {
 		if (t) xde_toggle_maximize(t);
 	} else if (strcmp(cmd, "dump") == 0) {
 		ctl_dump(server, arg);
+	} else if (strcmp(cmd, "scroll") == 0 && sscanf(rest, "%lf", &a) == 1) {
+		wlr_seat_pointer_notify_axis(server->seat, now_msec(), WL_POINTER_AXIS_VERTICAL_SCROLL,
+			a, 0, WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
+		wlr_seat_pointer_notify_frame(server->seat);
 	} else if (strcmp(cmd, "quit") == 0) {
 		wl_display_terminate(server->wl_display);
 	}
