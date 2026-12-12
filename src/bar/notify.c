@@ -35,6 +35,7 @@ struct toast {
 
 static struct {
 	sd_bus *bus;
+	bool noserver;
 	struct toast *list;      /* newest first */
 	uint32_t next_id;
 	int tfd;
@@ -490,12 +491,14 @@ bool notify_init(void) {
 	if (r < 0) {
 		fprintf(stderr, "xde-bar: another notification server owns the name (%s)\n",
 			strerror(-r));
-		sd_bus_flush_close_unref(n.bus);
-		n.bus = NULL;
+		/* keep the connection: the tray still uses it */
+		n.noserver = true;
 		return false;
 	}
 	return true;
 }
+
+sd_bus *notify_bus(void) { return n.bus; }
 
 /* Fills 2 pollfds (bus, expiry timer); returns the poll timeout sd-bus wants. */
 int notify_pollfds(struct pollfd *p) {
