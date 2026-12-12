@@ -18,6 +18,7 @@
 #include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_output_management_v1.h>
+#include <wlr/types/wlr_tearing_control_v1.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
@@ -111,6 +112,10 @@ struct xde_server {
 	int inotify_fd;
 	struct wlr_scene_tree *layer_tree[4]; /* background, bottom, top, overlay */
 	struct wlr_scene_tree *windows;
+	struct wlr_scene_tree *fs_tree;        /* fullscreen windows, above top layer */
+	struct wlr_tearing_control_manager_v1 *tearing_mgr;
+	int tear_mode;                         /* 0 off, 1 when the game asks (async hint) */
+	int vrr_mode;                          /* 0 off, 1 fullscreen only, 2 always */
 	struct wlr_layer_shell_v1 *layer_shell;
 	struct wl_listener new_layer_surface;
 	struct wlr_surface *layer_kb; /* layer surface holding keyboard focus (Start menu) */
@@ -157,6 +162,9 @@ struct xde_output {
 	struct wl_listener request_state;
 	struct wl_listener destroy;
 	struct wlr_box usable; /* output box minus layer-shell exclusive zones */
+	bool vrr_failed;        /* the backend refused adaptive sync, stop asking */
+	unsigned tear_frames, tear_rejected; /* tearing page flips done / refused */
+	bool tearing_now;       /* last frame was a tearing flip */
 };
 
 struct xde_layer {
@@ -178,7 +186,9 @@ struct xde_toplevel {
 	struct wlr_scene_rect *border[4];
 	struct wlr_xdg_toplevel_decoration_v1 *decoration;
 	struct wl_listener deco_request_mode, deco_destroy;
-	bool ssd, maximized, minimized;
+	bool ssd, maximized, minimized, fullscreen;
+	struct wlr_box fs_saved;  /* frame box before fullscreen */
+	struct wlr_output *fs_output;
 	int hover_btn, press_btn;
 	int title_w;              /* width the title bar was drawn at */
 	bool title_active;        /* focus state it was drawn with */
@@ -223,6 +233,12 @@ struct xde_keyboard {
 /* deco.c */
 void deco_init(struct xde_server *server);
 void deco_update(struct xde_toplevel *t);
+void game_init(struct xde_server *server);
+void game_config(struct xde_server *server);
+void game_output_frame(struct xde_output *output);
+void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out);
+struct xde_toplevel *game_fullscreen_on(struct xde_server *server, struct wlr_output *out);
+static inline bool xde_has_title(const struct xde_toplevel *t) { return t->ssd && !t->fullscreen; }
 void deco_set_ssd(struct xde_toplevel *t, bool ssd);
 int deco_button_at(struct xde_toplevel *t, double fx, double fy);
 /* deco.c: Alt+Tab switcher, drawn on the CPU only while it is open */

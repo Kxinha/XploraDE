@@ -155,6 +155,7 @@ static void unsnap(struct xde_toplevel *t) {
 static void win_shortcut(struct xde_server *server, xkb_keysym_t sym) {
 	struct xde_toplevel *t = server->focused;
 	if (!t || !t->xdg_toplevel->base->initialized) return;
+	if (t->fullscreen && sym != XKB_KEY_Down) return; /* games: no snapping */
 	switch (sym) {
 	case XKB_KEY_Left:
 	case XKB_KEY_Right: {
@@ -470,7 +471,7 @@ static void seat_request_set_selection(struct wl_listener *listener, void *data)
 }
 
 static int frame_th(struct xde_toplevel *t) {
-	return t->ssd ? XDE_TITLE_H : 0;
+	return xde_has_title(t) ? XDE_TITLE_H : 0;
 }
 
 /* Visible frame box in layout coords (title bar included). */
@@ -515,7 +516,7 @@ static uint32_t edge_at(struct xde_server *server, double x, double y,
 		struct wlr_box b = frame_box(t);
 		bool inside = x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;
 		if (inside) return 0; /* a window above covers the point */
-		if (!t->ssd || t->maximized) continue;
+		if (!t->ssd || t->maximized || t->fullscreen) continue;
 		if (x < b.x - XDE_EDGE || x >= b.x + b.width + XDE_EDGE ||
 				y < b.y - XDE_EDGE || y >= b.y + b.height + XDE_EDGE) continue;
 		uint32_t e = 0;
@@ -790,17 +791,7 @@ static void output_frame(struct wl_listener *listener, void *data) {
 	/* This function is called every time an output is ready to display a frame,
 	 * generally at the output's refresh rate (e.g. 60Hz). */
 	struct xde_output *output = wl_container_of(listener, output, frame);
-	struct wlr_scene *scene = output->server->scene;
-
-	struct wlr_scene_output *scene_output = wlr_scene_get_scene_output(
-		scene, output->wlr_output);
-
-	/* Render the scene if needed and commit the output */
-	wlr_scene_output_commit(scene_output, NULL);
-
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	wlr_scene_output_send_frame_done(scene_output, &now);
+	game_output_frame(output); /* scene commit + tearing/VRR for games */
 }
 
 static void output_request_state(struct wl_listener *listener, void *data) {
@@ -814,6 +805,12 @@ static void output_request_state(struct wl_listener *listener, void *data) {
 
 static void output_destroy(struct wl_listener *listener, void *data) {
 	struct xde_output *output = wl_container_of(listener, output, destroy);
+	struct xde_toplevel *ft;
+	wl_list_for_each(ft, &output->server->toplevels, link)
+		if (ft->fullscreen && ft->fs_output == output->wlr_output) {
+			ft->fs_output = NULL; /* nothing to come back to */
+			xde_set_fullscreen(ft, false, NULL);
+		}
 	/* unplugged: its bar and popups get "closed", the client recreates
 	 * nothing for a monitor that is gone */
 	struct xde_layer *ly, *tmp;
@@ -839,6 +836,15 @@ static void layout_change(struct wl_listener *listener, void *data) {
 	 * placed outputs): react once, to the final one */
 	if (wl_list_empty(&server->outputs) || server->out_applying) return;
 	xde_lock_layout(server);
+	struct xde_toplevel *ft;
+	wl_list_for_each(ft, &server->toplevels, link) {
+		if (!ft->fullscreen) continue;
+		struct wlr_box ob;
+		wlr_output_layout_get_box(server->output_layout, ft->fs_output, &ob);
+		if (wlr_box_empty(&ob)) { xde_set_fullscreen(ft, false, NULL); continue; }
+		wlr_scene_node_set_position(&ft->scene_tree->node, ob.x, ob.y);
+		wlr_xdg_toplevel_set_size(ft->xdg_toplevel, ob.width, ob.height);
+	}
 	struct xde_output *xo;
 	wl_list_for_each(xo, &server->outputs, link) {
 		struct wlr_box full;
@@ -1009,6 +1015,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	struct xde_output *xo = output_for(server, out);
 	if (xo && xo->usable.width > 0) ob = xo->usable;
 	else wlr_output_layout_get_box(server->output_layout, out, &ob);
+	if (toplevel->fullscreen) goto placed;
 	struct wlr_box fb = frame_box(toplevel);
 	int off = (server->cascade++ % 6) * 32;
 	int x = ob.x + (ob.width - fb.width) / 2 + off - 80;
@@ -1016,6 +1023,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	if (x < ob.x) x = ob.x;
 	if (y < ob.y) y = ob.y;
 	wlr_scene_node_set_position(&toplevel->scene_tree->node, x, y);
+placed:
 	deco_update(toplevel);
 	ftl_create(toplevel);
 
@@ -1039,6 +1047,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	if (toplevel == server->grabbed_toplevel) {
 		reset_cursor_mode(server);
 	}
+	if (toplevel->fs_output) wlr_output_schedule_frame(toplevel->fs_output); /* VRR off */
 	if (server->hover == toplevel) server->hover = NULL;
 	if (server->btn_win == toplevel) server->btn_win = NULL;
 	if (server->last_title_win == toplevel) server->last_title_win = NULL;
@@ -1061,7 +1070,10 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 			wlr_xdg_toplevel_decoration_v1_set_mode(toplevel->decoration,
 				WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
 		}
-		wlr_xdg_toplevel_set_size(xt, 0, 0);
+		if (xt->requested.fullscreen) /* games often ask before mapping */
+			xde_set_fullscreen(toplevel, true, xt->requested.fullscreen_output);
+		else
+			wlr_xdg_toplevel_set_size(xt, 0, 0);
 		return;
 	}
 	toplevel->ssd = toplevel->decoration && toplevel->decoration->current.mode ==
@@ -1146,6 +1158,7 @@ static void begin_interactive(struct xde_toplevel *toplevel,
 	struct xde_server *server = toplevel->server;
 	double cx = server->cursor->x, cy = server->cursor->y;
 
+	if (toplevel->fullscreen) return;
 	if (toplevel->maximized && mode != XDE_CURSOR_MOVE) return;
 	server->press_x = cx;
 	server->press_y = cy;
@@ -1179,7 +1192,7 @@ static void xdg_toplevel_request_resize(struct wl_listener *listener, void *data
 
 void xde_toggle_maximize(struct xde_toplevel *t) {
 	struct xde_server *server = t->server;
-	if (!t->xdg_toplevel->base->initialized) return;
+	if (!t->xdg_toplevel->base->initialized || t->fullscreen) return;
 	int th = frame_th(t);
 	if (!t->maximized) {
 		struct wlr_box fb = frame_box(t);
@@ -1245,9 +1258,8 @@ static void xdg_toplevel_request_maximize(struct wl_listener *listener, void *da
 static void xdg_toplevel_request_fullscreen(struct wl_listener *listener, void *data) {
 	struct xde_toplevel *toplevel =
 		wl_container_of(listener, toplevel, request_fullscreen);
-	if (toplevel->xdg_toplevel->base->initialized) {
-		wlr_xdg_surface_schedule_configure(toplevel->xdg_toplevel->base);
-	}
+	struct wlr_xdg_toplevel *xt = toplevel->xdg_toplevel;
+	xde_set_fullscreen(toplevel, xt->requested.fullscreen, xt->requested.fullscreen_output);
 }
 
 static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
@@ -1382,6 +1394,18 @@ static void ctl_dump(struct xde_server *server, const char *path) {
 			t == server->focused, t->ssd, t->maximized, t->minimized, t->hover_btn, t->snap);
 	}
 	fprintf(f, "theme\t%s\n", server->theme.name);
+	struct xde_output *go;
+	wl_list_for_each(go, &server->outputs, link) {
+		struct xde_toplevel *fs = game_fullscreen_on(server, go->wlr_output);
+		int hint = fs ? (int)wlr_tearing_control_manager_v1_surface_hint_from_surface(
+			server->tearing_mgr, fs->xdg_toplevel->base->surface) : -1;
+		/* game OUT fullscreen-title hint tearing_now tear_frames tear_rejected vrr_status vrr_failed tear_mode vrr_mode */
+		fprintf(f, "game\t%s\t%s\t%d\t%d\t%u\t%u\t%d\t%d\t%d\t%d\n", go->wlr_output->name,
+			fs ? (fs->xdg_toplevel->title ? fs->xdg_toplevel->title : "?") : "-", hint,
+			go->tearing_now, go->tear_frames, go->tear_rejected,
+			(int)go->wlr_output->adaptive_sync_status, go->vrr_failed,
+			server->tear_mode, server->vrr_mode);
+	}
 	struct xde_layer *ly;
 	wl_list_for_each(ly, &server->layers, link) {
 		struct wlr_layer_surface_v1 *ls = ly->layer_surface;
@@ -1618,6 +1642,7 @@ int main(int argc, char *argv[]) {
 	server.wall_tree = wlr_scene_tree_create(&server.scene->tree);
 	outputs_init(&server);
 	layers_init(&server);
+	game_init(&server); /* fullscreen tree goes between top and overlay */
 	lock_init(&server); /* after the layers: its tree is the topmost */
 	server.ftl_mgr = wlr_foreign_toplevel_manager_v1_create(server.wl_display);
 	server.vkbd_mgr = wlr_virtual_keyboard_manager_v1_create(server.wl_display);

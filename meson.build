@@ -32,7 +32,7 @@ add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
 cc = meson.get_compiler('c')
 executable('xde',
   'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c',
-  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/compositor/outputs.c', 'src/compositor/wallpaper.c', 'src/common/image.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
+  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/compositor/outputs.c', 'src/compositor/game.c', 'src/compositor/wallpaper.c', 'src/common/image.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
   dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libdrm'), dependency('libpng'), dependency('libjpeg'), cc.find_library('m')],
   install: true)
@@ -82,3 +82,10 @@ executable('xde-settings', 'src/settings/settings.c', 'src/bar/audio.c', 'src/ba
     dependency('libjpeg'), cc.find_library('m')],
   install: true)
 install_data('data/xde-settings.desktop', install_dir: get_option('datadir') / 'applications')
+tc_xml = wl_protocol_dir / 'staging/tearing-control/tearing-control-v1.xml'
+executable('xde-gameclient', 'tests/tools/gameclient.c', proto_cli, proto_settings,
+  custom_target('tearing-client.h', input: tc_xml, output: 'tearing-control-v1-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+  custom_target('tearing-client.c', input: tc_xml, output: 'tearing-control-v1-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+  dependencies: [dependency('wayland-client')], install: false)

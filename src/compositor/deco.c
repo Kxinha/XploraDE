@@ -59,7 +59,7 @@ void deco_init(struct xde_server *server) {
 
 /* frame coords: x from the left edge of the content, y from the top of the title */
 int deco_button_at(struct xde_toplevel *t, double fx, double fy) {
-	if (!t->ssd || fy < 0 || fy >= XDE_TITLE_H) return -2;
+	if (!xde_has_title(t) || fy < 0 || fy >= XDE_TITLE_H) return -2;
 	int w = t->xdg_toplevel->base->geometry.width;
 	if (fx < 0 || fx >= w) return -2;
 	int from_right = (int)((w - fx) / XDE_BTN_W);
@@ -145,10 +145,10 @@ void deco_update(struct xde_toplevel *t) {
 	struct wlr_xdg_surface *base = t->xdg_toplevel->base;
 	if (!base->initialized) return;
 	struct wlr_box *g = &base->geometry;
-	int th = t->ssd ? XDE_TITLE_H : 0;
+	int th = xde_has_title(t) ? XDE_TITLE_H : 0;
 	wlr_scene_node_set_position(&t->xdg_tree->node, -g->x, th - g->y);
 
-	bool show = t->ssd;
+	bool show = xde_has_title(t);
 	if (!t->title) {
 		t->title = wlr_scene_buffer_create(t->scene_tree, NULL);
 		wlr_scene_node_lower_to_bottom(&t->title->node);

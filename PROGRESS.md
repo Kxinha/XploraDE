@@ -181,3 +181,12 @@ container.
 - Bench: xde 20909 / 20127 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 54895 / 53058 KB, 2 ticks, 4 threads, 40 ms.
 - Dívidas: desligar monitor não persiste, Mica (blur do papel) ainda não, não testado em hardware real.
 - Próximo: 3.4 tearing e VRR.
+
+## 3.4 Tearing e VRR (feito 2026-12-12)
+- Tela cheia de verdade (antes não existia): pedida antes ou depois do map, cobre a saída inteira acima da barra (fs_tree entre top e overlay), sem título, Win+setas ignoradas, volta ao tamanho salvo, segue mudanças de layout, sai se o monitor some.
+- src/compositor/game.c: cada frame passa por game_output_frame. Tearing (wp_tearing_control_v1, hint async) só na janela em tela cheia, testado com wlr_output_test_state antes, cai pra vsync se o backend recusa. VRR liga só com jogo em tela cheia (vrr = fullscreen|always|off), se recusado lembra e não tenta de novo. Nada disso durante o bloqueio.
+- xde.conf: tearing = on|off, vrr = fullscreen|always|off, recarrega ao vivo.
+- tests/tools/gameclient.c (xde-gameclient, não instalado) imita um jogo SDL. t34-game 13/13, suíte inteira verde (t15 teve 1 falha intermitente em "bar idle", passou ao repetir).
+- Bench: xde 20823 / 20183 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 54887 / 53140 KB, 1 tick, 4 threads, 39 ms.
+- Limite: headless aceita tearing mas não VRR. Teste real na NVIDIA precisa do backend DRM numa TTY do host (fora do container), decisão do usuário.
+- FASE 3 COMPLETA no container. Pendências gerais: Mica, persistir monitor desligado, XWayland sob demanda, teste em hardware real.
