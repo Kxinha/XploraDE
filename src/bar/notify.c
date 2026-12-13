@@ -263,9 +263,7 @@ static void relayout(void) {
 		n.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, n.surf, NULL,
 			ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "xde-notifications");
 		zwlr_layer_surface_v1_add_listener(n.ls, &nls_listener, NULL);
-		zwlr_layer_surface_v1_set_anchor(n.ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-			ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-		zwlr_layer_surface_v1_set_margin(n.ls, 0, 12, 12, 0);
+		popup_anchor(n.ls, true);
 		n.configured = n.frame_pending = n.dirty = false;
 	}
 	if (h != n.h || n.w != TW) {

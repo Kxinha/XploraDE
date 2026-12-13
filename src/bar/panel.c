@@ -151,8 +151,10 @@ static void preferences(struct canvas *c) {
 		label(c, "Auto / Hidden / Pinned", 18, 340, 156, false);
 		pager(c);
 	} else {
-		button(c, 2, 18, 326, 140, bar_left ? "Alignment: Left" : "Alignment: Center");
-		label(c, "Move left or right", 222, 340, 334, false);
+		static const char *al[] = { "Align: Center", "Align: Left", "Start left" };
+		static const char *po[] = { "Edge: Bottom", "Edge: Top", "Edge: Left", "Edge: Right" };
+		button(c, 2, 18, 326, 140, al[bar_align]);
+		button(c, 3, 166, 326, 168, po[bar_pos]);
 	}
 }
 
@@ -222,9 +224,7 @@ void panel_toggle(int kind) {
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, name);
 	zwlr_layer_surface_v1_add_listener(p.ls, &listener, NULL);
 	zwlr_layer_surface_v1_set_size(p.ls, WIDTH, HEIGHT);
-	zwlr_layer_surface_v1_set_anchor(p.ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-	zwlr_layer_surface_v1_set_margin(p.ls, 0, 12, 12, 0);
+	popup_anchor(p.ls, true);
 	zwlr_layer_surface_v1_set_keyboard_interactivity(p.ls,
 		ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
 	wl_surface_commit(p.surf);
@@ -239,7 +239,7 @@ static int hit(int x, int y) {
 	}
 	if (p.kind == CALENDAR) return 0;
 	if (y >= 326 && y < 354) {
-		if (p.kind == CUSTOMIZE) return x >= 18 && x < 158 ? 2 : 0;
+		if (p.kind == CUSTOMIZE) return x >= 18 && x < 158 ? 2 : x >= 166 ? 3 : 0;
 		return max_offset() && x >= 266 ? (x < 300 ? 4 : 5) : 0;
 	}
 	if (y < 52 || y >= 324) return 0;
@@ -278,8 +278,13 @@ void panel_button(bool pressed) {
 		p.kind = p.kind == ICONS ? CUSTOMIZE : ICONS;
 		p.offset = 0;
 	} else if (id == 2) {
-		bar_left = !bar_left;
+		bar_align = (bar_align + 1) % 3;
 		bar_save();
+	} else if (id == 3) {
+		bar_pos = (bar_pos + 1) % 4;
+		bar_vertical = bar_pos >= 2;
+		bar_save(); /* recreates the bars, which closes this panel */
+		return;
 	} else if (id >= 10) {
 		int i = (id - 10) / 3, action = (id - 10) % 3;
 		int step = action == 1 ? -1 : action == 2 ? 1 : 0;

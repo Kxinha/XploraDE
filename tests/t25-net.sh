@@ -48,10 +48,10 @@ check "saved network connects with ActivateConnection, no password box" "grep -q
 python3 /proj/tests/fakenm.py vpn-add >/dev/null; sleep 0.6
 check "VPN profile listed" "geom | grep -q $'^vpn\t0\tTrabalho VPN\t0'"
 IFS=$'\t' read _ _ _ FX FY FW FH _ <<<"$(lay xde-quicksettings)"
-click $((FX+200)) $((FY+FH-36)); sleep 0.6
+click $((FX+200)) $((FY+FH-80)); sleep 0.6
 check "VPN switch turns it on" "geom | grep -q $'^vpn\t0\tTrabalho VPN\t1'"
 grim $OUT/t25-vpn.png
-click $((FX+200)) $((FY+FH-36)); sleep 0.6
+click $((FX+200)) $((FY+FH-80)); sleep 0.6
 check "and off again" "geom | grep -q $'^vpn\t0\tTrabalho VPN\t0'"
 # Wi-Fi radio switch
 click $((FX+360-20-20)) $((FY+36)); sleep 0.6

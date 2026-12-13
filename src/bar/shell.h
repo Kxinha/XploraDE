@@ -77,7 +77,8 @@ bool menu_owns(struct wl_surface *s);
 void menu_close(void);
 void menu_motion(double x, double y);
 void menu_leave(void);
-void menu_button(bool pressed);
+void menu_button(uint32_t button, bool pressed);
+void menu_scroll(double delta);
 void menu_redraw(void);
 extern const struct wl_keyboard_listener menu_kbd_listener;
 
@@ -104,6 +105,7 @@ void desktop_key(uint32_t sym, const char *utf8, bool ctrl);
 int desktop_fd(void);
 void desktop_dispatch(void);
 void desktop_redraw(void);
+void desktop_add_shortcut(const char *desktop_path);
 void desktop_dump(FILE *f);
 
 /* Notifications (notify.c) */
@@ -158,7 +160,10 @@ bool panel_unread(void);
 void notify_center(bool showing);
 void notify_dismiss(uint32_t id);
 extern int bar_order[MODULES];
-extern bool bar_hidden[MODULES], bar_left;
+extern bool bar_hidden[MODULES], bar_left, bar_vertical, bar_main_only;
+extern int bar_align, bar_pos; /* align: 0 center, 1 left, 2 Start left + windows centered; pos: bottom top left right */
+void bars_sync(bool rebuild);
+void popup_anchor(struct zwlr_layer_surface_v1 *ls, bool corner);
 void bar_save(void);
 void draw_net_glyph(struct canvas *c, float x, float y, uint32_t color);
 void draw_bt_glyph(struct canvas *c, float x, float y, uint32_t color);

@@ -456,14 +456,15 @@ static void blit_icon(struct canvas *c, const struct item *it, int ox, int oy) {
 void tray_draw(struct canvas *c, int x, int top, int hover, int press) {
 	for (int k = 0; k < tray_count(); k++) {
 		struct item *it = slot_item(k);
-		int ix = x + k * TRAY_W;
+		int ix = bar_vertical ? top : x + k * TRAY_W, iy = bar_vertical ? x + k * TRAY_W : top;
 		bool open = it ? (t.surf && t.mode == 0 && t.owner >= 0 && t.it[t.owner] == it)
 			: (t.surf && t.mode == 1);
+		int tw = bar_vertical ? TILE : TRAY_W, th = bar_vertical ? TRAY_W : TILE;
 		if (hover == k || open)
-			paint_rrect(c, ix, top, TRAY_W, TILE, 4, press == k ? b.theme.bar_press : b.theme.bar_hover);
-		if (it) { blit_icon(c, it, ix + (TRAY_W - IC) / 2, top + (TILE - IC) / 2); continue; }
+			paint_rrect(c, ix, iy, tw, th, 4, press == k ? b.theme.bar_press : b.theme.bar_hover);
+		if (it) { blit_icon(c, it, ix + (tw - IC) / 2, iy + (th - IC) / 2); continue; }
 		/* chevron: points up, down while the flyout is open */
-		float cx = ix + TRAY_W / 2.0f, cy = top + TILE / 2.0f, d = open ? 2.5f : -2.5f;
+		float cx = ix + tw / 2.0f, cy = iy + th / 2.0f, d = open ? 2.5f : -2.5f;
 		paint_line(c, cx - 5, cy - d, cx, cy + d, 1.2f, b.theme.bar_fg);
 		paint_line(c, cx, cy + d, cx + 5, cy - d, 1.2f, b.theme.bar_fg);
 	}
@@ -671,12 +672,16 @@ static const struct zwlr_layer_surface_v1_listener mls_listener = {
 
 static void place(void) {
 	layout_size();
-	int right = b.w - (t.anchor_x + t.w / 2);
-	if (right < 12) right = 12;
-	if (right > b.w - t.w - 12) right = b.w - t.w - 12;
-	if (right < 0) right = 0;
+	/* centered on the icon along the bar, 12 px off the bar edge */
+	int len = bar_vertical ? b.h : b.w, size = bar_vertical ? t.h : t.w;
+	int far = len - (t.anchor_x + size / 2);
+	if (far < 12) far = 12;
+	if (far > len - size - 12) far = len - size - 12;
+	if (far < 0) far = 0;
 	zwlr_layer_surface_v1_set_size(t.ls, t.w, t.h);
-	zwlr_layer_surface_v1_set_margin(t.ls, 0, right, 12, 0);
+	popup_anchor(t.ls, true);
+	if (bar_vertical) zwlr_layer_surface_v1_set_margin(t.ls, 12, 12, far, 12);
+	else zwlr_layer_surface_v1_set_margin(t.ls, 12, far, 12, 12);
 	t.configured = false;
 	t.hover = -1;
 	wl_surface_commit(t.surf);
@@ -690,8 +695,6 @@ static void open_surface(void) {
 		t.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, t.surf, NULL,
 			ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-traymenu");
 		zwlr_layer_surface_v1_add_listener(t.ls, &mls_listener, NULL);
-		zwlr_layer_surface_v1_set_anchor(t.ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-			ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
 		zwlr_layer_surface_v1_set_keyboard_interactivity(t.ls,
 			ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
 		t.frame_pending = t.dirty = false;

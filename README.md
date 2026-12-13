@@ -24,9 +24,12 @@ A troca vale no próximo boot. Na tela de login: clique ou tecla abre o cartão,
 
 ## Monitores, barra e bandeja
 
-Em **Settings → Display**, use **Identify** para ver o número de cada monitor. Arraste as telas para reproduzir a posição física delas, inclusive uma acima da outra. Selecione uma tela e clique em **Orientation** para alternar entre 0°, 90°, 180° e 270°. **Apply** aplica e salva a disposição em `~/.config/xplora-de/outputs.conf`.
+Em **Settings → Display**, use **Identify** para ver o número de cada monitor. Arraste as telas para reproduzir a posição física delas, inclusive uma acima da outra. Selecione uma tela e clique em **Orientation** para alternar entre 0°, 90°, 180° e 270°. **Apply** aplica e salva a disposição em `~/.config/xplora-de/outputs.conf`. O seletor de resolução troca o tamanho e o seletor ao lado troca a taxa de atualização (Hz) daquele tamanho. **Make this my main display** marca a tela principal, que recebe o cursor ao iniciar e a barra quando ela aparece em uma tela só.
 
-- Clique com o botão direito em um espaço livre da barra para abrir **Taskbar**. Use as setas para mover cada item e **Shown** ou **Hidden** para mudar a visibilidade. **Alignment** alterna entre esquerda e centro.
+Em **Settings → Taskbar** escolha a borda da barra (Bottom, Top, Left, Right), o alinhamento (Center, Left ou Start left com os apps no centro), se ela aparece em todas as telas ou só na principal e o estilo do menu Iniciar (Windows 11 ou KDE, com Favoritos primeiro).
+
+- Clique com o botão direito em um espaço livre da barra para abrir **Taskbar**. Use as setas para mover cada item e **Shown** ou **Hidden** para mudar a visibilidade. Os dois botões de baixo alternam o alinhamento e a borda da barra.
+- No menu Iniciar, **All apps** lista todos os aplicativos. O botão direito em um app abre **Open**, **Pin to Start** (ou **Add to Favorites** no estilo KDE) e **Add to Desktop**.
 - Em **Manage tray icons**, escolha **Auto** para seguir o estado informado pelo aplicativo, **Hidden** para guardar o ícone no menu da seta ou **Pinned** para mantê-lo visível. **Shift + clique direito** no ícone também abre essa tela. A ordem e as preferências ficam em `~/.config/xplora-de/bar.conf`.
 - Rede, Bluetooth e som têm botões separados. Sobre o alto-falante, role a roda do mouse para ajustar o volume ou clique com o botão do meio para silenciar. **Win + A** abre os controles juntos.
 - Clique na data e hora para abrir o calendário. Use as setas ou a roda do mouse para trocar de mês e **Today** para voltar.

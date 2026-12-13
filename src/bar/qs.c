@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include "shell.h"
 #include "audio.h"
 #include "net.h"
@@ -46,6 +47,20 @@ static struct {
 	char pw[128];
 	char bt_entry[17]; /* PIN / passkey typed for the pairing agent */
 } q = { .hover = -1, .otfd = -1, .pw_ap = -1 };
+
+/* xde-settings PAGE, detached */
+static void open_settings(const char *page) {
+	pid_t pid = fork();
+	if (pid == 0) {
+		setsid();
+		if (fork() == 0) {
+			execlp("xde-settings", "xde-settings", page, (char *)NULL);
+			_exit(127);
+		}
+		_exit(0);
+	}
+	if (pid > 0) waitpid(pid, NULL, 0);
+}
 
 /* ---------- glyph ---------- */
 
@@ -99,12 +114,21 @@ static void draw_wifi(struct canvas *c, float cx, float by, int strength, bool o
 		paint_line(c, cx + 5, by - 1, cx + 10, by - 6, 1.2f, color);
 	}
 }
-/* wired: a small monitor with a stand */
+/* wired: an RJ45 plug seen from the front (outline, contacts) with its cable.
+ * Outline only, so it sits on any background (bar, hovered rows). */
 static void draw_wired(struct canvas *c, float x, float y, uint32_t color) {
-	paint_rrect(c, x, y + 1, 16, 11, 1.5f, color);
-	paint_rrect(c, x + 1.5f, y + 2.5f, 13, 8, 1, b.theme.bar_bg);
-	paint_fill(c, (int)x + 7, (int)y + 12, 2, 2, premul(color, 1));
-	paint_fill(c, (int)x + 4, (int)y + 14, 8, 1, premul(color, 1));
+	float l = x + 2.6f, r = x + 13.4f, t = y + 1.6f, bt = y + 9.6f;
+	paint_line(c, l, t, r, t, 1.2f, color);
+	paint_line(c, l, t, l, bt, 1.2f, color);
+	paint_line(c, r, t, r, bt, 1.2f, color);
+	paint_line(c, l, bt, x + 5.5f, bt, 1.2f, color);               /* latch notch */
+	paint_line(c, x + 10.5f, bt, r, bt, 1.2f, color);
+	paint_line(c, x + 5.5f, bt, x + 5.5f, y + 12, 1.2f, color);
+	paint_line(c, x + 10.5f, bt, x + 10.5f, y + 12, 1.2f, color);
+	paint_line(c, x + 5.5f, y + 12, x + 10.5f, y + 12, 1.2f, color);
+	for (int k = 0; k < 4; k++)                                    /* contacts */
+		paint_fill(c, (int)x + 5 + k * 2, (int)y + 3, 1, 3, premul(color, 1));
+	paint_line(c, x + 8, y + 12, x + 8, y + 16, 1.8f, color);       /* cable */
 }
 /* taskbar glyph for the current connection, in a 16x16 box at x,y */
 void draw_net_glyph(struct canvas *c, float x, float y, uint32_t color) {
@@ -132,22 +156,28 @@ static int nshown(void) {
 }
 /* network part of the flyout, on top (Win11 puts Wi-Fi/VPN above volume) */
 /* end of the Wi-Fi list: rows start 16 px under the header */
+/* row for the wired connection, under the header */
+static int wired_h(void) { return net_kind() == NET_WIRED ? ROW + 4 : 0; }
 static int list_end(void) {
-	return 56 + (nshown() ? 16 + nshown() * ROW : 0) + (q.pw_ap >= 0 ? PWH : 0);
+	return 56 + wired_h() + (nshown() ? 16 + nshown() * ROW : 0) + (q.pw_ap >= 0 ? PWH : 0);
 }
+#define LINK_H 36    /* "Network settings" link at the end of the part */
 static int net_h(void) {
 	if (!net_ok() || (q.part && q.part != HIT_NETWORK)) return 0;
 	int h = list_end();
 	if (net_nvpn()) h += 28 + net_nvpn() * ROW;
-	return h + 12;
+	return h + LINK_H + 8;
 }
-static int ap_y(int i) { return 56 + 16 + i * ROW + (q.pw_ap >= 0 && i > q.pw_ap ? PWH : 0); }
+static int ap_y(int i) { return 56 + wired_h() + 16 + i * ROW + (q.pw_ap >= 0 && i > q.pw_ap ? PWH : 0); }
 static int vpn_y0(void) { return list_end() + 28; }
 
 /* 100 wifi switch, 200+i network row, 300 connect button, 500 password box,
- * 400+i vpn switch row, -1 nothing */
+ * 400+i vpn switch row, 150 wired row, 151 settings link, -1 nothing */
 static int nhit(double x, double y) {
 	if (y >= 16 && y < 56) return net_has_wifi() && x >= QW - QPAD - 48 ? 100 : -1;
+	if (wired_h() && y >= 56 && y < 56 + ROW && x >= 8 && x < QW - 8) return 150;
+	int ly = net_h() - 8 - LINK_H;
+	if (y >= ly && y < ly + LINK_H - 4 && x >= 8 && x < QW - 8) return 151;
 	for (int i = 0; i < nshown(); i++) {
 		int ry = ap_y(i);
 		if (y >= ry && y < ry + ROW && x >= 8 && x < QW - 8) return 200 + i;
@@ -171,6 +201,27 @@ static void draw_net(struct canvas *c) {
 		const char *st = net_kind() == NET_WIRED ? "Ethernet connected" : "Not connected";
 		int w = paint_text_width(b.font, st);
 		paint_text(c, b.font, st, QW - QPAD - w, 16 + 20 + asc / 2, QW, t->bar_fg2);
+	}
+	if (wired_h()) {
+		int ry = 56, cy = ry + ROW / 2;
+		if (q.hover == 150) paint_rrect(c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
+		draw_wired(c, QPAD, cy - 8, t->bar_fg);
+		const char *nm = net_name()[0] ? net_name() : "Ethernet";
+		paint_text(c, b.font, nm, QPAD + 30, cy - 3, QW - QPAD - 10, t->bar_fg);
+		char sub[64];
+		if (net_speed() && net_speed() < 1000000)
+			snprintf(sub, sizeof(sub), "Ethernet  ·  Connected  ·  %u Mb/s", net_speed());
+		else snprintf(sub, sizeof(sub), "Ethernet  ·  Connected");
+		paint_text(c, b.font, sub, QPAD + 30, cy + 13, QW - QPAD - 10, t->bar_fg2);
+	}
+	{
+		int ly = net_h() - 8 - LINK_H;
+		if (q.hover == 151) paint_rrect(c, 8, ly, QW - 16, LINK_H - 4, 4, t->menu_sel);
+		const char *ls = "Network settings";
+		paint_text(c, b.font, ls, QPAD, ly + (LINK_H - 4) / 2 + asc / 2 - 1, QW, t->accent);
+		float ax = QW - QPAD - 4, ay = ly + (LINK_H - 4) / 2.0f;
+		paint_line(c, ax - 3, ay - 4, ax + 1, ay, 1.3f, t->bar_fg2);
+		paint_line(c, ax + 1, ay, ax - 3, ay + 4, 1.3f, t->bar_fg2);
 	}
 	for (int i = 0; i < nshown(); i++) {
 		const struct net_ap *a = net_ap(i);
@@ -509,9 +560,7 @@ void qs_show(int part) {
 	q.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, q.surf, NULL,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-quicksettings");
 	zwlr_layer_surface_v1_add_listener(q.ls, &qls_listener, NULL);
-	zwlr_layer_surface_v1_set_anchor(q.ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-	zwlr_layer_surface_v1_set_margin(q.ls, 0, 12, 12, 0);
+	popup_anchor(q.ls, true);
 	/* on-demand keyboard: the compositor focuses it, focus loss closes it */
 	zwlr_layer_surface_v1_set_keyboard_interactivity(q.ls,
 		ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
@@ -544,6 +593,7 @@ void qs_button(bool pressed) {
 		if (h == -3) { q.dragging = true; slide_to(q.mx); }
 		else if (h == -2) audio_set_mute(!audio_muted());
 		else if (h == 100) net_set_wifi(!net_wifi_enabled());
+		else if (h == 150 || h == 151) { qs_close(); open_settings("network"); return; }
 		else if (h == 600) bt_set_powered(!bt_powered());
 		else if (h >= 700 && h < 800) bt_activate(h - 700);
 		else if (h == 800 || h == 801) bt_answer(h == 800);

@@ -622,6 +622,9 @@ static void make_shortcut(const char *desktop_path, const char *name) {
 	idraw();
 }
 
+/* Start menu "Add to Desktop" */
+void desktop_add_shortcut(const char *desktop_path) { if (D.dir[0]) make_shortcut(desktop_path, NULL); }
+
 static void copy_path(int i) {
 	char p[PATH_MAX * 2];
 	item_path(i, p, sizeof(p));

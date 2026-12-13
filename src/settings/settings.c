@@ -37,11 +37,11 @@
 #define XDE_DATADIR "/usr/share/xplora-de"
 #endif
 
-enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, NPAGES };
+enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, NPAGES };
 static const char *page_names[NPAGES] = {
-	"System", "Bluetooth & devices", "Network & internet", "Personalization", "Sound" };
+	"System", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar" };
 static const char *page_titles[NPAGES] = {
-	"Display", "Bluetooth & devices", "Network & internet", "Personalization", "Sound" };
+	"Display", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar" };
 
 #define NAV_W 288
 #define MAXHIT 256
@@ -58,6 +58,8 @@ enum {
 	H_WALL = 300,        /* +i, 299 none */
 	H_HEAD = 400,        /* +i: pick monitor in the diagram */
 	H_MODE_PREV = 420, H_MODE_NEXT, H_SCALE = 430 /* +k */, H_ENABLE = 440, H_APPLY = 441, H_IDENTIFY = 442, H_ROTATE,
+	H_HZ_PREV, H_HZ_NEXT, H_MAIN,
+	H_TB_POS = 800 /* +k */, H_TB_ALIGN = 810 /* +k */, H_TB_SCREENS = 820 /* +k */, H_TB_STYLE = 830 /* +k */,
 	H_BT_SWITCH = 500, H_BT_DEV = 510,   /* +i */
 	H_WIFI_SWITCH = 600, H_AP = 610 /* +i */, H_VPN = 650 /* +i */, H_PW = 670, H_PW_GO = 671,
 	H_SLIDER = 700, H_MUTE = 701, H_SINK = 710, /* +i */
@@ -271,6 +273,10 @@ static void glyph(struct canvas *c, int page, float x, float y, uint32_t col) {
 			paint_line(c, x + 9 + 5 * cosf(a0), y + 8 + 5 * sinf(a0), x + 9 + 5 * cosf(a1),
 				y + 8 + 5 * sinf(a1), 1.2f, col);
 		}
+		break;
+	case P_TASKBAR: /* screen with a bar along the bottom */
+		paint_rrect(c, x, y + 1, 16, 13, 1.5f, col);
+		paint_rrect(c, x + 1.5f, y + 2.5f, 13, 7, 1, S.theme.menu_bg);
 		break;
 	}
 }
@@ -487,6 +493,7 @@ static void arrange_heads(int dragged) {
 	}
 }
 
+static int page_taskbar(struct canvas *c, int x0, int y, int cw);
 static const double scales[] = { 1.0, 1.25, 1.5, 1.75, 2.0 };
 
 static int page_display(struct canvas *c, int x0, int y, int cw) {
@@ -552,7 +559,23 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 		snprintf(who, sizeof(who), "%s%s%s", h->make, h->make[0] && h->model[0] ? " " : "", h->model);
 	else snprintf(who, sizeof(who), "%s", h->desc[0] ? h->desc : h->name);
 	snprintf(line, sizeof(line), "Display %d: %s", S.sel_head + 1, who);
-	text(c, S.font_semi, line, x0 + 4, y + 14, x0 + cw, t->bar_fg);
+	text(c, S.font_semi, line, x0 + 4, y + 14, x0 + cw - 230, t->bar_fg);
+	{
+		/* main display: taskbar target when it is shown on one screen only */
+		char prim[64];
+		themefile_conf_get(S.conf, "primary", prim, sizeof(prim), "");
+		bool is_main = prim[0] ? !strcmp(prim, h->name) : (h->x == 0 && h->y == 0);
+		if (is_main) {
+			const char *l = "Main display";
+			int lw = paint_text_width(S.font, l);
+			paint_rrect(c, x0 + cw - lw - 52, y, lw + 52, 32, 16, t->menu_field_border);
+			paint_rrect(c, x0 + cw - lw - 51, y + 1, lw + 50, 30, 15, t->menu_field);
+			float cx = x0 + cw - lw - 34, cy = y + 16; /* check mark */
+			paint_line(c, cx - 5, cy, cx - 1.5f, cy + 4, 1.6f, t->accent);
+			paint_line(c, cx - 1.5f, cy + 4, cx + 5, cy - 4, 1.6f, t->accent);
+			text(c, S.font, l, x0 + cw - lw - 20, y + 16, x0 + cw, t->bar_fg);
+		} else button(c, x0 + cw - 220, y, 220, "Make this my main display", false, H_MAIN);
+	}
 	{
 		struct mode *cm = h->cur >= 0 ? &h->modes[h->cur] : NULL;
 		char sub[160];
@@ -575,26 +598,35 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 	hit(x0 + cw - 64, y + rh / 2 - 14, 48, 28, H_ENABLE);
 	paint_fill(c, x0 + 1, y + rh, cw - 2, 1, premul(t->menu_field_border, 1));
 	int ry = y + rh;
-	text(c, S.font, "Display resolution", x0 + 20, ry + rh / 2, x0 + cw, t->bar_fg);
+	text(c, S.font, "Resolution and refresh rate", x0 + 20, ry + rh / 2, x0 + cw - 400, t->bar_fg);
 	if (h->sel_mode >= 0) {
 		struct mode *m = &h->modes[h->sel_mode];
-		if (m->refresh > 0)
-			snprintf(line, sizeof(line), "%d × %d  %.0f Hz%s", m->w, m->h, m->refresh / 1000.0,
-				m->preferred ? " (Recommended)" : "");
-		else snprintf(line, sizeof(line), "%d × %d%s", m->w, m->h, m->preferred ? " (Recommended)" : "");
-		int bx = x0 + cw - 20 - 260;
-		paint_rrect(c, bx, ry + 16, 260, 32, 4, t->menu_field_border);
-		paint_rrect(c, bx + 1, ry + 17, 258, 30, 3, t->menu_bg);
-		text(c, S.font, line, bx + 36, ry + 32, bx + 224, t->bar_fg);
-		/* ‹ › steppers on both ends */
-		for (int s = 0; s < 2; s++) {
-			int ax = s ? bx + 226 : bx + 2, id = s ? H_MODE_NEXT : H_MODE_PREV;
-			if (S.hover == id) paint_rrect(c, ax, ry + 18, 32, 28, 3, t->menu_sel);
-			float cx = ax + 16, cy = ry + 32;
-			float d = s ? 3 : -3;
-			paint_line(c, cx - d, cy - 5, cx + d, cy, 1.4f, t->bar_fg);
-			paint_line(c, cx + d, cy, cx - d, cy + 5, 1.4f, t->bar_fg);
-			hit(ax, ry + 16, 32, 32, id);
+		bool pref_size = false;
+		for (int i = 0; i < h->nmodes; i++)
+			if (h->modes[i].preferred && h->modes[i].w == m->w && h->modes[i].h == m->h) pref_size = true;
+		char hz[32];
+		snprintf(line, sizeof(line), "%d × %d%s", m->w, m->h, pref_size ? " (Recommended)" : "");
+		if (m->refresh > 0) snprintf(hz, sizeof(hz), "%.2f Hz", m->refresh / 1000.0);
+		else snprintf(hz, sizeof(hz), "Auto");
+		/* two steppers: size (‹ ›) and, for that size, refresh rate (‹ ›) */
+		struct { int x, w, prev, next; const char *s; } st[2] = {
+			{ x0 + cw - 20 - 150 - 10 - 250, 250, H_MODE_PREV, H_MODE_NEXT, line },
+			{ x0 + cw - 20 - 150, 150, H_HZ_PREV, H_HZ_NEXT, hz } };
+		for (int k = 0; k < 2; k++) {
+			int bx = st[k].x, bw = st[k].w;
+			paint_rrect(c, bx, ry + 16, bw, 32, 4, t->menu_field_border);
+			paint_rrect(c, bx + 1, ry + 17, bw - 2, 30, 3, t->menu_bg);
+			int tw = paint_text_width(S.font, st[k].s);
+			text(c, S.font, st[k].s, bx + (bw - tw) / 2, ry + 32, bx + bw - 34, t->bar_fg);
+			for (int sd = 0; sd < 2; sd++) {
+				int ax = sd ? bx + bw - 34 : bx + 2, id = sd ? st[k].next : st[k].prev;
+				if (S.hover == id) paint_rrect(c, ax, ry + 18, 32, 28, 3, t->menu_sel);
+				float cx = ax + 16, cy = ry + 32;
+				float d = sd ? 3 : -3;
+				paint_line(c, cx - d, cy - 5, cx + d, cy, 1.4f, t->bar_fg);
+				paint_line(c, cx + d, cy, cx - d, cy + 5, 1.4f, t->bar_fg);
+				hit(ax, ry + 16, 32, 32, id);
+			}
 		}
 	}
 	paint_fill(c, x0 + 1, ry + rh, cw - 2, 1, premul(t->menu_field_border, 1));
@@ -971,6 +1003,7 @@ static void draw(void) {
 	case P_BT: page_bt(&c, x0, y, cw); break;
 	case P_NET: page_net(&c, x0, y, cw); break;
 	case P_SOUND: page_sound(&c, x0, y, cw); break;
+	case P_TASKBAR: page_taskbar(&c, x0, y, cw); break;
 	}
 	wl_surface_attach(S.surf, x->wl, 0, 0);
 	wl_surface_damage_buffer(S.surf, 0, 0, S.w, S.h);
@@ -1103,6 +1136,122 @@ static void identify_show(void) {
 	timerfd_settime(S.idfd, 0, &its, NULL);
 }
 
+/* Resolution stepper walks distinct sizes (keeping the closest refresh),
+ * the refresh stepper walks the rates of the chosen size. */
+static void step_size(struct head *h, int dir) {
+	if (h->sel_mode < 0 || !h->nmodes) return;
+	struct mode *cur = &h->modes[h->sel_mode];
+	int sizes[MAXMODE], n = 0, at = 0;
+	for (int i = 0; i < h->nmodes; i++) {
+		bool seen = false;
+		for (int k = 0; k < n; k++)
+			seen |= h->modes[sizes[k]].w == h->modes[i].w && h->modes[sizes[k]].h == h->modes[i].h;
+		if (seen) continue;
+		if (h->modes[i].w == cur->w && h->modes[i].h == cur->h) at = n;
+		sizes[n++] = i;
+	}
+	struct mode *to = &h->modes[sizes[(at + dir + n) % n]];
+	int best = -1;
+	for (int i = 0; i < h->nmodes; i++) {
+		struct mode *m = &h->modes[i];
+		if (m->w != to->w || m->h != to->h) continue;
+		if (best < 0 || abs(m->refresh - cur->refresh) < abs(h->modes[best].refresh - cur->refresh)) best = i;
+	}
+	if (best >= 0) h->sel_mode = best;
+}
+static int by_refresh(const void *a, const void *b) {
+	return ((const struct mode *)*(void *const *)a)->refresh - ((const struct mode *)*(void *const *)b)->refresh;
+}
+static void step_hz(struct head *h, int dir) {
+	if (h->sel_mode < 0) return;
+	struct mode *cur = &h->modes[h->sel_mode];
+	struct mode *same[MAXMODE];
+	int n = 0, at = 0;
+	for (int i = 0; i < h->nmodes; i++)
+		if (h->modes[i].w == cur->w && h->modes[i].h == cur->h) same[n++] = &h->modes[i];
+	qsort(same, n, sizeof(same[0]), by_refresh);
+	for (int k = 0; k < n; k++) if (same[k] == cur) at = k;
+	h->sel_mode = (int)(same[(at + dir + n) % n] - h->modes);
+}
+
+/* ---------- Taskbar ---------- */
+
+static char bar_conf[600];
+static void bar_get(const char *key, char *out, int n, const char *def) {
+	themefile_conf_get(bar_conf, key, out, n, def);
+}
+/* layout = "<align> <modules...>": only the first word changes here */
+static void set_align(const char *word) {
+	char v[256], out[300];
+	bar_get("layout", v, sizeof(v), "center start windows icons bluetooth network sound clock bell");
+	char *rest = v;
+	if (!strncmp(v, "center", 6) || !strncmp(v, "left", 4) || !strncmp(v, "startleft", 9)) {
+		rest = strchr(v, ' ');
+		rest = rest ? rest + 1 : (char *)"";
+	}
+	snprintf(out, sizeof(out), "%s %s", word, rest);
+	themefile_conf_set(bar_conf, "layout", out);
+}
+static const char *tb_pos[] = { "bottom", "top", "left", "right" };
+static const char *tb_pos_l[] = { "Bottom", "Top", "Left", "Right" };
+static const char *tb_align[] = { "center", "left", "startleft" };
+static const char *tb_align_l[] = { "Center", "Left", "Start left, apps centered" };
+static void taskbar_click(int id) {
+	if (id >= H_TB_POS && id < H_TB_POS + 4) themefile_conf_set(bar_conf, "position", tb_pos[id - H_TB_POS]);
+	else if (id >= H_TB_ALIGN && id < H_TB_ALIGN + 3) set_align(tb_align[id - H_TB_ALIGN]);
+	else if (id >= H_TB_SCREENS && id < H_TB_SCREENS + 2) themefile_conf_set(bar_conf, "screens", id == H_TB_SCREENS ? "all" : "main");
+	else if (id >= H_TB_STYLE && id < H_TB_STYLE + 2) themefile_conf_set(S.conf, "menu_style", id == H_TB_STYLE ? "win11" : "kde");
+}
+/* one card row: label on the left, choice pills on the right */
+static int choice_row(struct canvas *c, int x0, int y, int cw, const char *label, const char *sub,
+		const char **opts, int n, int cur, int id0) {
+	const struct xde_theme *t = &S.theme;
+	int rh = 64;
+	text(c, S.font, label, x0 + 20, y + (sub ? 26 : rh / 2), x0 + 260, t->bar_fg);
+	if (sub) text(c, S.font_small, sub, x0 + 20, y + 44, x0 + 260, t->bar_fg2);
+	int x = x0 + cw - 20;
+	for (int k = n - 1; k >= 0; k--) {
+		int w = paint_text_width(S.font, opts[k]) + 28;
+		x -= w;
+		bool on = k == cur;
+		paint_rrect(c, x, y + 16, w, 32, 4, on ? t->accent : t->menu_field_border);
+		paint_rrect(c, x + 1, y + 17, w - 2, 30, 3, on ? t->accent : t->menu_field);
+		if (S.hover == id0 + k && !on) paint_rrect(c, x + 1, y + 17, w - 2, 30, 3, t->menu_sel);
+		text(c, S.font, opts[k], x + 14, y + 32, x + w, on ? on_accent() : t->bar_fg);
+		hit(x, y + 16, w, 32, id0 + k);
+		x -= 8;
+	}
+	return y + rh;
+}
+static int page_taskbar(struct canvas *c, int x0, int y, int cw) {
+	const struct xde_theme *t = &S.theme;
+	char v[256];
+	int pos = 0, align = 0, scr, style;
+	bar_get("position", v, sizeof(v), "bottom");
+	for (int k = 0; k < 4; k++) if (!strcmp(v, tb_pos[k])) pos = k;
+	bar_get("layout", v, sizeof(v), "center");
+	v[strcspn(v, " ")] = 0;
+	for (int k = 0; k < 3; k++) if (!strcmp(v, tb_align[k])) align = k;
+	bar_get("screens", v, sizeof(v), "all");
+	scr = !strcmp(v, "main");
+	themefile_conf_get(S.conf, "menu_style", v, sizeof(v), "win11");
+	style = !strcmp(v, "kde");
+	static const char *scr_l[] = { "All displays", "Main display only" };
+	static const char *style_l[] = { "Windows 11", "KDE (Favorites first)" };
+	int rh = 64;
+	card(c, x0, y, cw, rh * 4);
+	int ry = y;
+	ry = choice_row(c, x0, ry, cw, "Taskbar position", "Screen edge it sticks to", tb_pos_l, 4, pos, H_TB_POS);
+	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
+	ry = choice_row(c, x0, ry, cw, "Taskbar alignment", "Where Start and the apps sit", tb_align_l, 3, align, H_TB_ALIGN);
+	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
+	ry = choice_row(c, x0, ry, cw, "Show taskbar on", "Main display: System > Display", scr_l, 2, scr, H_TB_SCREENS);
+	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
+	ry = choice_row(c, x0, ry, cw, "Start menu style", "KDE: categories, Favorites first", style_l, 2, style, H_TB_STYLE);
+	text(c, S.font_small, "Right click the taskbar to hide, reorder or show its icons.", x0 + 4, ry + 24, x0 + cw, t->bar_fg2);
+	return ry + 32;
+}
+
 static void click(int id) {
 	if (id >= H_NAV && id < H_NAV + NPAGES) set_page(id - H_NAV);
 	else if (id >= H_THEME && id < H_THEME + 3) {
@@ -1122,10 +1271,15 @@ static void click(int id) {
 		struct head *h = &S.heads[S.sel_head];
 		h->sel_transform = (h->sel_transform + 1) % 4;
 	}
-	else if ((id == H_MODE_PREV || id == H_MODE_NEXT) && S.nheads) {
-		struct head *h = &S.heads[S.sel_head];
-		if (h->nmodes) h->sel_mode = (h->sel_mode + (id == H_MODE_NEXT ? 1 : h->nmodes - 1)) % h->nmodes;
-	} else if (id >= H_SCALE && id < H_SCALE + 5 && S.nheads) S.heads[S.sel_head].sel_scale = scales[id - H_SCALE];
+	else if ((id == H_MODE_PREV || id == H_MODE_NEXT) && S.nheads) step_size(&S.heads[S.sel_head], id == H_MODE_NEXT ? 1 : -1);
+	else if ((id == H_HZ_PREV || id == H_HZ_NEXT) && S.nheads) step_hz(&S.heads[S.sel_head], id == H_HZ_NEXT ? 1 : -1);
+	else if (id == H_MAIN && S.nheads) {
+		themefile_conf_set(S.conf, "primary", S.heads[S.sel_head].name);
+		snprintf(S.status, sizeof(S.status), "%s is now the main display", S.heads[S.sel_head].name);
+		redraw();
+		return;
+	}
+	else if (id >= H_TB_POS && id < H_TB_STYLE + 10) taskbar_click(id); else if (id >= H_SCALE && id < H_SCALE + 5 && S.nheads) S.heads[S.sel_head].sel_scale = scales[id - H_SCALE];
 	else if (id == H_ENABLE && S.nheads) S.heads[S.sel_head].sel_enabled ^= 1;
 	else if (id == H_APPLY) display_apply();
 	else if (id == H_IDENTIFY) identify_show();
@@ -1143,7 +1297,7 @@ static void click(int id) {
 	else if (id == H_MUTE) audio_set_mute(!audio_muted());
 	else if (id == H_SLIDER) { S.dragging = true; slide(S.mx); }
 	else if (id >= H_SINK && id < H_SINK + 32) audio_set_default(id - H_SINK);
-	if ((id >= H_MODE_PREV && id <= H_ENABLE) || id == H_ROTATE) {
+	if ((id >= H_MODE_PREV && id <= H_ENABLE) || id == H_ROTATE || id == H_HZ_PREV || id == H_HZ_NEXT) {
 		arrange_heads(-1);
 		S.status[0] = 0;
 	}
@@ -1312,6 +1466,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
 int main(int argc, char **argv) {
 	S.datadir = getenv("XDE_DATA_DIR") ? getenv("XDE_DATA_DIR") : XDE_DATADIR;
 	themefile_paths(S.confdir, sizeof(S.confdir), S.conf, sizeof(S.conf));
+	snprintf(bar_conf, sizeof(bar_conf), "%s/bar.conf", S.confdir);
 	mkdir(S.confdir, 0755);
 	load_look();
 	/* the three built in themes, for the preview cards */
@@ -1323,7 +1478,7 @@ int main(int argc, char **argv) {
 	bool want_identify = false;
 	for (int i = 1; i < argc; i++) { /* xde-settings [display|bluetooth|network|personalization|sound|identify] */
 		if (!strcmp(argv[i], "identify")) want_identify = true;
-		const char *k[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound" };
+		const char *k[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound", "taskbar" };
 		for (int p = 0; p < NPAGES; p++) if (!strcmp(argv[i], k[p])) S.page = p;
 	}
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);

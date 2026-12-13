@@ -39,6 +39,7 @@ static void buf_drop(struct buf *x) {
 	wl_buffer_destroy(x->wl);
 	munmap(x->px, x->size);
 	x->wl = NULL;
+	x->busy = false; /* a destroyed buffer is never released: free the slot */
 }
 
 void shm_bufs_free(struct buf bufs[2]) {
@@ -73,29 +74,42 @@ struct buf *shm_buf(struct buf bufs[2], int w, int h) {
 /* ---------- layout ---------- */
 
 int bar_order[MODULES] = { START, TASKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL };
-bool bar_hidden[MODULES], bar_left;
+bool bar_hidden[MODULES], bar_left, bar_vertical, bar_main_only;
+int bar_align, bar_pos;
+static const char *pos_keys[] = { "bottom", "top", "left", "right" };
+static const char *align_keys[] = { "center", "left", "startleft" };
 static int first_task;
 static const int hits[] = { 0, 1, HIT_TRAY, HIT_BT, HIT_NETWORK, HIT_SOUND, HIT_CLOCK, HIT_BELL };
 static const char *keys[] = { "start", "windows", "icons", "bluetooth", "network", "sound", "clock", "bell" };
 
 void bar_save(void) {
 	char value[128];
-	int used = snprintf(value, sizeof(value), "%s", bar_left ? "left" : "center");
+	int used = snprintf(value, sizeof(value), "%s", align_keys[bar_align]);
 	for (int i = 0; i < MODULES; i++) {
 		int m = bar_order[i];
 		used += snprintf(value + used, sizeof(value) - used, " %s%s", bar_hidden[m] ? "-" : "", keys[m]);
 	}
 	themefile_conf_set(b.bar_conf, "layout", value);
-	draw_bar();
+	themefile_conf_set(b.bar_conf, "position", pos_keys[bar_pos]);
+	themefile_conf_set(b.bar_conf, "screens", bar_main_only ? "main" : "all");
+	bar_left = bar_align == 1;
+	bars_sync(false);
 }
 
 static void bar_load(void) {
 	char value[256];
+	themefile_conf_get(b.bar_conf, "position", value, sizeof(value), "bottom");
+	bar_pos = 0;
+	for (int i = 0; i < 4; i++) if (!strcmp(value, pos_keys[i])) bar_pos = i;
+	bar_vertical = bar_pos >= 2;
+	themefile_conf_get(b.bar_conf, "screens", value, sizeof(value), "all");
+	bar_main_only = !strcmp(value, "main");
 	themefile_conf_get(b.bar_conf, "layout", value, sizeof(value), "");
 	bool seen[MODULES] = {0};
 	int n = 0;
+	bar_align = 0;
 	for (char *v = strtok(value, " "); v; v = strtok(NULL, " ")) {
-		if (!strcmp(v, "left")) bar_left = true;
+		for (int a = 0; a < 3; a++) if (!strcmp(v, align_keys[a])) bar_align = a;
 		bool hidden = *v == '-';
 		for (int m = 0; m < MODULES; m++) if (!seen[m] && !strcmp(v + hidden, keys[m])) {
 			bar_order[n++] = m;
@@ -104,6 +118,7 @@ static void bar_load(void) {
 		}
 	}
 	for (int m = 0; m < MODULES; m++) if (!seen[m]) bar_order[n++] = m;
+	bar_left = bar_align == 1;
 }
 
 struct layout { int x[MODULES], w[MODULES], first, count; };
@@ -111,9 +126,12 @@ static int clock_width;
 
 /* Shared geometry for drawing, clicks and scroll. Reserve status space first.
  * The leading group ends with Start or Windows, whichever comes last. */
+static int blen(void) { return bar_vertical ? b.h : b.w; }   /* along the bar */
+static int bthick(void) { return bar_vertical ? b.w : b.h; } /* across it */
 static struct layout layout(void) {
 	struct layout l = { .w = { TILE, 0, 0, bt_ok() ? 32 : 0, net_ok() ? 32 : 0,
-		audio_ok() ? 32 : 0, clock_width, 32 } };
+		audio_ok() ? 32 : 0, bar_vertical ? 40 : clock_width, 32 } };
+	int len = blen();
 	int fixed = 16, last = -1;
 	for (int i = 0; i < MODULES; i++) {
 		int m = bar_order[i];
@@ -122,18 +140,18 @@ static struct layout layout(void) {
 		if (l.w[m]) fixed += l.w[m] + GAP;
 	}
 	int reserve = b.nwin && !bar_hidden[TASKS] ? TILE + GAP : 0;
-	tray_limit((b.w - fixed - reserve - GAP) / TRAY_W);
+	tray_limit((len - fixed - reserve - GAP) / TRAY_W);
 	if (!bar_hidden[TRAY] && tray_count()) {
 		l.w[TRAY] = tray_count() * TRAY_W;
 		fixed += l.w[TRAY] + GAP;
 	}
-	if (reserve && b.w > fixed) {
-		l.count = (b.w - fixed) / (TILE + GAP);
+	if (reserve && len > fixed) {
+		l.count = (len - fixed) / (TILE + GAP);
 		if (l.count > b.nwin) l.count = b.nwin;
 		if (l.count) l.w[TASKS] = l.count * (TILE + GAP) - GAP;
 		l.first = first_task > b.nwin - l.count ? b.nwin - l.count : first_task;
 	}
-	int right = b.w - 8, lead = 0;
+	int right = len - 8, lead = 0;
 	for (int i = MODULES - 1; i >= 0; i--) {
 		int m = bar_order[i];
 		if (!l.w[m]) continue;
@@ -141,10 +159,14 @@ static struct layout layout(void) {
 		l.x[m] = right -= l.w[m];
 		right -= GAP;
 	}
-	int x = (b.w - lead + GAP) / 2;
+	/* "startleft": Start sits on the leading edge, the windows stay centered */
+	int edge = 8;
+	bool split = bar_align == 2 && l.w[START] && bar_order[0] == START;
+	if (split) { l.x[START] = edge; edge += l.w[START] + GAP; lead -= l.w[START] + GAP; }
+	int x = (len - lead + GAP) / 2;
 	if (x + lead > right) x = right - lead;
-	if (bar_left || x < 8) x = 8;
-	for (int i = 0; i <= last; i++) {
+	if (bar_align == 1 || x < edge) x = edge;
+	for (int i = split ? 1 : 0; i <= last; i++) {
 		int m = bar_order[i];
 		l.x[m] = x;
 		if (l.w[m]) x += l.w[m] + GAP;
@@ -152,12 +174,20 @@ static struct layout layout(void) {
 	return l;
 }
 
-static int item_at(double x, double y) {
-	int top = (b.h - TILE) / 2;
-	if (y < top || y >= top + TILE) return -1;
+/* module rectangle in surface coordinates */
+static void mod_rect(const struct layout *l, int m, int *x, int *y, int *w, int *h) {
+	int top = (bthick() - TILE) / 2;
+	if (bar_vertical) { *x = top; *y = l->x[m]; *w = TILE; *h = l->w[m]; }
+	else { *x = l->x[m]; *y = top; *w = l->w[m]; *h = TILE; }
+}
+
+static int item_at(double px, double py) {
+	double along = bar_vertical ? py : px, across = bar_vertical ? px : py;
+	int top = (bthick() - TILE) / 2;
+	if (across < top || across >= top + TILE) return -1;
 	struct layout l = layout();
 	for (int m = 0; m < MODULES; m++) {
-		int dx = (int)x - l.x[m];
+		int dx = (int)along - l.x[m];
 		if (dx < 0 || dx >= l.w[m]) continue;
 		if (m == TASKS) return dx % (TILE + GAP) < TILE ? 1 + l.first + dx / (TILE + GAP) : -1;
 		if (m == TRAY) return HIT_TRAY + dx / TRAY_W;
@@ -244,6 +274,9 @@ static void update_clock(void) {
 struct bout {
 	uint32_t name;
 	struct wl_output *out;
+	char conn[32];      /* connector (wl_output v4 name), "" until known */
+	int ox, oy;         /* position in the layout */
+	bool done;          /* first wl_output.done seen */
 	struct wl_surface *surf;
 	struct zwlr_layer_surface_v1 *lsurf;
 	struct buf bufs[2];
@@ -279,29 +312,37 @@ static void draw_one(struct bout *o) {
 	if (o->surf != b.surf) b.hover = b.press = -1;
 	struct canvas c = { x->px, b.w, b.h };
 	paint_fill(&c, 0, 0, b.w, b.h, premul(b.theme.bar_bg, 1));
-	paint_fill(&c, 0, 0, b.w, 1, premul(b.theme.bar_border, 1));
+	/* hairline on the edge that faces the desktop */
+	uint32_t line = premul(b.theme.bar_border, 1);
+	if (bar_pos == 0) paint_fill(&c, 0, 0, b.w, 1, line);
+	else if (bar_pos == 1) paint_fill(&c, 0, b.h - 1, b.w, 1, line);
+	else if (bar_pos == 2) paint_fill(&c, b.w - 1, 0, 1, b.h, line);
+	else paint_fill(&c, 0, 0, 1, b.h, line);
 	struct layout l = layout();
-	int top = (b.h - TILE) / 2;
+	int top = (bthick() - TILE) / 2;
 	for (int k = -1; k < l.count; k++) {
 		if (k < 0 && !l.w[START]) continue;
 		int i = k < 0 ? 0 : 1 + l.first + k;
-		int ix = k < 0 ? l.x[START] : l.x[TASKS] + k * (TILE + GAP);
+		int along = k < 0 ? l.x[START] : l.x[TASKS] + k * (TILE + GAP);
+		int ix = bar_vertical ? top : along, iy = bar_vertical ? along : top;
 		struct win *w = i ? &b.wins[i - 1] : NULL;
 		uint32_t bg = 0;
 		if (b.press == i && b.hover == i) bg = b.theme.bar_press;
 		else if (b.hover == i || (w && w->activated)) bg = b.theme.bar_hover;
-		if (bg) paint_rrect(&c, ix, top, TILE, TILE, 4, bg);
-		if (i == 0) draw_start(&c, ix, top);
-		else draw_app(&c, w, ix, top);
+		if (bg) paint_rrect(&c, ix, iy, TILE, TILE, 4, bg);
+		if (i == 0) draw_start(&c, ix, iy);
+		else draw_app(&c, w, ix, iy);
 	}
 	if (l.w[TRAY]) tray_draw(&c, l.x[TRAY], top, b.hover - HIT_TRAY, b.press - HIT_TRAY);
 	for (int m = BLUETOOTH; m < MODULES; m++) {
-		int w = l.w[m], left = l.x[m], gx = left + w / 2 - 8, gy = top + 12;
-		if (!w) continue;
+		int rx, ry, rw, rh;
+		mod_rect(&l, m, &rx, &ry, &rw, &rh);
+		if (!l.w[m]) continue;
+		int gx = rx + rw / 2 - 8, gy = ry + rh / 2 - 8;
 		bool open = qs_part() == hits[m] || (m == CLOCK && panel_current() == CALENDAR) ||
 			(m == BELL && panel_current() == HISTORY);
 		if (b.hover == hits[m] || (open && b.surf == o->surf))
-			paint_rrect(&c, left, top, w, TILE, 5,
+			paint_rrect(&c, rx, ry, rw, rh, 5,
 				b.press == hits[m] ? b.theme.bar_press : b.theme.bar_hover);
 		uint32_t fg = b.theme.bar_fg;
 		if (m == NETWORK) draw_net_glyph(&c, gx, gy, fg);
@@ -309,10 +350,13 @@ static void draw_one(struct bout *o) {
 		if (m == BLUETOOTH) draw_bt_glyph(&c, gx + 3, gy, bt_powered() ? fg : b.theme.bar_fg2);
 		if (m == CLOCK) {
 			int asc = b.font ? b.font->ascent : 12;
-			const char *lines[] = { b.clock_l1, b.clock_l2 };
+			char dm[8];
+			/* vertical bars are 48 px wide: time over day/month */
+			snprintf(dm, sizeof(dm), "%.5s", b.clock_l2);
+			const char *lines[] = { b.clock_l1, bar_vertical ? dm : b.clock_l2 };
 			for (int k = 0; k < 2; k++)
-				paint_text(&c, b.font, lines[k], left + (w - paint_text_width(b.font, lines[k])) / 2,
-					top + 4 + k * 17 + asc, left + w, fg);
+				paint_text(&c, b.font, lines[k], rx + (rw - paint_text_width(b.font, lines[k])) / 2,
+					ry + 4 + k * 17 + asc, rx + rw, fg);
 		}
 		if (m == BELL) {
 			paint_rrect(&c, gx + 2, gy + 1, 12, 12, 6, fg);
@@ -327,7 +371,7 @@ static void draw_one(struct bout *o) {
 
 	b.w = sw; b.h = sh; b.hover = shov; b.press = spr;
 	/* The overflow menu and its hit targets belong to the active screen. */
-	if (sw != o->w && tray_total()) layout();
+	if ((sw != o->w || sh != o->h) && tray_total()) layout();
 	wl_surface_attach(o->surf, x->wl, 0, 0);
 	wl_surface_damage_buffer(o->surf, 0, 0, o->w, o->h);
 	struct wl_callback *cb = wl_surface_frame(o->surf);
@@ -512,6 +556,10 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 		if (button == BTN_LEFT) panel_button(pressed);
 		return;
 	}
+	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
+		menu_button(button, pressed);
+		return;
+	}
 	if (button != BTN_LEFT) {
 		if (!is_bar(b.ptr_surf)) return;
 		int i = item_at(b.px, b.py);
@@ -528,10 +576,6 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 			}
 			draw_active();
 		}
-		return;
-	}
-	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
-		menu_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
 		return;
 	}
 	if (b.ptr_surf && notify_owns(b.ptr_surf)) {
@@ -568,6 +612,7 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
 	if (a != WL_POINTER_AXIS_VERTICAL_SCROLL || !v) return;
 	if (panel_owns(b.ptr_surf)) { panel_scroll(wl_fixed_to_double(v)); return; }
+	if (b.ptr_surf && menu_owns(b.ptr_surf)) { menu_scroll(wl_fixed_to_double(v)); return; }
 	if (!is_bar(b.ptr_surf)) return;
 	if (b.hover == HIT_SOUND) qs_scroll(wl_fixed_to_double(v));
 	else if (b.hover >= HIT_TRAY) {
@@ -608,32 +653,42 @@ static void ls_configure(void *d, struct zwlr_layer_surface_v1 *s, uint32_t seri
 		uint32_t w, uint32_t h) {
 	struct bout *o = d;
 	zwlr_layer_surface_v1_ack_configure(s, serial);
-	o->w = w; o->h = h ? h : BAR_H;
+	o->w = w ? w : BAR_H; o->h = h ? h : BAR_H;
 	o->configured = true;
 	if (!b.surf || b.surf == o->surf || b.w <= 0) set_active(o);
 	draw_one(o);
 }
-static void bar_destroy(struct bout *o) {
+/* drop the bar surface of o, keep the output */
+static void bar_surface_destroy(struct bout *o) {
+	if (!o->surf) return;
 	if (o->frame) wl_callback_destroy(o->frame);
+	o->frame = NULL;
 	if (b.ptr_surf == o->surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(o->lsurf);
 	wl_surface_destroy(o->surf);
 	shm_bufs_free(o->bufs);
-	if (o->out) wl_output_release(o->out);
 	bool was_active = b.surf == o->surf;
-	/* slots never move: listeners and frame callbacks hold their address */
-	memset(o, 0, sizeof(*o));
+	o->surf = NULL;
+	o->lsurf = NULL;
+	o->configured = o->dirty = false;
+	o->w = o->h = 0;
 	if (was_active) {
 		b.surf = NULL;
 		b.active_output = NULL;
 		for (int i = 0; i < nout; i++) if (outs[i].surf) { set_active(&outs[i]); break; }
+		/* popups were on the active monitor: close them so nothing dangles */
+		panel_close(); menu_close(); qs_close(); tray_menu_close();
 	}
-	/* popups were on the active monitor: close them so nothing dangles */
-	if (was_active) { panel_close(); menu_close(); qs_close(); tray_menu_close(); }
+}
+static void bar_destroy(struct bout *o) {
+	bar_surface_destroy(o);
+	if (o->out) wl_output_release(o->out);
+	/* slots never move: listeners and frame callbacks hold their address */
+	memset(o, 0, sizeof(*o));
 }
 static void ls_closed(void *d, struct zwlr_layer_surface_v1 *s) {
 	/* the compositor closes our bar when its monitor is unplugged */
-	bar_destroy(d);
+	bar_surface_destroy(d);
 }
 static const struct zwlr_layer_surface_v1_listener ls_listener = {
 	.configure = ls_configure, .closed = ls_closed,
@@ -641,6 +696,72 @@ static const struct zwlr_layer_surface_v1_listener ls_listener = {
 
 static void bar_create(struct bout *o);
 static bool desk_ready;
+
+static void o_geometry(void *d, struct wl_output *w, int32_t x, int32_t y, int32_t pw, int32_t ph,
+		int32_t sp, const char *make, const char *model, int32_t tr) {
+	struct bout *o = d; o->ox = x; o->oy = y;
+}
+static void o_mode(void *d, struct wl_output *w, uint32_t f, int32_t wd, int32_t h, int32_t r) {}
+static void o_done(void *d, struct wl_output *w) {
+	struct bout *o = d;
+	o->done = true;
+	bars_sync(false);
+}
+static void o_scale(void *d, struct wl_output *w, int32_t f) {}
+static void o_name(void *d, struct wl_output *w, const char *n) {
+	struct bout *o = d; snprintf(o->conn, sizeof(o->conn), "%s", n);
+}
+static void o_desc(void *d, struct wl_output *w, const char *n) {}
+static const struct wl_output_listener o_listener = {
+	.geometry = o_geometry, .mode = o_mode, .done = o_done, .scale = o_scale,
+	.name = o_name, .description = o_desc,
+};
+
+/* The main display: xde.conf "primary", else the one at 0,0, else the first. */
+static struct bout *main_output(void) {
+	char prim[64];
+	themefile_conf_get(b.conf, "primary", prim, sizeof(prim), "");
+	struct bout *first = NULL, *origin = NULL;
+	for (int i = 0; i < nout; i++) {
+		struct bout *o = &outs[i];
+		if (!o->out || !o->done) continue;
+		if (prim[0] && !strcmp(o->conn, prim)) return o;
+		if (!first) first = o;
+		if (!origin && o->ox == 0 && o->oy == 0) origin = o;
+	}
+	return origin ? origin : first;
+}
+
+/* Create or drop bars so they match "screens" and "position". rebuild
+ * recreates every bar (the edge or size changed). */
+void bars_sync(bool rebuild) {
+	static int built_pos = -1;
+	if (!b.ls) return;
+	if (built_pos != bar_pos) rebuild = built_pos >= 0;
+	built_pos = bar_pos;
+	if (rebuild) for (int i = 0; i < nout; i++) bar_surface_destroy(&outs[i]);
+	struct bout *mainout = bar_main_only ? main_output() : NULL;
+	for (int i = 0; i < nout; i++) {
+		struct bout *o = &outs[i];
+		if (!o->out || !o->done) continue;
+		bool want = !bar_main_only || o == mainout;
+		if (want && !o->surf) bar_create(o);
+		else if (!want && o->surf) bar_surface_destroy(o);
+	}
+	draw();
+}
+
+/* Anchor a popup on the bar side: corner = right/bottom end where the status
+ * icons live (quick settings, calendar, tray); otherwise next to Start. */
+void popup_anchor(struct zwlr_layer_surface_v1 *ls, bool corner) {
+	static const uint32_t edge[] = { ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP,
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT };
+	uint32_t a = edge[bar_pos];
+	if (corner) a |= bar_vertical ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM : ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+	else if (bar_align) a |= bar_vertical ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+	zwlr_layer_surface_v1_set_anchor(ls, a);
+	zwlr_layer_surface_v1_set_margin(ls, 12, 12, 12, 12);
+}
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface,
 		uint32_t ver) {
 	if (!strcmp(iface, wl_compositor_interface.name))
@@ -662,8 +783,9 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		if (!o && nout < MAXOUT) o = &outs[nout++];
 		if (!o) return;
 		o->name = name;
-		o->out = wl_registry_bind(r, name, &wl_output_interface, ver < 3 ? ver : 3);
-		if (b.ls) bar_create(o);
+		o->out = wl_registry_bind(r, name, &wl_output_interface, ver < 4 ? ver : 4);
+		wl_output_add_listener(o->out, &o_listener, o);
+		/* the bar appears on wl_output.done, once name and position are known */
 		if (desk_ready) desktop_output_add(name, wl_registry_bind(r, name, &wl_output_interface, ver < 3 ? ver : 3));
 	} else if (!strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name)) {
 		b.ftl = wl_registry_bind(r, name, &zwlr_foreign_toplevel_manager_v1_interface,
@@ -674,7 +796,7 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
 	desktop_output_remove(name);
 	for (int i = 0; i < nout; i++)
-		if (outs[i].out && outs[i].name == name) { bar_destroy(&outs[i]); draw(); return; }
+		if (outs[i].out && outs[i].name == name) { bar_destroy(&outs[i]); bars_sync(false); return; }
 }
 static const struct wl_registry_listener reg_listener = {
 	.global = reg_global, .global_remove = reg_remove,
@@ -690,13 +812,18 @@ static int arm_clock(int fd) {
 
 static void bar_create(struct bout *o) {
 	if (o->surf) return;
+	static const uint32_t anchors[] = {
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT,
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT,
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM,
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT | ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM };
 	o->surf = wl_compositor_create_surface(b.comp);
 	o->lsurf = zwlr_layer_shell_v1_get_layer_surface(b.ls, o->surf, o->out,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-bar");
 	zwlr_layer_surface_v1_add_listener(o->lsurf, &ls_listener, o);
-	zwlr_layer_surface_v1_set_size(o->lsurf, 0, BAR_H);
-	zwlr_layer_surface_v1_set_anchor(o->lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	if (bar_vertical) zwlr_layer_surface_v1_set_size(o->lsurf, BAR_H, 0);
+	else zwlr_layer_surface_v1_set_size(o->lsurf, 0, BAR_H);
+	zwlr_layer_surface_v1_set_anchor(o->lsurf, anchors[bar_pos]);
 	zwlr_layer_surface_v1_set_exclusive_zone(o->lsurf, BAR_H);
 	wl_surface_commit(o->surf);
 }
@@ -721,7 +848,8 @@ int main(void) {
 	wl_display_roundtrip(b.dpy);
 	if (!b.comp || !b.shm || !b.ls) { fprintf(stderr, "xde-bar: missing globals\n"); return 1; }
 
-	for (int i = 0; i < nout; i++) if (outs[i].out) bar_create(&outs[i]);
+	wl_display_roundtrip(b.dpy); /* wl_output name/geometry/done */
+	bars_sync(false);
 	/* desktop icons + right click menu; XDE_NO_DESKTOP=1 turns them off */
 	const char *nodesk = getenv("XDE_NO_DESKTOP");
 	if (b.vp && b.subcomp && !(nodesk && *nodesk == '1')) {
@@ -784,14 +912,20 @@ int main(void) {
 		}
 		if (fds[2].revents & POLLIN) {
 			char ev[4096];
-			bool hit = false;
+			bool hit = false, barhit = false;
 			ssize_t n;
 			while ((n = read(ifd, ev, sizeof(ev))) > 0) {
 				for (char *p = ev; p < ev + n;) {
 					struct inotify_event *ie = (struct inotify_event *)p;
 					if (ie->len && !strcmp(ie->name, "xde.conf")) hit = true;
+					if (ie->len && !strcmp(ie->name, "bar.conf")) barhit = true;
 					p += sizeof(*ie) + ie->len;
 				}
+			}
+			if (barhit || hit) {
+				/* Settings changed the edge, screens or main display */
+				bar_load();
+				bars_sync(false);
 			}
 			if (hit) {
 				themefile_load(&b.theme, b.conf, b.datadir);

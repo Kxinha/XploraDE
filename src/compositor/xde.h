@@ -138,6 +138,7 @@ struct xde_server {
 	struct wlr_output_manager_v1 *out_mgr;
 	struct wl_listener out_apply, out_test;
 	bool out_applying;
+	bool cursor_placed;
 	struct xde_toplevel *btn_win; /* title bar button being pressed */
 	char config_path[512];
 	uint32_t last_title_click;
