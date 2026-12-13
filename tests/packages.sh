@@ -46,10 +46,10 @@ esac
 q(){ "$@" >/tmp/q.log 2>&1; }
 # ---- tools the test needs (not the package's dependencies)
 case $FAM in
-  arch) q pacman -Syu --noconfirm --needed grim pamtester libarchive procps-ng util-linux || q pacman -Syu --noconfirm --needed grim libarchive procps-ng util-linux ;;
+  arch) q pacman -Syu --noconfirm --needed grim libarchive procps-ng util-linux gcc pam ;;
   deb)  export DEBIAN_FRONTEND=noninteractive; q apt-get update; q apt-get install -y --no-install-recommends grim pamtester procps apt-file passwd ;;
-  dnf)  q dnf -y install grim pamtester procps-ng shadow-utils findutils ;;
-  zypp) q zypper -n --gpg-auto-import-keys ref; q zypper -n in grim pamtester procps shadow findutils ;;
+  dnf)  q dnf -y install grim pamtester procps-ng shadow-utils util-linux findutils ;;
+  zypp) q zypper -n --gpg-auto-import-keys ref; q zypper -n in grim procps shadow util-linux findutils gcc pam-devel ;;
 esac
 snap(){ find /usr /etc /var/lib/xplora-de /var/cache/xde-greeter -xdev 2>/dev/null | grep -vE '^/etc/(ld\.so\.cache|pacman\.d/gnupg)|^/usr/share/(info/dir|mime)|^/usr/lib/sysimage/rpm|^/var/lib/(dpkg|apt|rpm)' | sort; }
 # ---- 1. conflicts with anything in the distro's repositories
@@ -59,6 +59,13 @@ case $FAM in
   dnf)  C=$(dnf -q repoquery --whatprovides $FILES 2>/dev/null | sort -u) ;;
   zypp) C=$(for f in $FILES; do zypper -q se --provides --match-exact "$f" 2>/dev/null | awk -F'|' '/^[ v]?i?\s*\|/ && NR>2 {print $2}'; done | sort -u | sed '/^\s*$/d') ;;
 esac
+case $FAM in
+  arch) K=$(pacman -Fq /usr/bin/grim 2>/dev/null) ;;
+  deb)  K=$(apt-file search -F -l /usr/bin/grim 2>/dev/null) ;;
+  dnf)  K=$(dnf -q repoquery --whatprovides /usr/bin/grim 2>/dev/null) ;;
+  zypp) K=$(zypper -q se --provides --match-exact /usr/bin/grim 2>/dev/null | grep -w grim) ;;
+esac
+check "repository file lookup works (finds grim's own /usr/bin/grim)" "[ -n \"\$K\" ]"
 check "no file of ours is in any $D repository package (${#FILES} chars checked) ${C:+[clash: $C]}" "[ -z \"\$C\" ]"
 # ---- 2. install
 DEPS_BEFORE=$(case $FAM in arch) pacman -Qq;; deb) dpkg-query -W -f '${Package}\n';; *) rpm -qa --qf '%{NAME}\n';; esac | sort)
@@ -100,11 +107,12 @@ check "session starts the taskbar" "grep -q BAR_UP <<<\"\$R\""
 check "desktop is drawn (grim screenshot)" "grep -q SHOT_OK <<<\"\$R\" && [ \$(stat -c %s /tmp/shot-pkg.png) -gt 5000 ]"
 cp /tmp/shot-pkg.png /o/$D-pkg.png 2>/dev/null; cp /tmp/sess-tester.log /o/$D-sess.log 2>/dev/null
 # ---- 4. PAM: what xde-lock does, as the user it runs as
-if command -v pamtester >/dev/null; then
-  check "lock screen accepts the right password" "su tester -s /bin/sh -c 'echo Xde-test-pw1 | pamtester xde-lock tester authenticate acct_mgmt' >/tmp/pam.log 2>&1"
-  check "lock screen refuses a wrong password" "! su tester -s /bin/sh -c 'echo wrong | pamtester xde-lock tester authenticate' >/dev/null 2>&1"
-  check "login stack (AppImage fallback) accepts the password" "su tester -s /bin/sh -c 'echo Xde-test-pw1 | pamtester login tester authenticate acct_mgmt' >/dev/null 2>&1"
-else echo "SKIP $D: pamtester not packaged here"; fi
+if command -v pamtester >/dev/null; then PT='pamtester $S tester authenticate acct_mgmt'
+else gcc -o /usr/local/bin/pamcheck /o/pamcheck.c -lpam && PT='pamcheck $S tester'; fi
+pt(){ local cmd=${PT/\$S/$1}; su tester -s /bin/sh -c "echo $2 | $cmd" >/dev/null 2>&1; }
+check "lock screen accepts the right password" "pt xde-lock Xde-test-pw1"
+check "lock screen refuses a wrong password" "! pt xde-lock wrong"
+check "login stack (AppImage fallback) accepts the password" "pt login Xde-test-pw1"
 # ---- 5. remove
 case $FAM in
   arch) check "pacman -Rns removes" "pacman -Rns --noconfirm xplora-de >/tmp/rm.log 2>&1" ;;
@@ -121,12 +129,12 @@ check "no file that was there before is gone ${GONE:+[$GONE]}" "[ -z \"\$GONE\" 
 AI=$(ls /d/Xplora-DE-*.AppImage)
 cd /tmp && "$AI" --appimage-extract >/dev/null 2>&1 && chmod -R a+rX /tmp/squashfs-root
 case $FAM in   # what a desktop already has: GPU libs, libinput, PipeWire client, fonts
-  arch) q pacman -S --noconfirm --needed mesa libinput libpipewire fontconfig ttf-dejavu ;;
-  deb)  q apt-get install -y --no-install-recommends libegl1 libgles2 libgbm1 libinput10 libpipewire-0.3-0t64 fontconfig fonts-dejavu-core ;;
-  dnf)  q dnf -y install mesa-libEGL mesa-libgbm libglvnd-gles libinput pipewire-libs fontconfig dejavu-sans-fonts ;;
-  zypp) q zypper -n in Mesa-libEGL1 libgbm1 Mesa-libGLESv2-2 libinput10 libpipewire-0_3-0 fontconfig dejavu-fonts ;;
+  arch) q pacman -S --noconfirm --needed mesa libinput libpipewire fontconfig harfbuzz libxcb ttf-dejavu ;;
+  deb)  q apt-get install -y --no-install-recommends libegl1 libgles2 libgbm1 libinput10 libpipewire-0.3-0t64 fontconfig libharfbuzz0b libxcb1 fonts-dejavu-core ;;
+  dnf)  q dnf -y install mesa-libEGL mesa-libgbm libglvnd-gles libinput pipewire-libs fontconfig harfbuzz libxcb dejavu-sans-fonts ;;
+  zypp) q zypper -n in Mesa-libEGL1 libgbm1 Mesa-libGLESv2-2 libinput10 libpipewire-0_3-0 fontconfig libharfbuzz0 libxcb1 dejavu-fonts ;;
 esac
-miss=$(for f in /tmp/squashfs-root/usr/bin/xde* /tmp/squashfs-root/usr/lib/xde-* ; do [ -f "$f" ] && file -b "$f" | grep -q ELF && ldd "$f" | grep 'not found'; done | sort -u)
+miss=$(for f in /tmp/squashfs-root/usr/bin/xde* /tmp/squashfs-root/usr/lib/xde-* /tmp/squashfs-root/usr/lib/xplora-de/lib/*; do ldd "$f" 2>/dev/null | grep 'not found'; done | sort -u)
 check "AppImage finds all its libraries ${miss:+[$miss]}" "[ -z \"\$miss\" ]"
 R=$(su tester -s /bin/bash -c "/tmp/run.sh /tmp/squashfs-root/AppRun appimage" 2>&1)
 check "AppImage starts compositor + taskbar" "grep -q XDE_UP <<<\"\$R\" && grep -q BAR_UP <<<\"\$R\""
@@ -134,7 +142,7 @@ check "AppImage desktop is drawn" "grep -q SHOT_OK <<<\"\$R\" && [ \$(stat -c %s
 cp /tmp/shot-appimage.png /o/$D-appimage.png 2>/dev/null; cp /tmp/sess-tester.log /o/$D-appimage-sess.log 2>/dev/null
 echo "RESULT $D pass=$PASS fail=$FAIL"
 INSIDE
-chmod 755 "$OUT/inside.sh"
+chmod 755 "$OUT/inside.sh"; cp "$TOP/tests/tools/pamcheck.c" "$OUT/"
 
 for d in "${ALL[@]}"; do
   echo "=== $d (${IMG[$d]})"
