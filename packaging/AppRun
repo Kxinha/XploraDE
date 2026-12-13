@@ -1,0 +1,39 @@
+#!/bin/sh
+# Xplora DE AppImage entry point.
+#
+#   Xplora-DE.AppImage                    inside KDE, GNOME, Sway... opens Xplora DE in a window (try it)
+#                                         from a text console (Ctrl+Alt+F3) runs it as the whole desktop
+#   Xplora-DE.AppImage --install-session  adds "Xplora DE (AppImage)" to the login screen (asks for the password)
+#   Xplora-DE.AppImage --remove-session   takes it off again
+#
+# The bundled libraries are found through the RUNPATH of Xplora DE's own programs,
+# not LD_LIBRARY_PATH, so apps opened from the desktop use only the system's.
+HERE="$(dirname "$(readlink -f "$0")")"
+SELF="${APPIMAGE:-$HERE/AppRun}"
+SESSION_FILE=/usr/share/wayland-sessions/xplora-de-appimage.desktop
+export PATH="$HERE/usr/bin:$PATH"
+export XDE_DATA_DIR="$HERE/usr/share/xplora-de"
+export XDE_XWAYLAND_NOGL="$HERE/usr/lib/xde-xwayland-nogl"
+case "$1" in
+--install-session)
+	tmp=$(mktemp) || exit 1
+	printf '[Desktop Entry]\nType=Application\nName=Xplora DE (AppImage)\nComment=Lightweight Windows 11 style desktop\nExec="%s" --session\nDesktopNames=XploraDE\n' \
+		"$SELF" > "$tmp"
+	chmod 644 "$tmp"
+	pkexec install -Dm644 "$tmp" "$SESSION_FILE" && echo "Added: log out and pick \"Xplora DE (AppImage)\" on the login screen." \
+		&& echo "Keep the AppImage at $SELF (moving it breaks the entry; run --install-session again after a move)."
+	rc=$?; rm -f "$tmp"; exit $rc ;;
+--remove-session)
+	[ -e "$SESSION_FILE" ] || { echo "Nothing to remove."; exit 0; }
+	exec pkexec rm -f "$SESSION_FILE" ;;
+--session)
+	shift; exec "$HERE/usr/bin/xplora-de-session" "$@" ;;
+--help|-h)
+	sed -n '4,9p' "$HERE/AppRun" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+if [ -n "$WAYLAND_DISPLAY" ] || [ -n "$DISPLAY" ]; then
+	# nested in another desktop: plain compositor, no session environment is exported,
+	# the host keeps its own notifications, tray and portals
+	exec "$HERE/usr/bin/xde" "$@"
+fi
+exec "$HERE/usr/bin/xplora-de-session" "$@"

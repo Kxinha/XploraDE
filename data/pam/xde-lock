@@ -1,2 +1,4 @@
-auth      include   system-auth
-account   include   system-auth
+# Xplora DE lock screen: the same checks as a console login (works on Arch,
+# Debian, Ubuntu, Fedora and openSUSE alike, like swaylock's own PAM file).
+auth      include   login
+account   include   login

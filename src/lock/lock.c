@@ -158,7 +158,12 @@ static bool check_password(void) {
 	const char *service = getenv("XDE_LOCK_PAM");
 	struct pam_conv c = { conv, NULL };
 	pam_handle_t *h = NULL;
-	if (pam_start(service && *service ? service : "xde-lock", L.user, &c, &h) != PAM_SUCCESS) return false;
+	/* Packages install /etc/pam.d/xde-lock. Without it (AppImage, a plain make install) PAM
+	 * would fall back to "other", which denies on most distros: use the login stack then. */
+	if (!service || !*service)
+		service = access("/etc/pam.d/xde-lock", F_OK) == 0 || access("/usr/lib/pam.d/xde-lock", F_OK) == 0 ||
+			access("/usr/etc/pam.d/xde-lock", F_OK) == 0 ? "xde-lock" : "login";
+	if (pam_start(service, L.user, &c, &h) != PAM_SUCCESS) return false;
 	int rc = pam_authenticate(h, 0);
 	if (rc == PAM_SUCCESS) rc = pam_acct_mgmt(h, 0);
 	if (rc == PAM_SUCCESS) pam_setcred(h, PAM_REFRESH_CRED);
