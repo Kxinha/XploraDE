@@ -94,6 +94,13 @@ struct xde_server {
 	struct wl_listener pointer_focus_change;
 	struct wl_listener request_set_selection;
 	struct wl_list keyboards;
+	struct wl_list pointers; /* xde_pointer */
+	struct xde_mouse {
+		double speed, scroll;    /* -1..1, wheel multiplier */
+		bool flat, left_handed, natural, tp_tap, tp_natural, tp_dwt;
+		int cursor_size;
+		char cursor_theme[64];
+	} mouse;
 	enum xde_cursor_mode cursor_mode;
 	struct xde_toplevel *grabbed_toplevel;
 	double grab_x, grab_y;
@@ -157,6 +164,14 @@ struct xde_server {
 	int sw_sel, sw_n;
 	struct xde_toplevel *sw_list[16];
 	struct wlr_scene_buffer *switcher;
+	/* drag to an edge: snap preview */
+	struct wlr_scene_tree *snap_tree;
+	struct wlr_scene_rect *snap_rect[5];
+	int snap_zone;
+	/* implicit pointer grab: while a button is held the pressed surface keeps
+	 * the pointer, even outside its bounds (drags, text selection) */
+	struct wlr_surface *grab_surf;
+	double grab_ox, grab_oy;
 	struct fcft_font *font_big;
 	/* session lock */
 	struct wlr_session_lock_manager_v1 *lock_mgr;
@@ -218,7 +233,7 @@ struct xde_toplevel {
 	bool drawn_max;
 	int drawn_snap;
 	struct wlr_box saved;     /* frame box before maximize or snap */
-	int snap;                 /* 0 free, 1 left half, 2 right half */
+	int snap;                 /* 0 free, 1 left half, 2 right half, 3..6 quarters TL TR BL BR */
 	bool desk_hidden;         /* minimized by Win+D */
 	struct wlr_foreign_toplevel_handle_v1 *ftl;
 	struct wl_listener ftl_activate, ftl_minimize, ftl_maximize, ftl_close;
@@ -237,6 +252,12 @@ struct xde_toplevel {
 struct xde_popup {
 	struct wlr_xdg_popup *xdg_popup;
 	struct wl_listener commit;
+	struct wl_listener destroy;
+};
+
+struct xde_pointer {
+	struct wl_list link;
+	struct wlr_input_device *dev;
 	struct wl_listener destroy;
 };
 
@@ -320,6 +341,11 @@ void outputs_publish(struct xde_server *server);
 bool output_modeset(struct xde_output *o, struct wlr_output_state *st, bool test);
 bool output_copy_frame(struct xde_output *o, struct wlr_scene_output *so, struct wlr_output_state *st);
 void output_copy_finish(struct xde_output *o);
+int output_copy_snapshot(struct xde_output *o, int *w, int *h, int *stride, uint32_t *shm_fmt);
+/* shotsrv.c: socket for xde-shot to read outputs screencopy cannot */
+/* Ctrl+V (Ctrl+Shift+V in terminals) into the focused window, 80 ms from now */
+void xde_paste_later(struct xde_server *server);
+void shotsrv_init(struct xde_server *server, const char *socket_name);
 bool outputs_restore(struct xde_server *server, struct wlr_output *wo, struct wlr_output_state *st,
 	int *x, int *y);
 void outputs_finish(struct xde_server *server);

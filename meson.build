@@ -1,4 +1,4 @@
-project('xplora-de', 'c', version: '0.6.0',
+project('xplora-de', 'c', version: '0.7.0',
   default_options: ['c_std=c11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
 add_project_arguments('-DWLR_USE_UNSTABLE', '-D_POSIX_C_SOURCE=200809L',
   '-Wno-unused-parameter', language: 'c')
@@ -22,6 +22,11 @@ foreach p : ['wlr-layer-shell-unstable-v1', 'wlr-foreign-toplevel-management-uns
   proto_cli += custom_target(p + '-protocol.c', input: x, output: p + '-protocol.c',
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
 endforeach
+dc_xml = wl_protocol_dir / 'staging/ext-data-control/ext-data-control-v1.xml'
+proto_clip = [custom_target('ext-data-control-client.h', input: dc_xml, output: 'ext-data-control-v1-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+  custom_target('ext-data-control.c', input: dc_xml, output: 'ext-data-control-v1-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
 vp_xml = wl_protocol_dir / 'stable/viewporter/viewporter.xml'
 proto_cli += [custom_target('viewporter-client.h', input: vp_xml, output: 'viewporter-client-protocol.h',
     command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
@@ -39,11 +44,11 @@ cc = meson.get_compiler('c')
 nanosvg = [cc.find_library('nanosvg'), cc.find_library('nanosvgrast')]
 executable('xde',
   'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c',
-  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/compositor/outputs.c', 'src/compositor/output_copy.c', 'src/compositor/game.c', 'src/compositor/xwl.c', 'src/compositor/wallpaper.c', 'src/common/image.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
-  dependencies: [wlroots, wayland_server, xkb, dependency('xcb'), dependency('pixman-1'), dependency('fcft'),
+  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/compositor/outputs.c', 'src/compositor/output_copy.c', 'src/compositor/shotsrv.c', 'src/compositor/game.c', 'src/compositor/xwl.c', 'src/compositor/wallpaper.c', 'src/common/image.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
+  dependencies: [wlroots, wayland_server, xkb, dependency('libinput'), dependency('xcb'), dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libdrm'), dependency('libpng'), dependency('libjpeg'), cc.find_library('m')],
   install: true)
-executable('xde-bar', 'src/bar/bar.c', 'src/bar/panel.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/bar/audio.c', 'src/bar/qs.c', 'src/bar/tray.c', 'src/bar/net.c', 'src/bar/bt.c', 'src/bar/desktop.c', 'src/common/paint.c', 'src/common/themefile.c', 'src/common/icons.c', proto_cli,
+executable('xde-bar', 'src/bar/bar.c', 'src/bar/panel.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/bar/audio.c', 'src/bar/qs.c', 'src/bar/tray.c', 'src/bar/net.c', 'src/bar/bt.c', 'src/bar/desktop.c', 'src/bar/pins.c', 'src/bar/clip.c', 'src/common/paint.c', 'src/common/themefile.c', 'src/common/icons.c', proto_cli, proto_clip,
   dependencies: [dependency('wayland-client'), xkb, dependency('libsystemd'), dependency('libpipewire-0.3'), dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libpng'), nanosvg, cc.find_library('m')],
   install: true)
@@ -70,14 +75,14 @@ executable('xde-shot', 'src/shot/shot.c', 'src/common/paint.c', proto_cli, proto
   dependencies: [dependency('wayland-client'), dependency('wayland-cursor'), xkb, dependency('libsystemd'),
     dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), dependency('libpng'), cc.find_library('m')],
   install: true)
-executable('xde-lock', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', proto_lock,
+executable('xde-lock', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', 'src/common/image.c', proto_lock,
   dependencies: [dependency('wayland-client'), xkb, dependency('pam'), dependency('pixman-1'),
-    dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],
+    dependency('fcft'), dependency('fontconfig'), dependency('libpng'), dependency('libjpeg'), cc.find_library('m')],
   install: true)
-executable('xde-greeter', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', proto_lock,
+executable('xde-greeter', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', 'src/common/image.c', proto_lock,
   c_args: ['-DXDE_GREETER'],
   dependencies: [dependency('wayland-client'), xkb, dependency('pixman-1'),
-    dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],
+    dependency('fcft'), dependency('fontconfig'), dependency('libpng'), dependency('libjpeg'), cc.find_library('m')],
   install: true)
 install_data('data/pam/xde-lock', install_dir: get_option('sysconfdir') / 'pam.d')
 xdeco_xml = wl_protocol_dir / 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml'
@@ -109,4 +114,6 @@ install_data('data/session/xplora-de.desktop', install_dir: get_option('datadir'
 install_data('data/session/xplora-de-session', install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
 install_data('data/greetd/config.toml', install_dir: datadir / 'greetd')
 install_emptydir(get_option('localstatedir') / 'cache/xde-greeter', install_mode: 'rwx------')
+# per user face + lock picture the greeter can read (the homes are private)
+install_emptydir(get_option('localstatedir') / 'lib/xplora-de/users', install_mode: 'rwxrwxrwt')
 install_data('data/xwayland/xde-xwayland-nogl', install_dir: get_option('libexecdir'), install_mode: 'rwxr-xr-x')

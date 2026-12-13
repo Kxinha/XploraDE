@@ -25,7 +25,7 @@
 #include "shell.h"
 #include "audio.h"
 
-#define MAXSINK 16
+#define MAXSINK 48
 #define MAXDEV 16
 #define MAXCH 64
 
@@ -44,6 +44,7 @@ struct dev {
 
 struct sinkx {
 	struct audio_sink pub;
+	int kind;             /* AK_SINK, AK_SOURCE, AK_STREAM */
 	uint32_t id;
 	struct pw_node *proxy;
 	struct spa_hook listener;
@@ -68,7 +69,8 @@ static struct {
 	int nsinks;
 	struct dev devs[MAXDEV];
 	int ndevs;
-	char def_name[256];
+	char def_name[256], def_src[256];
+	char cfg_name[256], cfg_src[256]; /* configured choice, used until WirePlumber publishes the effective one */
 	bool ok;
 } a = { .md_id = SPA_ID_INVALID };
 
@@ -95,14 +97,33 @@ static struct route *route_for(struct sinkx *s, struct dev **out) {
 	return NULL;
 }
 
-int audio_default(void) {
-	for (int i = 0; i < a.nsinks; i++)
-		if (a.sinks[i].pub.name && !strcmp(a.sinks[i].pub.name, a.def_name)) return i;
-	return a.nsinks ? 0 : -1;
+/* i-th node of a kind (sinks, sources and app streams share one array) */
+static struct sinkx *nth(int kind, int i) {
+	for (int k = 0; k < a.nsinks; k++)
+		if (a.sinks[k].kind == kind && i-- == 0) return &a.sinks[k];
+	return NULL;
 }
-int audio_nsinks(void) { return a.nsinks; }
-const struct audio_sink *audio_sink(int i) { return &a.sinks[i].pub; }
-bool audio_ok(void) { return a.ok && a.nsinks > 0; }
+int audio_n(int kind) {
+	int n = 0;
+	for (int k = 0; k < a.nsinks; k++) n += a.sinks[k].kind == kind;
+	return n;
+}
+const struct audio_sink *audio_node(int kind, int i) {
+	struct sinkx *s = nth(kind, i);
+	return s ? &s->pub : NULL;
+}
+int audio_default_of(int kind) {
+	const char *want = kind == AK_SOURCE ? (a.def_src[0] ? a.def_src : a.cfg_src) :
+		(a.def_name[0] ? a.def_name : a.cfg_name);
+	int n = audio_n(kind);
+	for (int i = 0; i < n; i++)
+		if (!strcmp(nth(kind, i)->pub.name, want)) return i;
+	return n ? 0 : -1;
+}
+int audio_default(void) { return audio_default_of(AK_SINK); }
+int audio_nsinks(void) { return audio_n(AK_SINK); }
+const struct audio_sink *audio_sink(int i) { return audio_node(AK_SINK, i); }
+bool audio_ok(void) { return a.ok && audio_n(AK_SINK) > 0; }
 
 static void volume_of(struct sinkx *s, float *vol, bool *mute) {
 	struct route *r = route_for(s, NULL);
@@ -115,20 +136,22 @@ static void volume_of(struct sinkx *s, float *vol, bool *mute) {
 	*vol = lin <= 0 ? 0 : cbrtf(lin);
 }
 
-float audio_volume(void) {
-	int d = audio_default();
-	if (d < 0) return 0;
+float audio_vol_of(int kind, int i) {
+	struct sinkx *s = nth(kind, i);
+	if (!s) return 0;
 	float v; bool m;
-	volume_of(&a.sinks[d], &v, &m);
+	volume_of(s, &v, &m);
 	return v;
 }
-bool audio_muted(void) {
-	int d = audio_default();
-	if (d < 0) return false;
+bool audio_mute_of(int kind, int i) {
+	struct sinkx *s = nth(kind, i);
+	if (!s) return false;
 	float v; bool m;
-	volume_of(&a.sinks[d], &v, &m);
+	volume_of(s, &v, &m);
 	return m;
 }
+float audio_volume(void) { return audio_vol_of(AK_SINK, audio_default()); }
+bool audio_muted(void) { return audio_mute_of(AK_SINK, audio_default()); }
 
 /* ---------- param parsing ---------- */
 
@@ -231,6 +254,13 @@ static int md_property(void *data, uint32_t subject, const char *key, const char
 	if (key && !strcmp(key, "default.audio.sink")) {
 		if (!value || !json_name(value, a.def_name, sizeof(a.def_name))) a.def_name[0] = 0;
 		changed();
+	} else if (key && (!strcmp(key, "default.configured.audio.sink") || !strcmp(key, "default.configured.audio.source"))) {
+		char *dst = strstr(key, "source") ? a.cfg_src : a.cfg_name;
+		if (!value || !json_name(value, dst, 256)) dst[0] = 0;
+		changed();
+	} else if (key && !strcmp(key, "default.audio.source")) {
+		if (!value || !json_name(value, a.def_src, sizeof(a.def_src))) a.def_src[0] = 0;
+		changed();
 	}
 	return 0;
 }
@@ -245,15 +275,31 @@ static void reg_global(void *data, uint32_t id, uint32_t perms, const char *type
 	if (!props) return;
 	if (!strcmp(type, PW_TYPE_INTERFACE_Node)) {
 		const char *mc = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS);
-		if (!mc || strcmp(mc, "Audio/Sink") || a.nsinks >= MAXSINK) return;
+		int kind = !mc ? -1 : !strcmp(mc, "Audio/Sink") ? AK_SINK : !strcmp(mc, "Audio/Source") ? AK_SOURCE :
+			!strcmp(mc, "Stream/Output/Audio") ? AK_STREAM : -1;
+		const char *mon = spa_dict_lookup(props, PW_KEY_STREAM_MONITOR);
+		if (kind < 0 || a.nsinks >= MAXSINK || (mon && !strcmp(mon, "true"))) return;
 		struct sinkx *s = &a.sinks[a.nsinks++];
 		memset(s, 0, sizeof(*s));
 		s->id = id;
+		s->kind = kind;
 		const char *v;
 		s->pub.name = strdup((v = spa_dict_lookup(props, PW_KEY_NODE_NAME)) ? v : "?");
-		v = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION);
-		if (!v) v = spa_dict_lookup(props, PW_KEY_NODE_NICK);
-		s->pub.desc = strdup(v ? v : s->pub.name);
+		if (kind == AK_STREAM) {
+			/* mixer row: app name, what it plays, its icon */
+			v = spa_dict_lookup(props, PW_KEY_APP_NAME);
+			free((char *)s->pub.name);
+			s->pub.name = strdup(v ? v : (v = spa_dict_lookup(props, PW_KEY_NODE_NAME)) ? v : "App");
+			v = spa_dict_lookup(props, PW_KEY_MEDIA_NAME);
+			s->pub.desc = strdup(v ? v : "");
+			v = spa_dict_lookup(props, PW_KEY_APP_ICON_NAME);
+			if (!v) v = spa_dict_lookup(props, PW_KEY_APP_PROCESS_BINARY);
+			s->pub.icon = strdup(v ? v : "");
+		} else {
+			v = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION);
+			if (!v) v = spa_dict_lookup(props, PW_KEY_NODE_NICK);
+			s->pub.desc = strdup(v ? v : s->pub.name);
+		}
 		v = spa_dict_lookup(props, PW_KEY_DEVICE_ID);
 		s->device_id = v ? (uint32_t)atoi(v) : SPA_ID_INVALID;
 		v = spa_dict_lookup(props, "card.profile.device");
@@ -289,6 +335,7 @@ static void reg_remove(void *data, uint32_t id) {
 		pw_proxy_destroy((struct pw_proxy *)s->proxy);
 		free((char *)s->pub.name);
 		free((char *)s->pub.desc);
+		free((char *)s->pub.icon);
 		int i = s - a.sinks;
 		memmove(&a.sinks[i], &a.sinks[i + 1], (a.nsinks - i - 1) * sizeof(*s));
 		a.nsinks--;
@@ -372,26 +419,27 @@ static void apply(struct sinkx *s, const float *cubic, const bool *mute) {
 	}
 }
 
-void audio_set_volume(float cubic) {
-	int d = audio_default();
-	if (d < 0) return;
+void audio_set_vol_of(int kind, int i, float cubic) {
+	struct sinkx *s = nth(kind, i);
+	if (!s) return;
 	bool unmute = false; /* raising the volume unmutes, like Windows */
-	apply(&a.sinks[d], &cubic, audio_muted() && cubic > 0 ? &unmute : NULL);
+	apply(s, &cubic, audio_mute_of(kind, i) && cubic > 0 ? &unmute : NULL);
 }
-
-void audio_set_mute(bool mute) {
-	int d = audio_default();
-	if (d < 0) return;
-	apply(&a.sinks[d], NULL, &mute);
+void audio_set_mute_of(int kind, int i, bool mute) {
+	struct sinkx *s = nth(kind, i);
+	if (s) apply(s, NULL, &mute);
 }
-
-void audio_set_default(int i) {
-	if (i < 0 || i >= a.nsinks || !a.md) return;
+void audio_set_default_of(int kind, int i) {
+	struct sinkx *s = nth(kind, i);
+	if (!s || kind == AK_STREAM || !a.md) return;
 	char json[300];
-	snprintf(json, sizeof(json), "{ \"name\": \"%s\" }", a.sinks[i].pub.name);
-	pw_metadata_set_property(a.md, PW_ID_CORE, "default.configured.audio.sink",
-		"Spa:String:JSON", json);
+	snprintf(json, sizeof(json), "{ \"name\": \"%s\" }", s->pub.name);
+	pw_metadata_set_property(a.md, PW_ID_CORE, kind == AK_SOURCE ? "default.configured.audio.source" :
+		"default.configured.audio.sink", "Spa:String:JSON", json);
 }
+void audio_set_volume(float cubic) { audio_set_vol_of(AK_SINK, audio_default(), cubic); }
+void audio_set_mute(bool mute) { audio_set_mute_of(AK_SINK, audio_default(), mute); }
+void audio_set_default(int i) { audio_set_default_of(AK_SINK, i); }
 
 /* ---------- loop ---------- */
 

@@ -31,12 +31,19 @@
 #include "ext-session-lock-v1-client-protocol.h"
 #include "../common/paint.h"
 #include "../common/themefile.h"
+#include "../common/image.h"
+#include <pixman.h>
 
 #ifndef XDE_DATADIR
 #define XDE_DATADIR "/usr/share/xplora-de"
 #endif
 #define MAXOUT 8
 #define PWMAX 256
+#define AV 128        /* avatar cache side */
+/* public per user pictures for the greeter (sticky, world writable like /tmp):
+ * NAME.face and NAME.lock, trusted only when owned by that user */
+#define PUBDIR "/var/lib/xplora-de/users"
+__attribute__((unused)) static const char *pubdir(void) { const char *d = getenv("XDE_USERS_DIR"); return d && *d ? d : PUBDIR; }
 
 struct out {
 	struct wl_output *wl;
@@ -47,6 +54,8 @@ struct out {
 	struct wl_buffer *buf;
 	void *px;
 	size_t size;
+	uint32_t *bg;         /* lock picture scaled to cover this screen */
+	int bgw, bgh, bggen;
 };
 
 static struct {
@@ -79,14 +88,58 @@ static struct {
 	int tfd;
 	int px, py;           /* pointer on the current surface */
 	struct out *pout;
+	uint32_t *img;        /* lock picture as decoded, NULL = accent gradient */
+	int iw, ih, gen;
+	uint32_t *face;       /* AV x AV avatar or NULL (initial letter) */
 #ifdef XDE_GREETER
-	struct { char name[64], display[128]; } users[16];
+	struct { char name[64], display[128]; uid_t uid; uint32_t *face; } users[16];
 	int nusers, cur;
 	struct { char name[96], exec[256], id[96]; } sess[16];
 	int nsess, scur;
 	char msg[160];        /* error from greetd that is not a wrong password */
 #endif
 } L;
+
+/* ---------- pictures ---------- */
+/* scale src to cover w x h (centered crop), opaque */
+static uint32_t *scale_cover(uint32_t *src, int iw, int ih, int w, int h) {
+	uint32_t *dst = malloc((size_t)w * h * 4);
+	if (!dst) return NULL;
+	pixman_image_t *si = pixman_image_create_bits(PIXMAN_x8r8g8b8, iw, ih, src, iw * 4);
+	pixman_image_t *di = pixman_image_create_bits(PIXMAN_x8r8g8b8, w, h, dst, w * 4);
+	double k = (double)w / iw > (double)h / ih ? (double)w / iw : (double)h / ih;
+	pixman_transform_t t;
+	pixman_transform_init_scale(&t, pixman_double_to_fixed(1 / k), pixman_double_to_fixed(1 / k));
+	pixman_transform_translate(&t, NULL, pixman_double_to_fixed((iw * k - w) / 2 / k),
+		pixman_double_to_fixed((ih * k - h) / 2 / k));
+	pixman_image_set_transform(si, &t);
+	pixman_image_set_filter(si, k < 1 ? PIXMAN_FILTER_GOOD : PIXMAN_FILTER_BILINEAR, NULL, 0);
+	pixman_image_composite32(PIXMAN_OP_SRC, si, NULL, di, 0, 0, 0, 0, 0, 0, w, h);
+	pixman_image_unref(si);
+	pixman_image_unref(di);
+	for (size_t i = 0; i < (size_t)w * h; i++) dst[i] |= 0xff000000;
+	return dst;
+}
+/* uid >= 0: a file in a shared place, only trusted when it is a plain file of that user */
+static uint32_t *load_pic(const char *path, long uid, int *w, int *h, int min_side) {
+	struct stat st;
+	if (!path || !*path || lstat(path, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size > (64 << 20)) return NULL;
+	if (uid >= 0 && st.st_uid != (uid_t)uid) return NULL;
+	return image_load(path, w, h, min_side);
+}
+static uint32_t *load_face(const char *path, long uid) {
+	int w, h;
+	uint32_t *src = load_pic(path, uid, &w, &h, AV);
+	if (!src) return NULL;
+	uint32_t *f = scale_cover(src, w, h, AV, AV);
+	free(src);
+	return f;
+}
+static void set_lock_pic(const char *path, long uid) {
+	free(L.img);
+	L.img = load_pic(path, uid, &L.iw, &L.ih, 0);
+	L.gen++;
+}
 
 #ifndef XDE_GREETER
 /* ---------- PAM ---------- */
@@ -135,6 +188,10 @@ static void pick_user(int i) {
 	L.cur = i;
 	snprintf(L.user, sizeof(L.user), "%s", L.users[i].name);
 	snprintf(L.display, sizeof(L.display), "%s", L.users[i].display);
+	L.face = L.users[i].face;
+	char p[600];
+	snprintf(p, sizeof(p), "%s/%s.lock", pubdir(), L.users[i].name);
+	set_lock_pic(p, L.users[i].uid);
 }
 
 static void load_users(void) {
@@ -146,6 +203,13 @@ static void load_users(void) {
 		if (strstr(sh, "nologin") || strstr(sh, "/false")) continue;
 		int n = L.nusers++;
 		snprintf(L.users[n].name, sizeof(L.users[n].name), "%s", pw->pw_name);
+		L.users[n].uid = pw->pw_uid;
+		char fp[600];
+		snprintf(fp, sizeof(fp), "%s/%s.face", pubdir(), pw->pw_name);
+		L.users[n].face = load_face(fp, pw->pw_uid);
+		/* picture set in another desktop (KDE, GNOME) through AccountsService */
+		snprintf(fp, sizeof(fp), "/var/lib/AccountsService/icons/%s", pw->pw_name);
+		if (!L.users[n].face) L.users[n].face = load_face(fp, 0);
 		snprintf(L.users[n].display, sizeof(L.users[n].display), "%s",
 			pw->pw_gecos && *pw->pw_gecos ? pw->pw_gecos : pw->pw_name);
 		char *c = strchr(L.users[n].display, ',');
@@ -378,14 +442,33 @@ static long now_ms(void) {
 #define BLINK_MS 530
 #define SHAKE_MS 420
 
-/* background: deep vertical gradient from the accent, like the Win11 bloom */
-static void paint_bg(struct canvas *c, int x0, int y0, int x1, int y1) {
+/* background: the lock picture (darker behind the sign in card), or a deep
+ * vertical gradient from the accent, like the Win11 bloom */
+static void paint_bg(struct out *o, struct canvas *c, int x0, int y0, int x1, int y1) {
 	uint32_t a = L.theme.accent;
 	float ar = ((a >> 16) & 0xff) / 255.0f, ag = ((a >> 8) & 0xff) / 255.0f, ab = (a & 0xff) / 255.0f;
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
 	if (x1 > c->w) x1 = c->w;
 	if (y1 > c->h) y1 = c->h;
+	if (L.img && (!o->bg || o->bgw != c->w || o->bgh != c->h || o->bggen != L.gen)) {
+		free(o->bg);
+		o->bg = scale_cover(L.img, L.iw, L.ih, c->w, c->h);
+		o->bgw = c->w; o->bgh = c->h; o->bggen = L.gen;
+	}
+	if (L.img && o->bg) {
+		for (int y = y0; y < y1; y++) {
+			const uint32_t *s = o->bg + (size_t)y * c->w;
+			uint32_t *row = c->px + (size_t)y * c->w;
+			for (int x = x0; x < x1; x++) {
+				uint32_t p = s[x];
+				/* 62.5% behind the card, 87.5% under the clock: shifts only, no overflow */
+				row[x] = L.signin ? 0xff000000 | (((p & 0xfefefe) >> 1) + ((p & 0xf8f8f8) >> 3))
+					: 0xff000000 | ((p & 0xffffff) - ((p & 0xf8f8f8) >> 3));
+			}
+		}
+		return;
+	}
 	for (int y = y0; y < y1; y++) {
 		float k = 0.30f - 0.24f * y / (float)c->h;
 		uint32_t px = 0xff000000 | (uint32_t)(ar * k * 255 + 6) << 16 |
@@ -393,6 +476,30 @@ static void paint_bg(struct canvas *c, int x0, int y0, int x1, int y1) {
 		uint32_t *row = c->px + (size_t)y * c->w;
 		for (int x = x0; x < x1; x++) row[x] = px;
 	}
+}
+
+/* round avatar: the picture when there is one, else the initial on a grey disc */
+static void draw_avatar(struct canvas *c, int cx, int cy, int r, const uint32_t *face,
+		const char *name, struct fcft_font *f, int base) {
+	int w = c->w;
+	for (int y = -r; y <= r; y++)
+		for (int x = -r; x <= r; x++) {
+			float d = r - sqrtf((float)(x * x + y * y));
+			if (d <= -1) continue;
+			int px = cx + x, py = cy + y;
+			if (px < 0 || py < 0 || px >= w || py >= c->h) continue;
+			float cov = d >= 0 ? 1 : 1 + d;
+			uint32_t col = 0xffd0d4dc;
+			if (face) {
+				int fx = (x + r) * AV / (2 * r + 1), fy = (y + r) * AV / (2 * r + 1);
+				col = face[fy * AV + fx] | 0xff000000;
+			}
+			uint32_t *p = &c->px[(size_t)py * w + px];
+			*p = over(premul(col, cov), *p);
+		}
+	if (face) return;
+	char ini[2] = { (char)(name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0]), 0 };
+	text_c(c, f, ini, cx, base, 0xff3a4250);
 }
 
 /* password field position (without the shake offset) */
@@ -488,7 +595,7 @@ static void draw_field_only(struct out *o) {
 	if (!o->ls || !o->w || !o->buf || !L.signin) return;
 	struct canvas c = { o->px, o->w, o->h };
 	struct box ar = field_area(o);
-	paint_bg(&c, ar.x, ar.y, ar.x + ar.w, ar.y + ar.h);
+	paint_bg(o, &c, ar.x, ar.y, ar.x + ar.w, ar.y + ar.h);
 	draw_field(&c, o);
 	wl_surface_attach(o->surf, o->buf, 0, 0);
 	wl_surface_damage_buffer(o->surf, ar.x, ar.y, ar.w, ar.h);
@@ -529,7 +636,7 @@ static void draw(struct out *o) {
 		o->size = size;
 	}
 	struct canvas c = { o->px, w, h };
-	paint_bg(&c, 0, 0, w, h);
+	paint_bg(o, &c, 0, 0, w, h);
 	time_t now = time(NULL);
 	struct tm tm;
 	localtime_r(&now, &tm);
@@ -546,18 +653,7 @@ static void draw(struct out *o) {
 		text_c(&c, L.f_txt, "Press any key or click to sign in", w / 2, h - 56, 0xb0ffffff);
 	} else {
 		int cy = h / 2 - 40;
-		/* avatar: a circle with the user's initial */
-		int r = 64;
-		for (int y = -r; y <= r; y++)
-			for (int x = -r; x <= r; x++) {
-				float d = r - sqrtf((float)(x * x + y * y));
-				if (d <= -1) continue;
-				float cov = d >= 0 ? 1 : 1 + d;
-				uint32_t *p = &c.px[(size_t)(cy - 40 + y) * w + w / 2 + x];
-				*p = over(premul(0xffd0d4dc, cov), *p);
-			}
-		char ini[8] = { (char)((L.display[0] >= 'a' && L.display[0] <= 'z') ? L.display[0] - 32 : L.display[0]), 0 };
-		text_c(&c, L.f_clock, ini, w / 2, cy - 40 + 32, 0xff3a4250);
+		draw_avatar(&c, w / 2, cy - 40, 64, L.face, L.display, L.f_clock, cy - 40 + 32);
 		text_c(&c, L.f_name, L.display, w / 2, cy + 64, 0xffffffff);
 		draw_field(&c, o);
 		struct box fb = field_box(o);
@@ -574,15 +670,7 @@ static void draw(struct out *o) {
 			bool hov = L.pout == o && inside(b, L.px, L.py);
 			if (i == L.cur || hov) paint_rrect(&c, b.x, b.y, b.w, b.h, 6, premul(i == L.cur ? 0x40ffffff : 0x24ffffff, 1));
 			int acx = b.x + 26, acy = b.y + b.h / 2;
-			for (int y = -18; y <= 18; y++)
-				for (int x = -18; x <= 18; x++) {
-					float d = 18 - sqrtf((float)(x * x + y * y));
-					if (d <= -1) continue;
-					uint32_t *p = &c.px[(size_t)(acy + y) * w + acx + x];
-					*p = over(premul(0xffd0d4dc, d >= 0 ? 1 : 1 + d), *p);
-				}
-			char ui[2] = { L.users[i].display[0] >= 'a' && L.users[i].display[0] <= 'z' ? L.users[i].display[0] - 32 : L.users[i].display[0], 0 };
-			text_c(&c, L.f_txt, ui, acx, acy + 5, 0xff3a4250);
+			draw_avatar(&c, acx, acy, 18, L.users[i].face, L.users[i].display, L.f_txt, acy + 5);
 			paint_text(&c, L.f_txt, L.users[i].display, b.x + 54, acy + 5, b.x + b.w - 8, 0xffffffff);
 		}
 		/* session picker and power buttons at the bottom right */
@@ -853,6 +941,7 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
 		if (o->ls) ext_session_lock_surface_v1_destroy(o->ls);
 		if (o->surf) wl_surface_destroy(o->surf);
 		if (o->buf) { wl_buffer_destroy(o->buf); munmap(o->px, o->size); }
+		free(o->bg);
 		wl_output_destroy(o->wl);
 		*o = L.outs[--L.nout];
 		if (o != &L.outs[L.nout] && o->ls)
@@ -888,6 +977,21 @@ int main(void) {
 	char confdir[512], conf[600];
 	themefile_paths(confdir, sizeof(confdir), conf, sizeof(conf));
 	themefile_load(&L.theme, conf, dd);
+#ifndef XDE_GREETER
+	{
+		/* lock picture: lock_wallpaper, empty = same as the desktop, "none" = accent */
+		char lw[512] = "";
+		themefile_conf_get(conf, "lock_wallpaper", lw, sizeof(lw), "");
+		if (!*lw) themefile_conf_get(conf, "wallpaper", lw, sizeof(lw), "");
+		if (strcmp(lw, "none")) set_lock_pic(lw, -1);
+		char fp[600];
+		const char *hm = getenv("HOME");
+		snprintf(fp, sizeof(fp), "%s/.face", hm && *hm ? hm : pw->pw_dir);
+		L.face = load_face(fp, -1);
+		snprintf(fp, sizeof(fp), "/var/lib/AccountsService/icons/%s", L.user);
+		if (!L.face) L.face = load_face(fp, 0);
+	}
+#endif
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
 	L.f_clock = paint_font(dd, "pixelsize=96:weight=semibold");
 	L.f_date = paint_font(dd, "pixelsize=24");

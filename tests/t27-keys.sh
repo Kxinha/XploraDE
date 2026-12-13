@@ -45,6 +45,8 @@ wtype -M logo -k Left -m logo; sleep 0.4
 read _ _ X Y W H _ _ _ _ _ SN <<<"$(win Lado)"
 check "Win+Left on a right snapped window restores it" "[ $SN = 0 ] && [ $W != 640 ]"
 ctl focus Xplora
+# Win11: Win+Up on a left half goes to the top left quarter, Up again maximizes
+wtype -M logo -k Up -m logo; sleep 0.4
 wtype -M logo -k Up -m logo; sleep 0.4
 check "Win+Up maximizes" "[ $(f Xplora 9) = 1 ]"
 wtype -M logo -k Down -m logo; sleep 0.4

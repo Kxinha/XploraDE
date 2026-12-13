@@ -291,3 +291,17 @@ NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VEND
 - xde-shot (Flameshot style): Print = frozen screen + area drag (click = monitor, Enter = monitor, A/Print = all, Esc cancel), Shift/Ctrl+Print = every screen, Super+Shift+S = area. PNG to Pictures/Screenshots, image/png on the clipboard (process lives only while it owns it), notification.
 - Settings > Network: Ethernet details (IPv4/gateway/DNS/IPv6/interface/MAC/speed), IP assignment editor (DHCP or manual + DNS) via Settings.Connection.Update + re-activate, wired profiles connect/disconnect. Settings pages scroll.
 - Tests: t54-keyboard-net (13). Clipboard not verified in the container (no wl-paste).
+
+## 5.7 0.7.0 (2026-12-13)
+- Print works everywhere: xde-shot converts every shm format (BGR888 etc.), 3 s timeout, falls back to the compositor socket (shotsrv.c, output_copy_snapshot), notifies on failure, single instance. Test t55.
+- Window resize from an inner band on every edge, Alt/Super + right drag; Snap: edge zones with preview, Win+arrows, quarters. Test t56.
+- Settings > Mouse & touchpad: speed, flat/adaptive, left handed, natural scroll, scroll speed, cursor theme/size (KDE kcminputrc fallback), applied live through libinput. Test t57.
+- Taskbar: pinned apps (bar.conf taskpins, .desktop launch, right click menu Pin/Unpin/New window/Close, middle click new instance, drag to reorder, drop a window on the bar to pin), auto hide (2 px edge, 700 ms), transparent bar (plain alpha, opacity 10..100, no blur), lock the taskbar. Settings > Taskbar card + pinned list with up/down/unpin. Test t58.
+- Tray: drag icons to reorder, drag onto the chevron or off the bar to hide, drag out of the flyout to show again. Compositor got an implicit pointer grab. Test t59.
+- Sound: output + microphone sliders, output and input device lists, per app volume mixer (PipeWire streams) in the flyout and in Settings > Sound. Test t60.
+- Clipboard history (Win+V, native ext-data-control): text + PNG images, pin, delete, Clear all, keyboard navigation, paste into the focused app (Ctrl+V, Ctrl+Shift+V in terminals), password manager hint skipped, optional persistence. Settings > Clipboard page (history, pictures, keep after restart, items 5..200, clear). Tests t61, t62.
+- Accounts page: profile photo from Pictures or the portal file chooser (KDE/GTK backend), saved as ~/.face (256 px PNG) + public copy in /var/lib/xplora-de/users (sticky 1777, trusted by owner uid). Shown in Settings, the lock screen and the greeter (fallback AccountsService icon).
+- Lock screen picture: Personalization > Lock screen (same as desktop, accent color, any picture, browse). xde-lock reads lock_wallpaper; the greeter shows each user's published NAME.lock. Clock view dims 12.5 %, sign in 37.5 %. Tests t62, t42 (planted file by another user ignored).
+- Network: Wi-Fi properties (SSID, security, band, signal, link speed, addresses, MAC), hidden network, mobile hotspot (AP + shared IPv4), Known networks for every profile with connect, auto connect, IP settings (IPv4 manual/DHCP, DNS, IPv6 on/off, Wi-Fi secrets kept via GetSecrets) and Forget. Test t63.
+- New windows bigger than the free area shrink to fit (Settings used to hide under the taskbar).
+- Super+L locks (existing), Settings test hook XDE_SETTINGS_HITS dumps clickable areas.

@@ -1,8 +1,11 @@
+#define _GNU_SOURCE
 /* Some discrete GPUs can sample linear buffers but cannot render into them.
  * Keep the normal renderer (and its texture cache) for the entire scene.
  * Only on a secondary output with no compatible swapchain, transfer damage
  * into a mappable linear buffer allocated by the receiving DRM device. */
 #include "xde.h"
+#include <sys/mman.h>
+#include <unistd.h>
 #include <drm_fourcc.h>
 #include <wlr/backend/drm.h>
 #include <wlr/render/pixman.h>
@@ -12,12 +15,14 @@ struct output_copy {
 	struct wlr_allocator *linear;
 	struct wlr_swapchain *src, *dst;
 	struct wlr_damage_ring damage;
+	struct wlr_buffer *last; /* last frame shown, for xde-shot (screencopy cannot read it) */
 };
 
 void output_copy_finish(struct xde_output *o) {
 	struct output_copy *c = o->copy;
 	if (!c) return;
 	wlr_damage_ring_finish(&c->damage);
+	if (c->last) wlr_buffer_unlock(c->last);
 	wlr_swapchain_destroy(c->src);
 	wlr_swapchain_destroy(c->dst);
 	wlr_allocator_destroy(c->linear);
@@ -89,8 +94,11 @@ static bool transfer(struct xde_output *o, struct wlr_output_state *st) {
 		pixman_region32_fini(&damage);
 		wlr_buffer_end_data_ptr_access(dst);
 	}
-	if (ok) wlr_output_state_set_buffer(st, dst);
-	else wlr_damage_ring_add_whole(&c->damage);
+	if (ok) {
+		wlr_output_state_set_buffer(st, dst);
+		if (c->last) wlr_buffer_unlock(c->last);
+		c->last = wlr_buffer_lock(dst);
+	} else wlr_damage_ring_add_whole(&c->damage);
 	wlr_buffer_unlock(dst);
 	return ok;
 }
@@ -162,4 +170,25 @@ bool output_modeset(struct xde_output *o, struct wlr_output_state *st, bool test
 		return ok;
 	}
 	return try_modeset(o, st, test);
+}
+
+/* Copy the last shown frame of a linear copy output into a memfd (xde-shot fallback). */
+int output_copy_snapshot(struct xde_output *o, int *w, int *h, int *stride, uint32_t *shm_fmt) {
+	struct output_copy *c = o->copy;
+	if (!c || !c->last) return -1;
+	void *data;
+	uint32_t fmt;
+	size_t st;
+	if (!wlr_buffer_begin_data_ptr_access(c->last, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &fmt, &st)) return -1;
+	int fd = -1;
+	size_t size = st * c->last->height;
+	/* wl_shm codes: same as DRM fourcc except the two 8888 classics */
+	uint32_t sf = fmt == DRM_FORMAT_XRGB8888 ? 1 : fmt == DRM_FORMAT_ARGB8888 ? 0 : fmt;
+	if (fmt == DRM_FORMAT_XRGB8888 || fmt == DRM_FORMAT_ARGB8888 || fmt == DRM_FORMAT_XBGR8888 || fmt == DRM_FORMAT_ABGR8888) {
+		fd = memfd_create("xde-shot", MFD_CLOEXEC);
+		if (fd >= 0 && (ftruncate(fd, size) < 0 || write(fd, data, size) != (ssize_t)size)) { close(fd); fd = -1; }
+	}
+	wlr_buffer_end_data_ptr_access(c->last);
+	*w = c->last->width; *h = c->last->height; *stride = st; *shm_fmt = sf;
+	return fd;
 }

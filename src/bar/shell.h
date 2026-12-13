@@ -140,6 +140,7 @@ void qs_pollfd(struct pollfd *p);
 void qs_dispatch(struct pollfd *p);
 void qs_redraw(void);
 bool qs_key(uint32_t sym, const char *utf8);
+void qs_dump(FILE *f);
 enum module { START, TASKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL, MODULES };
 enum { HIT_CLOCK = 1000, HIT_BELL, HIT_SOUND = 2000, HIT_NETWORK, HIT_BT, HIT_TRAY = 3000 };
 void qs_show(int part);
@@ -164,6 +165,10 @@ extern bool bar_hidden[MODULES], bar_left, bar_vertical, bar_main_only;
 extern int bar_align, bar_pos; /* align: 0 center, 1 left, 2 Start left + windows centered; pos: bottom top left right */
 void bars_sync(bool rebuild);
 void popup_anchor(struct zwlr_layer_surface_v1 *ls, bool corner);
+/* set_margin that also clears an auto hidden bar (it reserves no space) */
+void bar_margin(struct zwlr_layer_surface_v1 *ls, int top, int right, int bottom, int left);
+extern bool bar_autohide, bar_transparent, bar_locked;
+extern int bar_opacity; /* percent, used when transparent */
 void bar_save(void);
 void draw_net_glyph(struct canvas *c, float x, float y, uint32_t color);
 void draw_bt_glyph(struct canvas *c, float x, float y, uint32_t color);

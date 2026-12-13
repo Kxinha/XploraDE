@@ -17,6 +17,7 @@ void tray_change(int row, int step);
 void tray_draw(struct canvas *c, int x, int top, int hover, int press);
 void tray_click(int k, int button, int cx);
 void tray_scroll(int k, double delta);
+void tray_drop(int from, int to);
 bool tray_menu_open(void);
 bool tray_owns(struct wl_surface *s);
 void tray_menu_close(void);

@@ -16,6 +16,8 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
 #include "shell.h"
+#include "pins.h"
+#include "clip.h"
 #include "tray.h"
 
 #define MW 640
@@ -704,11 +706,12 @@ static void draw(void) {
 		const char *pin = pin_index((int)(ca - m.apps)) >= 0 ?
 			(m.kde ? "Remove from Favorites" : "Unpin from Start") :
 			(m.kde ? "Add to Favorites" : "Pin to Start");
-		const char *items[] = { "Open", pin, "Add to Desktop" };
-		int h = 3 * CTX_ROW + 8;
+		const char *items[] = { "Open", pin, "Add to Desktop",
+			pins_has(ca->id) ? "Unpin from taskbar" : "Pin to taskbar" };
+		int h = 4 * CTX_ROW + 8;
 		paint_rrect(&c, m.ctx_x, m.ctx_y, CTX_W, h, 6, t->menu_border);
 		paint_rrect(&c, m.ctx_x + 1, m.ctx_y + 1, CTX_W - 2, h - 2, 5, t->menu_bg);
-		for (int k = 0; k < 3; k++) {
+		for (int k = 0; k < 4; k++) {
 			int ry = m.ctx_y + 4 + k * CTX_ROW;
 			if (m.hover == H_CTX + k) paint_rrect(&c, m.ctx_x + 4, ry, CTX_W - 8, CTX_ROW, 4, t->menu_sel);
 			paint_text(&c, m.f14, items[k], m.ctx_x + 16, ry + CTX_ROW / 2 + asc / 2 - 1,
@@ -829,7 +832,7 @@ void menu_scroll(double delta) {
 	draw();
 }
 
-static int ctx_n(void) { return m.ctx == H_PWR ? 4 : 3; }
+static int ctx_n(void) { return 4; }
 
 static void ctx_run(int k) {
 	if (m.ctx == H_PWR) {
@@ -848,6 +851,7 @@ static void ctx_run(int k) {
 		clamp_scroll();
 	}
 	if (k == 2 && a->path) desktop_add_shortcut(a->path);
+	if (k == 3) pins_toggle(a->id);
 	m.hover = hit(m.mx, m.my);
 	draw();
 }
@@ -864,7 +868,7 @@ void menu_button(uint32_t button, bool pressed) {
 		if (pressed || !app_at(h) || m.pick) return;
 		m.ctx = h;
 		m.ctx_x = (int)m.mx + CTX_W > MW - 8 ? MW - 8 - CTX_W : (int)m.mx;
-		m.ctx_y = (int)m.my + 3 * CTX_ROW + 8 > MH - 8 ? MH - 8 - 3 * CTX_ROW - 8 : (int)m.my;
+		m.ctx_y = (int)m.my + 4 * CTX_ROW + 8 > MH - 8 ? MH - 8 - 4 * CTX_ROW - 8 : (int)m.my;
 		m.hover = hit(m.mx, m.my);
 		draw();
 		return;
@@ -937,6 +941,8 @@ static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_s
 	if (qs_owns(s)) qs_close();
 	if (tray_owns(s)) tray_menu_close();
 	if (panel_owns(s)) panel_close();
+	if (taskmenu_owns(s)) taskmenu_close();
+	if (clip_owns(s)) clip_close();
 }
 
 static void move_sel(int dx, int dy) {
@@ -967,6 +973,7 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 		uint32_t state) {
 	if (!m.state || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(m.state, key + 8);
+	if (clip_open() && clip_key(sym)) return;
 	if (b.kb_surf && desktop_kb_owns(b.kb_surf)) {
 		char du[16] = "";
 		xkb_state_key_get_utf8(m.state, key + 8, du, sizeof(du));
@@ -982,6 +989,7 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 	}
 	if (panel_current() && sym == XKB_KEY_Escape) { panel_close(); return; }
 	if (tray_menu_open() && sym == XKB_KEY_Escape) { tray_menu_close(); return; }
+	if (taskmenu_open() && sym == XKB_KEY_Escape) { taskmenu_close(); return; }
 	if (!m.open) return;
 	switch (sym) {
 	case XKB_KEY_Escape:

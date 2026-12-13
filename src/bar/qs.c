@@ -36,6 +36,7 @@ static struct {
 	double mx, my;
 	int hover;          /* -2 mute btn, -3 slider, 0..n sink rows, -1 none */
 	bool dragging;
+	int drag;           /* slider being dragged: -3 output, -5 mic, 1100+i app */
 	/* osd */
 	struct wl_surface *osurf;
 	struct zwlr_layer_surface_v1 *ols;
@@ -408,10 +409,24 @@ static void draw_bt(struct canvas *c, int oy) {
 static int slider_x0(void) { return QPAD + 40; }
 static int slider_x1(void) { return QW - QPAD - 44; }
 
+/* sound part: output slider, mic slider, then three lists (outputs,
+ * microphones, per app volume mixer); hits: -2/-3 output mute/slider,
+ * -4/-5 mic mute/slider, 0+i output, 900+i mic, 1000+i app mute, 1100+i app slider */
+static int mic_h(void) { return audio_n(AK_SOURCE) ? 40 : 0; }
+static int sec_n(int k) { return k == 0 ? audio_nsinks() : k == 1 ? audio_n(AK_SOURCE) : audio_n(AK_STREAM); }
+static int sec_y(int which) {
+	int y = SLIDER_Y + 40 + mic_h() + 24;
+	for (int k = 0; k < which; k++) if (sec_n(k)) y += 28 + sec_n(k) * ROW + 24;
+	return y;
+}
 static int flyout_h(void) {
 	if (!audio_ok() || (q.part && q.part != HIT_SOUND)) return top_h() + 4;
-	int n = audio_nsinks();
-	return SLIDER_Y + 40 + 24 + 28 + n * ROW + 16;
+	return sec_y(3) - 24 + 16;
+}
+/* slider value at x: shared by the output, mic and app sliders */
+static float slider_val(double x) {
+	float v = (float)((x - slider_x0()) / (slider_x1() - slider_x0()));
+	return roundf((v < 0 ? 0 : v > 1 ? 1 : v) * 100) / 100;
 }
 
 static int qhit(double x, double y) {
@@ -422,15 +437,53 @@ static int qhit(double x, double y) {
 		if (x >= QPAD - 4 && x < QPAD + 36) return -2;
 		if (x >= slider_x0() - 8 && x < slider_x1() + 8) return -3;
 	}
-	int ly = SLIDER_Y + 40 + 24 + 28;
-	for (int i = 0; i < audio_nsinks(); i++) {
-		if (y >= ly + i * ROW && y < ly + (i + 1) * ROW && x >= 8 && x < QW - 8) return i;
+	if (mic_h() && y >= SLIDER_Y + 40 && y < SLIDER_Y + 80) {
+		if (x >= QPAD - 4 && x < QPAD + 36) return -4;
+		if (x >= slider_x0() - 8 && x < slider_x1() + 8) return -5;
+	}
+	for (int k = 0; k < 3; k++) {
+		int ly = sec_y(k) + 28, n = sec_n(k);
+		if (!n || y < ly || y >= ly + n * ROW || x < 8 || x >= QW - 8) continue;
+		int i = (int)(y - ly) / ROW;
+		if (k == 0) return i;
+		if (k == 1) return 900 + i;
+		if (x < QPAD + 36) return 1000 + i;
+		if (x >= slider_x0() - 8 && x < slider_x1() + 8) return 1100 + i;
+		return -1;
 	}
 	return -1;
 }
 
 static void qframe_done(void *data, struct wl_callback *cb, uint32_t t);
 static const struct wl_callback_listener qframe_listener = { .done = qframe_done };
+
+/* track + thumb at height sy; pct prints the value at the right */
+static void qslider(struct canvas *c, int sy, float vol, bool muted, bool hot, bool pct) {
+	const struct xde_theme *t = &b.theme;
+	int x0 = slider_x0(), x1 = slider_x1();
+	paint_rrect(c, x0, sy - 2, x1 - x0, 4, 2, t->menu_field_border);
+	int tx = x0 + (int)((x1 - x0) * vol + 0.5f);
+	paint_rrect(c, x0, sy - 2, tx - x0, 4, 2, muted ? t->bar_fg2 : t->accent);
+	paint_rrect(c, tx - 10, sy - 10, 20, 20, 10, t->menu_field_border);
+	paint_rrect(c, tx - 9, sy - 9, 18, 18, 9, t->menu_field);
+	float inner = hot ? 7 : 5;
+	paint_rrect(c, tx - inner, sy - inner, 2 * inner, 2 * inner, inner, muted ? t->bar_fg2 : t->accent);
+	char v[8];
+	snprintf(v, sizeof(v), "%d", (int)(vol * 100 + 0.5f));
+	struct fcft_font *f = pct ? b.font_big : b.font;
+	int pw = paint_text_width(f, v);
+	paint_text(c, f, v, QW - QPAD - pw, sy + (f ? f->ascent : 12) / 2 - 1, QW, t->bar_fg);
+}
+/* microphone glyph 16x16, struck through when muted */
+static void draw_mic(struct canvas *c, float x, float y, uint32_t fg, bool muted) {
+	paint_rrect(c, x + 5, y, 6, 10, 3, fg);
+	paint_line(c, x + 2.5f, y + 7, x + 2.5f, y + 9, 1.2f, fg);
+	paint_line(c, x + 13.5f, y + 7, x + 13.5f, y + 9, 1.2f, fg);
+	paint_line(c, x + 2.5f, y + 9, x + 8, y + 13, 1.2f, fg);
+	paint_line(c, x + 13.5f, y + 9, x + 8, y + 13, 1.2f, fg);
+	paint_line(c, x + 8, y + 13, x + 8, y + 16, 1.2f, fg);
+	if (muted) paint_line(c, x, y, x + 16, y + 16, 1.4f, fg);
+}
 
 static void qdraw(void) {
 	if (!q.surf || !q.configured) return;
@@ -452,38 +505,49 @@ static void qdraw(void) {
 	int sy = SLIDER_Y + 20;
 	if (q.hover == -2) paint_rrect(&c, QPAD - 4, SLIDER_Y + 4, 36, 32, 4, t->menu_sel);
 	draw_speaker(&c, QPAD + 4, sy - 8, 16, vol, muted, t->bar_fg);
-	int x0 = slider_x0(), x1 = slider_x1();
-	paint_rrect(&c, x0, sy - 2, x1 - x0, 4, 2, t->menu_field_border);
-	int tx = x0 + (int)((x1 - x0) * vol + 0.5f);
-	paint_rrect(&c, x0, sy - 2, tx - x0, 4, 2, t->accent);
-	paint_rrect(&c, tx - 10, sy - 10, 20, 20, 10, t->menu_field_border);
-	paint_rrect(&c, tx - 9, sy - 9, 18, 18, 9, t->menu_field);
-	float inner = (q.hover == -3 || q.dragging) ? 7 : 5;
-	paint_rrect(&c, tx - inner, sy - inner, 2 * inner, 2 * inner, inner, t->accent);
-	char pct[8];
-	snprintf(pct, sizeof(pct), "%d", (int)(vol * 100 + 0.5f));
-	int pw = paint_text_width(b.font_big, pct);
-	paint_text(&c, b.font_big, pct, QW - QPAD - pw, sy + (b.font_big ? b.font_big->ascent : 12) / 2 - 1,
-		QW, t->bar_fg);
-	/* outputs */
-	int hy = SLIDER_Y + 40 + 24;
-	paint_fill(&c, 1, hy - 12, QW - 2, 1, premul(t->menu_border, 1));
-	paint_text(&c, b.font_big, "Sound output", QPAD, hy + 14, QW, t->bar_fg);
-	int ly = hy + 28, def = audio_default();
-	for (int i = 0; i < audio_nsinks(); i++) {
-		int ry = ly + i * ROW;
-		if (q.hover == i) paint_rrect(&c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
-		/* radio */
-		float rcx = QPAD + 8, rcy = ry + ROW / 2.0f;
-		if (i == def) {
-			paint_rrect(&c, rcx - 8, rcy - 8, 16, 16, 8, t->accent);
-			paint_rrect(&c, rcx - 3.5f, rcy - 3.5f, 7, 7, 3.5f, t->menu_field);
-		} else {
-			paint_rrect(&c, rcx - 8, rcy - 8, 16, 16, 8, t->bar_fg2);
-			paint_rrect(&c, rcx - 7, rcy - 7, 14, 14, 7, t->menu_bg);
+	qslider(&c, sy, vol, muted, q.hover == -3 || (q.dragging && q.drag == -3), true);
+	if (mic_h()) {
+		int d = audio_default_of(AK_SOURCE), my = sy + 40;
+		bool mm = audio_mute_of(AK_SOURCE, d);
+		if (q.hover == -4) paint_rrect(&c, QPAD - 4, SLIDER_Y + 44, 36, 32, 4, t->menu_sel);
+		draw_mic(&c, QPAD + 4, my - 8, mm ? t->bar_fg2 : t->bar_fg, mm);
+		qslider(&c, my, audio_vol_of(AK_SOURCE, d), mm, q.hover == -5 || (q.dragging && q.drag == -5), true);
+	}
+	static const char *heads[] = { "Sound output", "Microphone", "Volume mixer" };
+	for (int k = 0; k < 3; k++) {
+		int n = sec_n(k);
+		if (!n) continue;
+		int hy = sec_y(k);
+		paint_fill(&c, 1, hy - 12, QW - 2, 1, premul(t->menu_border, 1));
+		paint_text(&c, b.font_big, heads[k], QPAD, hy + 14, QW, t->bar_fg);
+		int ly = hy + 28, def = k < 2 ? audio_default_of(k) : -1;
+		for (int i = 0; i < n; i++) {
+			int ry = ly + i * ROW;
+			const struct audio_sink *nd = audio_node(k, i);
+			if (k == 2) { /* app: icon (click = mute), slider, percent */
+				bool am = audio_mute_of(AK_STREAM, i);
+				if (q.hover == 1000 + i) paint_rrect(&c, QPAD - 4, ry + 4, 36, 32, 4, t->menu_sel);
+				draw_app_icon(&c, QPAD + 2, ry + 8, 24, nd->icon && *nd->icon ? nd->icon : nd->name, nd->icon);
+				if (am) paint_line(&c, QPAD, ry + 8, QPAD + 28, ry + 32, 2, t->bar_fg);
+				qslider(&c, ry + ROW / 2 + 6, audio_vol_of(AK_STREAM, i), am,
+					q.hover == 1100 + i || (q.dragging && q.drag == 1100 + i), false);
+				char lbl[160];
+				snprintf(lbl, sizeof(lbl), "%s%s%s", nd->name, nd->desc && *nd->desc ? " · " : "", nd->desc ? nd->desc : "");
+				paint_text(&c, b.font, lbl, slider_x0(), ry + 14, QW - QPAD, t->bar_fg2);
+				continue;
+			}
+			int hv = k == 0 ? i : 900 + i;
+			if (q.hover == hv) paint_rrect(&c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
+			float rcx = QPAD + 8, rcy = ry + ROW / 2.0f;
+			if (i == def) {
+				paint_rrect(&c, rcx - 8, rcy - 8, 16, 16, 8, t->accent);
+				paint_rrect(&c, rcx - 3.5f, rcy - 3.5f, 7, 7, 3.5f, t->menu_field);
+			} else {
+				paint_rrect(&c, rcx - 8, rcy - 8, 16, 16, 8, t->bar_fg2);
+				paint_rrect(&c, rcx - 7, rcy - 7, 14, 14, 7, t->menu_bg);
+			}
+			paint_text(&c, b.font, nd->desc, QPAD + 28, ry + ROW / 2 + asc / 2 - 1, QW - QPAD, t->bar_fg);
 		}
-		paint_text(&c, b.font, audio_sink(i)->desc, QPAD + 28, ry + ROW / 2 + asc / 2 - 1,
-			QW - QPAD, t->bar_fg);
 	}
 commit:
 	wl_surface_attach(q.surf, x->wl, 0, 0);
@@ -572,9 +636,10 @@ void qs_show(int part) {
 }
 
 static void slide_to(double x) {
-	float v = (float)((x - slider_x0()) / (slider_x1() - slider_x0()));
-	v = v < 0 ? 0 : v > 1 ? 1 : v;
-	audio_set_volume(roundf(v * 100) / 100);
+	float v = slider_val(x);
+	if (q.drag == -5) audio_set_vol_of(AK_SOURCE, audio_default_of(AK_SOURCE), v);
+	else if (q.drag >= 1100) audio_set_vol_of(AK_STREAM, q.drag - 1100, v);
+	else audio_set_volume(v);
 }
 
 void qs_motion(double x, double y) {
@@ -590,8 +655,11 @@ void qs_leave(void) {
 void qs_button(bool pressed) {
 	int h = qhit(q.mx, q.my);
 	if (pressed) {
-		if (h == -3) { q.dragging = true; slide_to(q.mx); }
+		if (h == -3 || h == -5 || (h >= 1100 && h < 1200)) { q.dragging = true; q.drag = h; slide_to(q.mx); }
 		else if (h == -2) audio_set_mute(!audio_muted());
+		else if (h == -4) { int d = audio_default_of(AK_SOURCE); audio_set_mute_of(AK_SOURCE, d, !audio_mute_of(AK_SOURCE, d)); }
+		else if (h >= 1000 && h < 1100) audio_set_mute_of(AK_STREAM, h - 1000, !audio_mute_of(AK_STREAM, h - 1000));
+		else if (h >= 900 && h < 1000) audio_set_default_of(AK_SOURCE, h - 900);
 		else if (h == 100) net_set_wifi(!net_wifi_enabled());
 		else if (h == 150 || h == 151) { qs_close(); open_settings("network"); return; }
 		else if (h == 600) bt_set_powered(!bt_powered());
@@ -796,4 +864,11 @@ void qs_dispatch(struct pollfd *p) {
 void qs_redraw(void) {
 	qdraw();
 	odraw();
+}
+
+/* test hook: rows of the sound part, in flyout coordinates */
+void qs_dump(FILE *f) {
+	if (!q.surf || !audio_ok()) return;
+	fprintf(f, "qsl\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", SLIDER_Y + 20, mic_h() ? SLIDER_Y + 60 : 0,
+		sec_y(0) + 28, sec_y(1) + 28, sec_y(2) + 28, slider_x0(), slider_x1());
 }
