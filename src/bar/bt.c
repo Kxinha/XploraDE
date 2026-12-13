@@ -3,6 +3,7 @@
  * pair, and a pairing agent that asks in the flyout. Everything is async
  * except the GetManagedObjects refresh after a BlueZ signal. */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

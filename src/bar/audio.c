@@ -9,6 +9,7 @@
  *    is published as "default.audio.sink" in the same format.
  * The pw_loop fd is driven by the bar poll loop: no pw_thread_loop. */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <math.h>
 #include <poll.h>
 #include <stdio.h>
