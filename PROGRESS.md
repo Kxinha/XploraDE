@@ -282,3 +282,12 @@ NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VEND
 
 ## 5.5 0.5.1 (2026-12-13)
 - Start menu power button (footer right): Lock, Sign out, Restart, Shut down. Commands overridable via XDE_LOCK_CMD / XDE_LOGOUT_CMD / XDE_REBOOT_CMD / XDE_POWEROFF_CMD; compositor exports XDE_PID and quits cleanly on SIGTERM. Test t53-power.
+
+## 5.6 0.6.0 (2026-12-13)
+- Icons: hicolor's index.theme Directories line is 11 KB, the 8 KB line buffer cut it and hid every hicolor/scalable app icon (Agents, MaxEco, Brim...). icons.c now reads whole lines with getline. Checked against the host's real apps + Papirus-Dark.
+- Tray chevron after the tray icons, like KDE.
+- Start menu defaults to the KDE style; Win11 grid is the option (tests pin menu_style = win11 in lib.sh).
+- Settings > Keyboard: repeat delay/rate (fallback KDE kcminputrc), layout, custom shortcuts (xde.conf shortcut1..16 = "Keys command"), list of built in shortcuts. Compositor reloads on xde.conf change.
+- xde-shot (Flameshot style): Print = frozen screen + area drag (click = monitor, Enter = monitor, A/Print = all, Esc cancel), Shift/Ctrl+Print = every screen, Super+Shift+S = area. PNG to Pictures/Screenshots, image/png on the clipboard (process lives only while it owns it), notification.
+- Settings > Network: Ethernet details (IPv4/gateway/DNS/IPv6/interface/MAC/speed), IP assignment editor (DHCP or manual + DNS) via Settings.Connection.Update + re-activate, wired profiles connect/disconnect. Settings pages scroll.
+- Tests: t54-keyboard-net (13). Clipboard not verified in the container (no wl-paste).

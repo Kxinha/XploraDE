@@ -30,6 +30,17 @@ elif cmd == "ethernet":
     dm = dbus.Interface(bus.get_object("org.freedesktop.NetworkManager", dev), "org.freedesktop.DBus.Mock")
     dm.UpdateProperties("org.freedesktop.NetworkManager.Device.Wired", {"Speed": dbus.UInt32(1000)})
     mock.AddProperty("org.freedesktop.NetworkManager", "PrimaryConnection", dbus.ObjectPath(act))
+    ip4 = "/org/freedesktop/NetworkManager/IP4Config/7"
+    mock.AddObject(ip4, "org.freedesktop.NetworkManager.IP4Config", {
+        "AddressData": dbus.Array([dbus.Dictionary({"address": "192.168.0.42", "prefix": dbus.UInt32(24)}, signature="sv")], signature="a{sv}"),
+        "Gateway": "192.168.0.1",
+        "NameserverData": dbus.Array([dbus.Dictionary({"address": "192.168.0.1"}, signature="sv")], signature="a{sv}"),
+    }, [])
+    for k, v in (("Ip4Config", dbus.ObjectPath(ip4)), ("HwAddress", "52:54:00:12:34:56"), ("State", dbus.UInt32(100))):
+        try:
+            dm.UpdateProperties("org.freedesktop.NetworkManager.Device", {k: v})
+        except dbus.exceptions.DBusException:
+            dm.AddProperty("org.freedesktop.NetworkManager.Device", k, v)
     print(dev)
 elif cmd == "vpn-add":
     s = dbus.Dictionary({

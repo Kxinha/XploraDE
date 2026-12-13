@@ -16,7 +16,7 @@ for i in $(seq 80); do [ "$(g tray 2)" = 2 ] && break; sleep 0.2; done
 sleep 1
 geom | grep -E "^t"
 check "2 real apps registered (CopyQ + nm-applet)" "busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems | grep -q '^as 2'"
-check "nm-applet (Passive, no NetworkManager) hidden behind ^, CopyQ shown" "[ $(g tray 2) = 2 ] && geom | grep -q $'^ti\t0\t.*\t^\t' && geom | grep -qi $'^ti\t1\t.*copyq'"
+check "nm-applet (Passive, no NetworkManager) hidden behind ^, CopyQ shown" "[ $(g tray 2) = 2 ] && geom | grep -q $'^ti\t1\t.*\t^\t' && geom | grep -qi $'^ti\t0\t.*copyq'"
 check "CopyQ has its real icon" "geom | grep -i copyq | grep -q $'\t1$'"
 grim $OUT/t23-bar.png
 grim -g "1040,672 240x48" $OUT/t23-bar-zoom.png

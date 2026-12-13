@@ -1,6 +1,6 @@
 # Local build: makepkg -si inside packaging/ (source is the repo itself)
 pkgname=xplora-de
-pkgver=0.5.1
+pkgver=0.6.0
 pkgrel=1
 pkgdesc='Lightweight Wayland desktop in the style of Windows 11'
 arch=(x86_64)
