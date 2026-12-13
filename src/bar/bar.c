@@ -82,7 +82,19 @@ static int first_task;
 static const int hits[] = { 0, 1, HIT_TRAY, HIT_BT, HIT_NETWORK, HIT_SOUND, HIT_CLOCK, HIT_BELL };
 static const char *keys[] = { "start", "windows", "icons", "bluetooth", "network", "sound", "clock", "bell" };
 
+/* Start and Windows always lead; status icons (tray, clock...) stay at the far end */
+static void order_fix(void) {
+	int o[MODULES], n = 0;
+	for (int pass = 0; pass < 2; pass++)
+		for (int i = 0; i < MODULES; i++) {
+			int m = bar_order[i];
+			if ((m == START || m == TASKS) == !pass) o[n++] = m;
+		}
+	memcpy(bar_order, o, sizeof(o));
+}
+
 void bar_save(void) {
+	order_fix();
 	char value[128];
 	int used = snprintf(value, sizeof(value), "%s", align_keys[bar_align]);
 	for (int i = 0; i < MODULES; i++) {
@@ -118,6 +130,7 @@ static void bar_load(void) {
 		}
 	}
 	for (int m = 0; m < MODULES; m++) if (!seen[m]) bar_order[n++] = m;
+	order_fix();
 	bar_left = bar_align == 1;
 }
 

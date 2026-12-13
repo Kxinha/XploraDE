@@ -30,7 +30,7 @@ dump | grep "^win" | head -3
 ctl cursor $VX 696; ctl press 0; ctl release 0; sleep 0.6
 IFS=$'\t' read _ _ _ OX OY OW OH _ <<<"$(lay xde-traymenu)"
 geom | grep -E "^to"
-check "^ opens hidden icons flyout ($OX,$OY ${OW}x$OH)" "[ -n \"$OW\" ] && [ $OW = 56 ] && [ $((OY+OH)) = 660 ]"
+check "^ opens hidden icons flyout ($OX,$OY ${OW}x$OH)" "[ -n \"$OW\" ] && [ $OW = 176 ] && [ $((OY+OH)) = 660 ]"
 check "nm-applet icon found by IconName (hicolor PNG)" "geom | grep -q $'^toi\t0\t.*\t1$'"
 grim $OUT/t23-hidden.png
 IFS=$'\t' read _ _ IX IY _ <<<"$(geom | grep $'^toi\t0')"

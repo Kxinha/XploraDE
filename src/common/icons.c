@@ -14,8 +14,8 @@
 #include "icons.h"
 #include "themefile.h"
 
-#define MAXTHEMES 6
-#define MAXBASES 6
+#define MAXTHEMES 8
+#define MAXBASES 12
 #define CACHE_MAX 160
 
 struct idir { char *path; int size, min, max, thr; char type; /* F fixed, S scalable, T threshold */ };
@@ -145,9 +145,9 @@ static void setup(void) {
 		first[0] = 0;
 		kde_theme(first, sizeof(first));
 	}
-	const char *pref[] = { first, "Papirus", "breeze", "Adwaita" };
+	const char *pref[] = { first, "Papirus-Dark", "Papirus", "breeze", "Adwaita" };
 	char start[64] = "hicolor";
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < 5; i++)
 		if (*pref[i] && theme_index(pref[i], p, sizeof(p))) { snprintf(start, sizeof(start), "%s", pref[i]); break; }
 	/* breadth first through Inherits=, hicolor last */
 	char queue[MAXTHEMES * 2][64];

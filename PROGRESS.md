@@ -274,3 +274,8 @@ NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VEND
 - Barra: `position = bottom|top|left|right`, `screens = all|main` e alinhamento `center|left|startleft` em bar.conf; `primary = CONECTOR` em xde.conf. Barra vertical com 48 px, relógio HH:MM sobre dd/mm, bandeja empilhada. Popups ancoram pela borda da barra (popup_anchor). wl_output v4 para saber o nome do conector. Bug achado: shm buffers destruídos ficavam busy e a barra recriada nunca desenhava.
 - Settings: página Taskbar (borda, alinhamento, telas, estilo do menu), botão Make this my main display, seletor de resolução por tamanho + seletor de Hz.
 - Testes novos: t50-menu2 7/7, t51-bar-edges 9/9 (fakenm.py ethernet), t52-settings-taskbar 8/8. t25 ajustado ao link novo.
+
+## 5.4 0.5.0 (2026-12-13)
+- Tray, Bluetooth, network, sound, clock and bell always sit at the far end of the bar; only Start and Windows lead (old bar.conf files with icons before start are fixed on load).
+- KDE-like tray chevron is always shown; the flyout says "No hidden icons" when empty and has a "Manage icons" row.
+- Papirus ships as a dependency (papirus-icon-theme, official extra); default icon theme falls back to Papirus-Dark, then Papirus. icon_theme in xde.conf and kdeglobals still win.
