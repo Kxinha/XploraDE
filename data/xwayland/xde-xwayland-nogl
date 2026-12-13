@@ -1,0 +1,4 @@
+#!/bin/sh
+# Xwayland without glamor: used only when the compositor itself renders with
+# pixman (no hardware GL), where glamor would mean llvmpipe (~20 MB more).
+exec Xwayland -glamor off "$@"

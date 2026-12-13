@@ -38,20 +38,20 @@ struct xde_toplevel *game_fullscreen_on(struct xde_server *server, struct wlr_ou
 	struct xde_toplevel *t;
 	wl_list_for_each(t, &server->toplevels, link) /* front to back */
 		if (t->fullscreen && t->fs_output == out && !t->minimized &&
-				t->xdg_toplevel->base->surface->mapped)
+				tl_surface(t)->mapped)
 			return t;
 	return NULL;
 }
 
 void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out) {
 	struct xde_server *server = t->server;
-	if (!t->xdg_toplevel->base->initialized) return;
+	if (!tl_ready(t)) return;
 	if (on == t->fullscreen) {
-		wlr_xdg_surface_schedule_configure(t->xdg_toplevel->base);
+		tl_schedule(t);
 		return;
 	}
 	if (on) {
-		struct wlr_box *g = &t->xdg_toplevel->base->geometry;
+		struct wlr_box *g = tl_geo(t);
 		t->fs_saved = (struct wlr_box){ t->scene_tree->node.x, t->scene_tree->node.y,
 			g->width, g->height + (t->ssd ? XDE_TITLE_H : 0) };
 		if (!out) out = wlr_output_layout_output_at(server->output_layout,
@@ -64,8 +64,8 @@ void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out)
 		t->fullscreen = true;
 		t->fs_output = out;
 		wlr_scene_node_reparent(&t->scene_tree->node, server->fs_tree);
-		wlr_scene_node_set_position(&t->scene_tree->node, ob.x, ob.y);
-		wlr_xdg_toplevel_set_size(t->xdg_toplevel, ob.width, ob.height);
+		tl_move(t, ob.x, ob.y);
+		tl_set_size(t, ob.width, ob.height);
 	} else {
 		t->fullscreen = false;
 		struct wlr_output *was = t->fs_output;
@@ -75,23 +75,23 @@ void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out)
 			struct xde_output *xo;
 			wl_list_for_each(xo, &server->outputs, link)
 				if (xo->wlr_output == was) {
-					wlr_scene_node_set_position(&t->scene_tree->node, xo->usable.x, xo->usable.y);
-					wlr_xdg_toplevel_set_size(t->xdg_toplevel, xo->usable.width,
+					tl_move(t, xo->usable.x, xo->usable.y);
+					tl_set_size(t, xo->usable.width,
 						xo->usable.height - (t->ssd ? XDE_TITLE_H : 0));
 				}
 		} else if (t->fs_saved.width <= 0) { /* went fullscreen before mapping */
 			struct wlr_box ob = {0};
 			if (was) wlr_output_layout_get_box(server->output_layout, was, &ob);
-			wlr_scene_node_set_position(&t->scene_tree->node, ob.x + ob.width / 4, ob.y + ob.height / 4);
-			wlr_xdg_toplevel_set_size(t->xdg_toplevel, 0, 0);
+			tl_move(t, ob.x + ob.width / 4, ob.y + ob.height / 4);
+			tl_set_size(t, 0, 0);
 		} else {
-			wlr_scene_node_set_position(&t->scene_tree->node, t->fs_saved.x, t->fs_saved.y);
-			wlr_xdg_toplevel_set_size(t->xdg_toplevel, t->fs_saved.width,
+			tl_move(t, t->fs_saved.x, t->fs_saved.y);
+			tl_set_size(t, t->fs_saved.width,
 				t->fs_saved.height - (t->ssd ? XDE_TITLE_H : 0));
 		}
 		if (was) wlr_output_schedule_frame(was);
 	}
-	wlr_xdg_toplevel_set_fullscreen(t->xdg_toplevel, t->fullscreen);
+	tl_set_fullscreen(t, t->fullscreen);
 	if (t->ftl) wlr_foreign_toplevel_handle_v1_set_fullscreen(t->ftl, t->fullscreen);
 	t->title_w = -1;
 	deco_update(t);
@@ -101,7 +101,7 @@ void game_output_frame(struct xde_output *output) {
 	struct xde_server *server = output->server;
 	struct wlr_output *wo = output->wlr_output;
 	struct wlr_scene_output *so = wlr_scene_get_scene_output(server->scene, wo);
-	if (!so) return;
+	if (!so || !wo->enabled || !wlr_output_layout_get(server->output_layout, wo)) return;
 
 	struct xde_toplevel *fs = server->locked ? NULL : game_fullscreen_on(server, wo);
 	bool want_vrr = !output->vrr_failed &&
@@ -112,13 +112,14 @@ void game_output_frame(struct xde_output *output) {
 
 	bool tear = fs && server->tear_mode &&
 		wlr_tearing_control_manager_v1_surface_hint_from_surface(server->tearing_mgr,
-			fs->xdg_toplevel->base->surface) == WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC;
+			tl_surface(fs)) == WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC;
 
 	if (!vrr_change && !wlr_scene_output_needs_frame(so)) goto done;
 
 	struct wlr_output_state st;
 	wlr_output_state_init(&st);
-	if (!wlr_scene_output_build_state(so, &st, NULL)) {
+	if (!(output->copy ? output_copy_frame(output, so, &st) :
+			wlr_scene_output_build_state(so, &st, NULL))) {
 		wlr_output_state_finish(&st);
 		goto done;
 	}

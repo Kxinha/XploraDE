@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Configurações
-Comment=Temas, telas, papel de parede, som, rede e Bluetooth
+Name=Settings
+Comment=Themes, displays, background, sound, network and Bluetooth
 Exec=xde-settings
 Icon=preferences-system
 Categories=Settings;
+OnlyShowIn=XploraDE;

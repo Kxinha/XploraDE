@@ -24,6 +24,8 @@
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "wlr-output-management-unstable-v1-client-protocol.h"
+#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+#include <sys/timerfd.h>
 #include "../common/paint.h"
 #include "../common/themefile.h"
 #include "../common/image.h"
@@ -37,9 +39,9 @@
 
 enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, NPAGES };
 static const char *page_names[NPAGES] = {
-	"Sistema", "Bluetooth e dispositivos", "Rede e Internet", "Personalização", "Som" };
+	"System", "Bluetooth & devices", "Network & internet", "Personalization", "Sound" };
 static const char *page_titles[NPAGES] = {
-	"Tela", "Bluetooth e dispositivos", "Rede e Internet", "Personalização", "Som" };
+	"Display", "Bluetooth & devices", "Network & internet", "Personalization", "Sound" };
 
 #define NAV_W 288
 #define MAXHIT 256
@@ -55,7 +57,7 @@ enum {
 	H_THEME = 200,       /* +i */
 	H_WALL = 300,        /* +i, 299 none */
 	H_HEAD = 400,        /* +i: pick monitor in the diagram */
-	H_MODE_PREV = 420, H_MODE_NEXT, H_SCALE = 430 /* +k */, H_ENABLE = 440, H_APPLY = 441,
+	H_MODE_PREV = 420, H_MODE_NEXT, H_SCALE = 430 /* +k */, H_ENABLE = 440, H_APPLY = 441, H_IDENTIFY = 442, H_ROTATE,
 	H_BT_SWITCH = 500, H_BT_DEV = 510,   /* +i */
 	H_WIFI_SWITCH = 600, H_AP = 610 /* +i */, H_VPN = 650 /* +i */, H_PW = 670, H_PW_GO = 671,
 	H_SLIDER = 700, H_MUTE = 701, H_SINK = 710, /* +i */
@@ -66,16 +68,17 @@ struct buf { struct wl_buffer *wl; uint32_t *px; size_t size; int w, h; bool bus
 struct mode { struct zwlr_output_mode_v1 *m; int w, h, refresh; bool preferred; };
 struct head {
 	struct zwlr_output_head_v1 *h;
-	char name[32], desc[128];
+	char name[32], desc[128], make[64], model[64];
 	bool enabled;
 	int x, y;
 	double scale;
 	struct mode modes[MAXMODE];
 	int nmodes, cur;
-	/* what the user picked, applied with "Aplicar" */
+	/* what the user picked, applied with "Apply" */
 	int sel_mode;
 	double sel_scale;
 	bool sel_enabled;
+	int transform, sel_transform, px, py;
 };
 struct thumb { char path[512]; uint32_t *px; };
 
@@ -120,7 +123,16 @@ static struct {
 	/* Tela */
 	struct head heads[MAXHEAD];
 	int nheads, sel_head;
+	bool moving_head;
+	double diagram_scale, drag_x, drag_y;
+	int orig_x, orig_y;
 	char status[96];
+	/* Identify: wl_outputs by connector name + one overlay per monitor */
+	struct zwlr_layer_shell_v1 *ls;
+	struct { struct wl_output *o; uint32_t gname; char name[32];
+		struct wl_surface *surf; struct zwlr_layer_surface_v1 *lsurf; struct buf buf; } idf[MAXHEAD];
+	int nidf, idfd;
+	struct fcft_font *font_huge;
 	/* Rede: password field under one network */
 	int pw_ap;
 	char pw[128];
@@ -348,15 +360,15 @@ static void draw_theme_card(struct canvas *c, int x, int y, int i) {
 	paint_fill(c, x, y + h - 16, w, 8, premul(t->bar_bg, 1));
 	paint_rrect(c, x + w / 2 - 5, y + h - 12, 10, 8, 2, t->accent);
 	hit(x, y, w, h, H_THEME + i);
-	const char *label = i == 0 ? "Windows claro" : i == 1 ? "Windows escuro" : "Dark";
+	const char *label = i == 0 ? "Windows light" : i == 1 ? "Windows dark" : "Dark";
 	text(c, S.font, label, x, y + h + 16, x + w, me->bar_fg);
 }
 
 static int page_perso(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
 	card(c, x0, y, cw, 212);
-	text(c, S.font_semi, "Tema", x0 + 20, y + 26, x0 + cw, t->bar_fg);
-	text(c, S.font_small, "Cores das janelas, da barra e dos menus", x0 + 20, y + 46, x0 + cw, t->bar_fg2);
+	text(c, S.font_semi, "Theme", x0 + 20, y + 26, x0 + cw, t->bar_fg);
+	text(c, S.font_small, "Colors of windows, taskbar and menus", x0 + 20, y + 46, x0 + cw, t->bar_fg2);
 	for (int i = 0; i < 3; i++) draw_theme_card(c, x0 + 20 + i * 200, y + 62, i);
 	y += 212 + 12;
 	load_thumbs();
@@ -365,9 +377,9 @@ static int page_perso(struct canvas *c, int x0, int y, int cw) {
 	int n = S.nthumbs + 1, rows = (n + cols - 1) / cols;
 	int ch = 72 + rows * (TH_H + 12) + 8;
 	card(c, x0, y, cw, ch);
-	text(c, S.font_semi, "Papel de parede", x0 + 20, y + 26, x0 + cw, t->bar_fg);
-	text(c, S.font_small, S.nthumbs ? "Imagens de Imagens e /usr/share/backgrounds" :
-		"Coloque imagens em Imagens ou /usr/share/backgrounds", x0 + 20, y + 46, x0 + cw, t->bar_fg2);
+	text(c, S.font_semi, "Background", x0 + 20, y + 26, x0 + cw, t->bar_fg);
+	text(c, S.font_small, S.nthumbs ? "Images from Pictures and /usr/share/backgrounds" :
+		"Put images in Pictures or /usr/share/backgrounds", x0 + 20, y + 46, x0 + cw, t->bar_fg2);
 	for (int i = 0; i < n; i++) {
 		int tx = x0 + 20 + (i % cols) * (TH_W + 12), ty = y + 64 + (i / cols) * (TH_H + 12);
 		bool none = i == 0;
@@ -378,7 +390,7 @@ static int page_perso(struct canvas *c, int x0, int y, int cw) {
 		else if (S.hover == id) paint_rrect(c, tx - 2, ty - 2, TH_W + 4, TH_H + 4, 6, t->bar_fg2);
 		if (none || !th->px) {
 			paint_rrect(c, tx, ty, TH_W, TH_H, 4, t->desktop);
-			const char *l = none ? "Cor sólida" : "?";
+			const char *l = none ? "Solid color" : "?";
 			int lw = paint_text_width(S.font, l);
 			text(c, S.font, l, tx + (TH_W - lw) / 2, ty + TH_H / 2, tx + TH_W, t->bar_fg);
 		} else {
@@ -399,6 +411,80 @@ static void head_reset_sel(struct head *h) {
 	h->sel_mode = h->cur;
 	h->sel_scale = h->scale;
 	h->sel_enabled = h->enabled;
+	h->sel_transform = h->transform;
+	h->px = h->x;
+	h->py = h->y;
+	if (h->sel_mode < 0 && h->nmodes) {
+		h->sel_mode = 0;
+		for (int i = 0; i < h->nmodes; i++) if (h->modes[i].preferred) h->sel_mode = i;
+	}
+}
+
+static int extent(const struct head *h, bool vertical) {
+	bool height = vertical ^ (h->sel_transform & 1);
+	const struct mode *m = h->sel_mode >= 0 ? &h->modes[h->sel_mode] : NULL;
+	int pixels = height ? (m ? m->h : 1080) : (m ? m->w : 1920);
+	return fmax(1, pixels / h->sel_scale);
+}
+
+/* Build a connected desktop. Place the dragged tile last so it snaps to an
+ * exposed edge, never on top of another monitor. Keep existing offsets when
+ * they still fit, including vertical stacks and staggered rows. */
+static void arrange_heads(int dragged) {
+	bool placed[MAXHEAD] = {0};
+	int count = 0;
+	for (int i = 0; i < S.nheads; i++) if (S.heads[i].sel_enabled) count++;
+	for (int n = 0; n < count; n++) {
+		double best = HUGE_VAL;
+		int pick = -1, bx = 0, by = 0;
+		for (int i = 0; i < S.nheads; i++) {
+			struct head *h = &S.heads[i];
+			if (placed[i] || !h->sel_enabled || (i == dragged && n + 1 < count)) continue;
+			if (!n) { pick = i; bx = h->px; by = h->py; break; }
+			int w = extent(h, false), ht = extent(h, true);
+			for (int j = 0; j < S.nheads; j++) {
+				if (!placed[j]) continue;
+				struct head *a = &S.heads[j];
+				int l = a->px, t = a->py, r = l + extent(a, false), b = t + extent(a, true);
+				int xs[] = { l, r - w, (l + r - w) / 2, h->px };
+				int ys[] = { t, b - ht, (t + b - ht) / 2, h->py };
+				for (int side = 0; side < 4; side++) for (int k = 0; k < 4; k++) {
+					int x = side < 2 ? (side ? r : l - w) : xs[k];
+					int y = side < 2 ? ys[k] : (side == 2 ? t - ht : b);
+					if (side < 2 ? (y >= b || y + ht <= t) : (x >= r || x + w <= l)) continue;
+					double dx = x - h->px, dy = y - h->py;
+					double score = dx * dx + dy * dy;
+					if (k == 3 && i == dragged) score += 6400;
+					if (score >= best) continue;
+					bool clash = false;
+					for (int m = 0; m < S.nheads; m++) if (placed[m]) {
+						struct head *o = &S.heads[m];
+						if (x < o->px + extent(o, false) && x + w > o->px &&
+								y < o->py + extent(o, true) && y + ht > o->py) clash = true;
+					}
+					if (!clash) { pick = i; bx = x; by = y; best = score; }
+				}
+			}
+		}
+		if (pick < 0) return;
+		placed[pick] = true;
+		S.heads[pick].px = bx;
+		S.heads[pick].py = by;
+	}
+	int left = INT32_MAX, top = INT32_MAX, right = INT32_MIN;
+	for (int i = 0; i < S.nheads; i++) if (placed[i]) {
+		struct head *h = &S.heads[i];
+		left = fmin(left, h->px);
+		top = fmin(top, h->py);
+		right = fmax(right, h->px + extent(h, false));
+	}
+	if (!count) left = top = right = 0;
+	for (int i = 0; i < S.nheads; i++) {
+		struct head *h = &S.heads[i];
+		if (!placed[i]) { h->px = right; h->py = top; right += extent(h, false); }
+		h->px -= left;
+		h->py -= top;
+	}
 }
 
 static const double scales[] = { 1.0, 1.25, 1.5, 1.75, 2.0 };
@@ -407,30 +493,33 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
 	if (!S.outmgr || !S.nheads) {
 		card(c, x0, y, cw, 64);
-		text(c, S.font, "O compositor não informou nenhuma tela.", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
+		text(c, S.font, "The compositor reported no displays.", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
 		return y + 64;
 	}
 	/* diagram: monitors as numbered tiles at their real arrangement */
 	int minx = 1 << 30, miny = 1 << 30, maxx = -(1 << 30), maxy = -(1 << 30);
 	for (int i = 0; i < S.nheads; i++) {
 		struct head *h = &S.heads[i];
-		struct mode *m = h->sel_mode >= 0 ? &h->modes[h->sel_mode] : NULL;
-		int w = m ? (int)(m->w / h->sel_scale) : 1920, hh = m ? (int)(m->h / h->sel_scale) : 1080;
-		if (h->x < minx) minx = h->x;
-		if (h->y < miny) miny = h->y;
-		if (h->x + w > maxx) maxx = h->x + w;
-		if (h->y + hh > maxy) maxy = h->y + hh;
+		int w = extent(h, false), hh = extent(h, true);
+		if (h->px < minx) minx = h->px;
+		if (h->py < miny) miny = h->py;
+		if (h->px + w > maxx) maxx = h->px + w;
+		if (h->py + hh > maxy) maxy = h->py + hh;
 	}
-	int dh = 200;
+	int dh = S.h >= 600 ? 200 : S.h - 400;
 	card(c, x0, y, cw, dh);
-	double k = fmin((cw - 80.0) / fmax(1, maxx - minx), (dh - 50.0) / fmax(1, maxy - miny));
-	int ox = x0 + (cw - (int)((maxx - minx) * k)) / 2, oy = y + 25;
+	/* leave the right side free for the Identify button */
+	double k = fmin((cw - 156.0) / fmax(1, maxx - minx), (dh - 36.0) / fmax(1, maxy - miny));
+	if (!S.moving_head) S.diagram_scale = k;
+	int ox = x0 + (cw - 120 - (int)((maxx - minx) * k)) / 2, oy = y + 8 + (dh - 36 - (int)((maxy - miny) * k)) / 2;
+	text(c, S.font_small, "Drag displays to arrange", x0 + 16, y + dh - 16, x0 + cw - 114, t->bar_fg2);
 	for (int i = 0; i < S.nheads; i++) {
 		struct head *h = &S.heads[i];
-		struct mode *m = h->sel_mode >= 0 ? &h->modes[h->sel_mode] : NULL;
-		int w = m ? (int)(m->w / h->sel_scale) : 1920, hh = m ? (int)(m->h / h->sel_scale) : 1080;
-		int rx = ox + (int)((h->x - minx) * k) + 3, ry = oy + (int)((h->y - miny) * k) + 3;
+		int w = extent(h, false), hh = extent(h, true);
+		int rx = ox + (int)((h->px - minx) * k) + 3, ry = oy + (int)((h->py - miny) * k) + 3;
 		int rw = (int)(w * k) - 6, rh = (int)(hh * k) - 6;
+		if (rw < 6) rw = 6;
+		if (rh < 6) rh = 6;
 		bool sel = i == S.sel_head;
 		if (sel) paint_rrect(c, rx - 2, ry - 2, rw + 4, rh + 4, 6, t->accent);
 		paint_rrect(c, rx, ry, rw, rh, 4, h->sel_enabled ? t->bar_fg2 : t->menu_field_border);
@@ -438,30 +527,61 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 		char num[8];
 		snprintf(num, sizeof(num), "%d", i + 1);
 		int nw = paint_text_width(S.font_title, num);
-		text(c, S.font_title, num, rx + (rw - nw) / 2, ry + rh / 2, rx + rw, t->bar_fg);
+		bool roomy = rh >= 56 && rw > 52;
+		text(c, S.font_title, num, rx + (rw - nw) / 2, ry + rh / 2 + (roomy ? 2 : 10), rx + rw, t->bar_fg);
+		if (roomy) {
+			/* connector under the number: tells HDMI-A-1 from DP-2 at a glance */
+			int cw2 = paint_text_width(S.font_small, h->name);
+			text(c, S.font_small, h->name, rx + (rw - (cw2 < rw - 8 ? cw2 : rw - 8)) / 2, ry + rh / 2 + 22, rx + rw - 4, t->bar_fg2);
+		}
 		hit(rx, ry, rw, rh, H_HEAD + i);
+	}
+	/* Identify: big numbers on every monitor for 3 s, like Windows */
+	{
+		int bw = 96, bx = x0 + cw - bw - 12, by = y + dh - 40;
+		paint_rrect(c, bx, by, bw, 30, 4, t->menu_field_border);
+		paint_rrect(c, bx + 1, by + 1, bw - 2, 28, 3, S.hover == H_IDENTIFY ? t->menu_sel : t->menu_bg);
+		int iw = paint_text_width(S.font, "Identify");
+		text(c, S.font, "Identify", bx + (bw - iw) / 2, by + 15, bx + bw, t->bar_fg);
+		hit(bx, by, bw, 30, H_IDENTIFY);
 	}
 	y += dh + 12;
 	struct head *h = &S.heads[S.sel_head];
-	char line[192];
-	snprintf(line, sizeof(line), "Tela %d: %s", S.sel_head + 1, h->desc[0] ? h->desc : h->name);
+	char line[256], who[160];
+	if (h->make[0] || h->model[0])
+		snprintf(who, sizeof(who), "%s%s%s", h->make, h->make[0] && h->model[0] ? " " : "", h->model);
+	else snprintf(who, sizeof(who), "%s", h->desc[0] ? h->desc : h->name);
+	snprintf(line, sizeof(line), "Display %d: %s", S.sel_head + 1, who);
 	text(c, S.font_semi, line, x0 + 4, y + 14, x0 + cw, t->bar_fg);
-	y += 32;
+	{
+		struct mode *cm = h->cur >= 0 ? &h->modes[h->cur] : NULL;
+		char sub[160];
+		char hz[24] = "";
+		if (cm && cm->refresh > 0) snprintf(hz, sizeof(hz), "  ·  %.0f Hz", cm->refresh / 1000.0);
+		if (cm) snprintf(sub, sizeof(sub), "Connected to %s  ·  %d × %d%s%s", h->name, cm->w, cm->h,
+			hz, h->sel_enabled ? "" : "  ·  Off");
+		else snprintf(sub, sizeof(sub), "Connected to %s%s", h->name, h->enabled ? "" : "  ·  Off");
+		text(c, S.font_small, sub, x0 + 4, y + 34, x0 + cw, t->bar_fg2);
+	}
+	y += 52;
 	/* rows: use this display, resolution, scale */
 	int rh = 64;
 	card(c, x0, y, cw, rh * 3);
-	text(c, S.font, "Usar esta tela", x0 + 20, y + rh / 2, x0 + cw, t->bar_fg);
+	text(c, S.font, "Use this display", x0 + 20, y + rh / 2, x0 + cw, t->bar_fg);
+	static const char *orient[] = { "Landscape  0°", "Portrait  90°", "Landscape  180°", "Portrait  270°" };
+	if (cw >= 540) text(c, S.font_small, "Orientation", x0 + cw - 332, y + 32, x0 + cw - 242, t->bar_fg2);
+	button(c, x0 + cw - 236, y + 16, 150, orient[h->sel_transform & 3], false, H_ROTATE);
 	toggle(c, x0 + cw - 60, y + rh / 2 - 10, h->sel_enabled, S.hover == H_ENABLE);
 	hit(x0 + cw - 64, y + rh / 2 - 14, 48, 28, H_ENABLE);
 	paint_fill(c, x0 + 1, y + rh, cw - 2, 1, premul(t->menu_field_border, 1));
 	int ry = y + rh;
-	text(c, S.font, "Resolução da tela", x0 + 20, ry + rh / 2, x0 + cw, t->bar_fg);
+	text(c, S.font, "Display resolution", x0 + 20, ry + rh / 2, x0 + cw, t->bar_fg);
 	if (h->sel_mode >= 0) {
 		struct mode *m = &h->modes[h->sel_mode];
 		if (m->refresh > 0)
 			snprintf(line, sizeof(line), "%d × %d  %.0f Hz%s", m->w, m->h, m->refresh / 1000.0,
-				m->preferred ? " (Recomendado)" : "");
-		else snprintf(line, sizeof(line), "%d × %d%s", m->w, m->h, m->preferred ? " (Recomendado)" : "");
+				m->preferred ? " (Recommended)" : "");
+		else snprintf(line, sizeof(line), "%d × %d%s", m->w, m->h, m->preferred ? " (Recommended)" : "");
 		int bx = x0 + cw - 20 - 260;
 		paint_rrect(c, bx, ry + 16, 260, 32, 4, t->menu_field_border);
 		paint_rrect(c, bx + 1, ry + 17, 258, 30, 3, t->menu_bg);
@@ -479,7 +599,7 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 	}
 	paint_fill(c, x0 + 1, ry + rh, cw - 2, 1, premul(t->menu_field_border, 1));
 	ry += rh;
-	text(c, S.font, "Escala", x0 + 20, ry + rh / 2, x0 + cw, t->bar_fg);
+	text(c, S.font, "Scale", x0 + 20, ry + rh / 2, x0 + cw, t->bar_fg);
 	int sx = x0 + cw - 20 - 5 * 64;
 	for (int s = 0; s < 5; s++) {
 		bool on = fabs(h->sel_scale - scales[s]) < 0.01;
@@ -494,7 +614,7 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 		hit(bx, ry + 16, 60, 32, H_SCALE + s);
 	}
 	y += rh * 3 + 16;
-	button(c, x0 + cw - 120, y, 120, "Aplicar", true, H_APPLY);
+	button(c, x0 + cw - 120, y, 120, "Apply", true, H_APPLY);
 	if (S.status[0]) text(c, S.font, S.status, x0 + 4, y + 16, x0 + cw - 140, t->bar_fg2);
 	return y + 32;
 }
@@ -537,7 +657,9 @@ static void h_cur(void *d, struct zwlr_output_head_v1 *h, struct zwlr_output_mod
 static void h_pos(void *d, struct zwlr_output_head_v1 *h, int32_t px, int32_t py) {
 	struct head *x = head_of(h); if (x) { x->x = px; x->y = py; }
 }
-static void h_tr(void *d, struct zwlr_output_head_v1 *h, int32_t t) {}
+static void h_tr(void *d, struct zwlr_output_head_v1 *h, int32_t t) {
+	struct head *x = head_of(h); if (x) x->transform = t;
+}
 static void h_scale(void *d, struct zwlr_output_head_v1 *h, wl_fixed_t s) {
 	struct head *x = head_of(h); if (x) x->scale = wl_fixed_to_double(s);
 }
@@ -555,13 +677,19 @@ static void h_fin(void *d, struct zwlr_output_head_v1 *h) {
 			wl_proxy_set_user_data((struct wl_proxy *)S.heads[j].modes[k].m, &S.heads[j].modes[k]);
 	if (S.sel_head >= S.nheads) S.sel_head = S.nheads ? S.nheads - 1 : 0;
 }
-static void h_make(void *d, struct zwlr_output_head_v1 *h, const char *s) {}
+static void h_make(void *d, struct zwlr_output_head_v1 *h, const char *s) {
+	struct head *x = head_of(h); if (x) snprintf(x->make, sizeof(x->make), "%s", s);
+}
+static void h_model(void *d, struct zwlr_output_head_v1 *h, const char *s) {
+	struct head *x = head_of(h); if (x) snprintf(x->model, sizeof(x->model), "%s", s);
+}
+static void h_serial(void *d, struct zwlr_output_head_v1 *h, const char *s) {}
 static void h_sync(void *d, struct zwlr_output_head_v1 *h, uint32_t s) {}
 static const struct zwlr_output_head_v1_listener head_l = {
 	.name = h_name, .description = h_desc, .physical_size = h_phys, .mode = h_mode,
 	.enabled = h_enabled, .current_mode = h_cur, .position = h_pos, .transform = h_tr,
-	.scale = h_scale, .finished = h_fin, .make = h_make, .model = h_make,
-	.serial_number = h_make, .adaptive_sync = h_sync,
+	.scale = h_scale, .finished = h_fin, .make = h_make, .model = h_model,
+	.serial_number = h_serial, .adaptive_sync = h_sync,
 };
 static void om_head(void *d, struct zwlr_output_manager_v1 *m, struct zwlr_output_head_v1 *h) {
 	if (S.nheads == MAXHEAD) { zwlr_output_head_v1_destroy(h); return; }
@@ -572,6 +700,7 @@ static void om_head(void *d, struct zwlr_output_manager_v1 *m, struct zwlr_outpu
 static void redraw(void);
 static void om_done(void *d, struct zwlr_output_manager_v1 *m, uint32_t serial) {
 	S.out_serial = serial;
+	S.moving_head = false;
 	for (int i = 1; i < S.nheads; i++)
 		for (int j = i; j > 0 && strcmp(S.heads[j].name, S.heads[j - 1].name) < 0; j--) {
 			struct head tmp = S.heads[j]; S.heads[j] = S.heads[j - 1]; S.heads[j - 1] = tmp;
@@ -580,24 +709,26 @@ static void om_done(void *d, struct zwlr_output_manager_v1 *m, uint32_t serial) 
 		for (int k = 0; k < S.heads[j].nmodes; k++)
 			wl_proxy_set_user_data((struct wl_proxy *)S.heads[j].modes[k].m, &S.heads[j].modes[k]);
 	for (int i = 0; i < S.nheads; i++) head_reset_sel(&S.heads[i]);
+	arrange_heads(-1);
 	redraw();
 }
 static void om_fin(void *d, struct zwlr_output_manager_v1 *m) {}
 static const struct zwlr_output_manager_v1_listener om_l = { .head = om_head, .done = om_done, .finished = om_fin };
 
 static void cfg_ok(void *d, struct zwlr_output_configuration_v1 *c) {
-	snprintf(S.status, sizeof(S.status), "Configuração de tela aplicada");
+	snprintf(S.status, sizeof(S.status), "Display settings applied");
 	zwlr_output_configuration_v1_destroy(c);
 	redraw();
 }
 static void cfg_fail(void *d, struct zwlr_output_configuration_v1 *c) {
-	snprintf(S.status, sizeof(S.status), "Não foi possível aplicar essa configuração");
+	snprintf(S.status, sizeof(S.status), "Couldn't apply this configuration");
 	zwlr_output_configuration_v1_destroy(c);
 	for (int i = 0; i < S.nheads; i++) head_reset_sel(&S.heads[i]);
+	arrange_heads(-1);
 	redraw();
 }
 static void cfg_cancel(void *d, struct zwlr_output_configuration_v1 *c) {
-	snprintf(S.status, sizeof(S.status), "As telas mudaram, tente de novo");
+	snprintf(S.status, sizeof(S.status), "The displays changed, try again");
 	zwlr_output_configuration_v1_destroy(c);
 	redraw();
 }
@@ -606,27 +737,18 @@ static const struct zwlr_output_configuration_v1_listener cfg_l = {
 
 static void display_apply(void) {
 	if (!S.outmgr) return;
-	/* keep the left-to-right order, re-pack x so a resolution change never
-	 * leaves gaps or overlaps (Win11 does the same when you change one) */
-	int order[MAXHEAD];
-	for (int i = 0; i < S.nheads; i++) order[i] = i;
-	for (int i = 1; i < S.nheads; i++)
-		for (int j = i; j > 0 && S.heads[order[j]].x < S.heads[order[j - 1]].x; j--) {
-			int tmp = order[j]; order[j] = order[j - 1]; order[j - 1] = tmp;
-		}
+	arrange_heads(-1);
 	struct zwlr_output_configuration_v1 *cfg =
 		zwlr_output_manager_v1_create_configuration(S.outmgr, S.out_serial);
 	zwlr_output_configuration_v1_add_listener(cfg, &cfg_l, NULL);
-	int x = 0;
 	for (int k = 0; k < S.nheads; k++) {
-		struct head *h = &S.heads[order[k]];
+		struct head *h = &S.heads[k];
 		if (!h->sel_enabled) { zwlr_output_configuration_v1_disable_head(cfg, h->h); continue; }
 		struct zwlr_output_configuration_head_v1 *ch = zwlr_output_configuration_v1_enable_head(cfg, h->h);
 		if (h->sel_mode >= 0) zwlr_output_configuration_head_v1_set_mode(ch, h->modes[h->sel_mode].m);
 		zwlr_output_configuration_head_v1_set_scale(ch, wl_fixed_from_double(h->sel_scale));
-		zwlr_output_configuration_head_v1_set_position(ch, x, 0);
-		struct mode *m = h->sel_mode >= 0 ? &h->modes[h->sel_mode] : NULL;
-		x += m ? (int)ceil(m->w / h->sel_scale) : 1920;
+		zwlr_output_configuration_head_v1_set_transform(ch, h->sel_transform);
+		zwlr_output_configuration_head_v1_set_position(ch, h->px, h->py);
 	}
 	zwlr_output_configuration_v1_apply(cfg);
 	S.status[0] = 0;
@@ -645,24 +767,24 @@ static int page_bt(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
 	if (!bt_ok()) {
 		card(c, x0, y, cw, 64);
-		text(c, S.font, "Nenhum adaptador Bluetooth encontrado", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
+		text(c, S.font, "No Bluetooth adapter found", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
 		return y + 64;
 	}
 	card(c, x0, y, cw, 64);
 	glyph(c, P_BT, x0 + 20, y + 24, t->bar_fg);
 	text(c, S.font, "Bluetooth", x0 + 52, y + 24, x0 + cw, t->bar_fg);
-	text(c, S.font_small, bt_powered() ? (bt_discovering() ? "Visível e procurando dispositivos" : "Ativado") :
-		"Desativado", x0 + 52, y + 42, x0 + cw, t->bar_fg2);
+	text(c, S.font_small, bt_powered() ? (bt_discovering() ? "Discoverable and searching for devices" : "On") :
+		"Off", x0 + 52, y + 42, x0 + cw, t->bar_fg2);
 	toggle(c, x0 + cw - 60, y + 22, bt_powered(), S.hover == H_BT_SWITCH);
 	hit(x0 + cw - 64, y + 18, 48, 28, H_BT_SWITCH);
 	y += 64 + 24;
 	if (!bt_powered()) return y;
-	text(c, S.font_semi, "Dispositivos", x0 + 4, y, x0 + cw, t->bar_fg);
+	text(c, S.font_semi, "Devices", x0 + 4, y, x0 + cw, t->bar_fg);
 	y += 16;
 	int n = bt_ndev() < 8 ? bt_ndev() : 8;
 	if (!n) {
 		card(c, x0, y, cw, 64);
-		text(c, S.font, "Procurando dispositivos...", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
+		text(c, S.font, "Searching for devices...", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
 		return y + 64;
 	}
 	card(c, x0, y, cw, n * 64);
@@ -671,10 +793,10 @@ static int page_bt(struct canvas *c, int x0, int y, int cw) {
 		int cy = list_row(c, x0, y + i * 64, cw, H_BT_DEV + i, i == 0);
 		glyph(c, P_BT, x0 + 20, cy - 8, d->connected ? t->accent : t->bar_fg);
 		text(c, S.font, d->name, x0 + 52, cy - 8, x0 + cw - 180, t->bar_fg);
-		const char *st = d->busy ? (d->connected ? "Desconectando..." : d->paired ? "Conectando..." : "Pareando...") :
-			d->failed ? "Não foi possível conectar" : d->connected ? "Conectado" : d->paired ? "Pareado" : "Não pareado";
+		const char *st = d->busy ? (d->connected ? "Disconnecting..." : d->paired ? "Connecting..." : "Pairing...") :
+			d->failed ? "Couldn't connect" : d->connected ? "Connected" : d->paired ? "Paired" : "Not paired";
 		text(c, S.font_small, st, x0 + 52, cy + 10, x0 + cw - 180, t->bar_fg2);
-		const char *act = d->connected ? "Desconectar" : d->paired ? "Conectar" : "Parear";
+		const char *act = d->connected ? "Disconnect" : d->paired ? "Connect" : "Pair";
 		int aw = paint_text_width(S.font, act);
 		text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->accent);
 	}
@@ -699,14 +821,14 @@ static int page_net(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
 	if (!net_ok()) {
 		card(c, x0, y, cw, 64);
-		text(c, S.font, "NetworkManager não está rodando", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
+		text(c, S.font, "NetworkManager is not running", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
 		return y + 64;
 	}
 	card(c, x0, y, cw, 64);
 	glyph(c, P_NET, x0 + 20, y + 22, t->bar_fg);
 	text(c, S.font, net_has_wifi() ? "Wi-Fi" : "Ethernet", x0 + 52, y + 24, x0 + cw, t->bar_fg);
-	const char *st = net_kind() == NET_WIFI ? "Conectado" : net_kind() == NET_WIRED ? "Conectado por cabo" :
-		net_has_wifi() && !net_wifi_enabled() ? "Desativado" : "Sem conexão";
+	const char *st = net_kind() == NET_WIFI ? "Connected" : net_kind() == NET_WIRED ? "Connected by cable" :
+		net_has_wifi() && !net_wifi_enabled() ? "Off" : "Not connected";
 	text(c, S.font_small, st, x0 + 52, y + 42, x0 + cw, t->bar_fg2);
 	if (net_has_wifi()) {
 		toggle(c, x0 + cw - 60, y + 22, net_wifi_enabled(), S.hover == H_WIFI_SWITCH);
@@ -715,7 +837,7 @@ static int page_net(struct canvas *c, int x0, int y, int cw) {
 	y += 64 + 24;
 	int n = net_wifi_enabled() ? (net_naps() < 8 ? net_naps() : 8) : 0;
 	if (n) {
-		text(c, S.font_semi, "Redes disponíveis", x0 + 4, y, x0 + cw, t->bar_fg);
+		text(c, S.font_semi, "Available networks", x0 + 4, y, x0 + cw, t->bar_fg);
 		y += 16;
 		int extra = S.pw_ap >= 0 ? 56 : 0;
 		card(c, x0, y, cw, n * 64 + extra);
@@ -726,9 +848,9 @@ static int page_net(struct canvas *c, int x0, int y, int cw) {
 			wifi_glyph(c, x0 + 28, cy + 8, a->strength, t->bar_fg);
 			text(c, S.font, a->ssid, x0 + 52, cy - 8, x0 + cw - 160, t->bar_fg);
 			char sub[64];
-			snprintf(sub, sizeof(sub), "%s%s", a->active ? "Conectado, " : "", a->secure ? "Protegida" : "Aberta");
+			snprintf(sub, sizeof(sub), "%s%s", a->active ? "Connected, " : "", a->secure ? "Secured" : "Open");
 			text(c, S.font_small, sub, x0 + 52, cy + 10, x0 + cw - 160, t->bar_fg2);
-			const char *act = a->active ? "Desconectar" : "Conectar";
+			const char *act = a->active ? "Disconnect" : "Connect";
 			int aw = paint_text_width(S.font, act);
 			text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->accent);
 			ry += 64;
@@ -740,11 +862,11 @@ static int page_net(struct canvas *c, int x0, int y, int cw) {
 				size_t k = 0;
 				for (const char *p = S.pw; *p && k < 64; p++)
 					if (((unsigned char)*p & 0xc0) != 0x80) { strcat(dots, "\xe2\x80\xa2"); k++; }
-				int ex = text(c, S.font, k ? dots : "Senha de segurança de rede", x0 + 30, ry + 20,
+				int ex = text(c, S.font, k ? dots : "Network security key", x0 + 30, ry + 20,
 					x0 + 20 + fw - 8, k ? t->bar_fg : t->bar_fg2);
 				paint_fill(c, x0 + 30 + (k ? ex : 0) + 1, ry + 12, 1, 16, premul(t->bar_fg, 1));
 				hit(x0 + 20, ry + 4, fw, 32, H_PW);
-				button(c, x0 + cw - 20 - 116, ry + 4, 116, "Conectar", true, H_PW_GO);
+				button(c, x0 + cw - 20 - 116, ry + 4, 116, "Connect", true, H_PW_GO);
 				ry += 56;
 			}
 		}
@@ -770,10 +892,10 @@ static int page_sound(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
 	if (!audio_ok()) {
 		card(c, x0, y, cw, 64);
-		text(c, S.font, "Nenhuma saída de som (PipeWire parado)", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
+		text(c, S.font, "No sound output (PipeWire stopped)", x0 + 20, y + 32, x0 + cw, t->bar_fg2);
 		return y + 64;
 	}
-	text(c, S.font_semi, "Saída", x0 + 4, y, x0 + cw, t->bar_fg);
+	text(c, S.font_semi, "Output", x0 + 4, y, x0 + cw, t->bar_fg);
 	y += 16;
 	int n = audio_nsinks();
 	card(c, x0, y, cw, 64 + n * 64);
@@ -821,14 +943,14 @@ static void draw(void) {
 	S.nhits = 0;
 	paint_fill(&c, 0, 0, S.w, S.h, premul(t->menu_bg | 0xff000000, 1));
 	/* left nav: app title + pages */
-	text(&c, S.font_small, "Configurações", 20, 22, NAV_W, t->bar_fg2);
+	text(&c, S.font_small, "Settings", 20, 22, NAV_W, t->bar_fg2);
 	const char *user = getenv("USER");
 	paint_rrect(&c, 20, 44, 56, 56, 28, t->accent);
 	char ini[4] = { user && user[0] ? (char)(user[0] & ~0x20) : 'U', 0 };
 	int iw = paint_text_width(S.font_title, ini);
 	text(&c, S.font_title, ini, 48 - iw / 2, 72, 80, on_accent());
-	text(&c, S.font_semi, user ? user : "Usuário", 90, 64, NAV_W - 8, t->bar_fg);
-	text(&c, S.font_small, "Conta local", 90, 84, NAV_W - 8, t->bar_fg2);
+	text(&c, S.font_semi, user ? user : "User", 90, 64, NAV_W - 8, t->bar_fg);
+	text(&c, S.font_small, "Local account", 90, 84, NAV_W - 8, t->bar_fg2);
 	for (int p = 0; p < NPAGES; p++) {
 		int y = 124 + p * 40;
 		bool sel = p == S.page;
@@ -897,6 +1019,90 @@ static void wifi_connect_typed(void) {
 	redraw();
 }
 
+/* ---------- Identify ---------- */
+
+#define ID_W 200
+#define ID_H 200
+static void o_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp,
+	const char *mk, const char *md, int32_t tr) {}
+static void o_mode(void *d, struct wl_output *o, uint32_t f, int32_t w, int32_t h, int32_t r) {}
+static void o_done(void *d, struct wl_output *o) {}
+static void o_scale(void *d, struct wl_output *o, int32_t s) {}
+static void o_name(void *d, struct wl_output *o, const char *n) {
+	int i = (int)(intptr_t)d;
+	snprintf(S.idf[i].name, sizeof(S.idf[i].name), "%s", n);
+}
+static void o_desc(void *d, struct wl_output *o, const char *n) {}
+static const struct wl_output_listener out_l = {
+	.geometry = o_geom, .mode = o_mode, .done = o_done, .scale = o_scale, .name = o_name, .description = o_desc };
+
+static void identify_hide(void) {
+	for (int i = 0; i < S.nidf; i++) {
+		if (!S.idf[i].surf) continue;
+		zwlr_layer_surface_v1_destroy(S.idf[i].lsurf);
+		wl_surface_destroy(S.idf[i].surf);
+		if (S.idf[i].buf.wl) { wl_buffer_destroy(S.idf[i].buf.wl); munmap(S.idf[i].buf.px, S.idf[i].buf.size); }
+		S.idf[i].surf = NULL;
+		S.idf[i].lsurf = NULL;
+		memset(&S.idf[i].buf, 0, sizeof(S.idf[i].buf));
+	}
+}
+
+static void id_configure(void *d, struct zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h) {
+	int i = (int)(intptr_t)d;
+	zwlr_layer_surface_v1_ack_configure(ls, serial);
+	if (S.idf[i].buf.wl) return;
+	int num = 0;
+	for (int k = 0; k < S.nheads; k++) if (!strcmp(S.heads[k].name, S.idf[i].name)) num = k + 1;
+	size_t size = (size_t)ID_W * ID_H * 4;
+	int fd = memfd_create("xde-identify", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size) < 0) { if (fd >= 0) close(fd); return; }
+	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	struct wl_shm_pool *pool = wl_shm_create_pool(S.shm, fd, size);
+	S.idf[i].buf.wl = wl_shm_pool_create_buffer(pool, 0, ID_W, ID_H, ID_W * 4, WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	S.idf[i].buf.px = px;
+	S.idf[i].buf.size = size;
+	struct canvas c = { px, ID_W, ID_H };
+	memset(px, 0, size);
+	paint_rrect(&c, 0, 0, ID_W, ID_H, 12, premul(0xe0202020, 1));
+	paint_rrect(&c, 1, 1, ID_W - 2, ID_H - 2, 11, premul(0xf0303030, 1));
+	char n[16];
+	snprintf(n, sizeof(n), "%d", num);
+	int nw = paint_text_width(S.font_huge, n);
+	paint_text(&c, S.font_huge, n, (ID_W - nw) / 2, ID_H / 2 + (S.font_huge ? S.font_huge->ascent / 2 - 6 : 30), ID_W, 0xffffffff);
+	int cw = paint_text_width(S.font_small, S.idf[i].name);
+	paint_text(&c, S.font_small, S.idf[i].name, (ID_W - cw) / 2, ID_H - 16, ID_W, 0xc0ffffff);
+	wl_surface_attach(S.idf[i].surf, S.idf[i].buf.wl, 0, 0);
+	wl_surface_damage_buffer(S.idf[i].surf, 0, 0, ID_W, ID_H);
+	wl_surface_commit(S.idf[i].surf);
+}
+static void id_closed(void *d, struct zwlr_layer_surface_v1 *ls) {}
+static const struct zwlr_layer_surface_v1_listener id_l = { .configure = id_configure, .closed = id_closed };
+
+static void identify_show(void) {
+	if (!S.ls || !S.nidf) return;
+	identify_hide();
+	if (!S.font_huge) S.font_huge = paint_font(S.datadir, "pixelsize=120:weight=semibold");
+	for (int i = 0; i < S.nidf; i++) {
+		S.idf[i].surf = wl_compositor_create_surface(S.comp);
+		S.idf[i].lsurf = zwlr_layer_shell_v1_get_layer_surface(S.ls, S.idf[i].surf, S.idf[i].o,
+			ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "xde-identify");
+		zwlr_layer_surface_v1_add_listener(S.idf[i].lsurf, &id_l, (void *)(intptr_t)i);
+		zwlr_layer_surface_v1_set_size(S.idf[i].lsurf, ID_W, ID_H);
+		zwlr_layer_surface_v1_set_anchor(S.idf[i].lsurf, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+		zwlr_layer_surface_v1_set_margin(S.idf[i].lsurf, 0, 0, 48, 48);
+		/* clicks go through: the user can keep working while it shows */
+		struct wl_region *empty = wl_compositor_create_region(S.comp);
+		wl_surface_set_input_region(S.idf[i].surf, empty);
+		wl_region_destroy(empty);
+		wl_surface_commit(S.idf[i].surf);
+	}
+	struct itimerspec its = { .it_value = { 3, 0 } };
+	timerfd_settime(S.idfd, 0, &its, NULL);
+}
+
 static void click(int id) {
 	if (id >= H_NAV && id < H_NAV + NPAGES) set_page(id - H_NAV);
 	else if (id >= H_THEME && id < H_THEME + 3) {
@@ -906,13 +1112,23 @@ static void click(int id) {
 		const char *p = id == H_WALL - 1 ? "" : S.thumbs[id - H_WALL].path;
 		themefile_conf_set(S.conf, "wallpaper", p);
 		load_look();
-	} else if (id >= H_HEAD && id < H_HEAD + MAXHEAD) S.sel_head = id - H_HEAD;
+	} else if (id >= H_HEAD && id < H_HEAD + S.nheads) {
+		S.sel_head = id - H_HEAD;
+		struct head *h = &S.heads[S.sel_head];
+		S.moving_head = h->sel_enabled;
+		S.orig_x = h->px; S.orig_y = h->py;
+		S.drag_x = S.mx; S.drag_y = S.my;
+	} else if (id == H_ROTATE && S.nheads) {
+		struct head *h = &S.heads[S.sel_head];
+		h->sel_transform = (h->sel_transform + 1) % 4;
+	}
 	else if ((id == H_MODE_PREV || id == H_MODE_NEXT) && S.nheads) {
 		struct head *h = &S.heads[S.sel_head];
 		if (h->nmodes) h->sel_mode = (h->sel_mode + (id == H_MODE_NEXT ? 1 : h->nmodes - 1)) % h->nmodes;
 	} else if (id >= H_SCALE && id < H_SCALE + 5 && S.nheads) S.heads[S.sel_head].sel_scale = scales[id - H_SCALE];
 	else if (id == H_ENABLE && S.nheads) S.heads[S.sel_head].sel_enabled ^= 1;
 	else if (id == H_APPLY) display_apply();
+	else if (id == H_IDENTIFY) identify_show();
 	else if (id == H_BT_SWITCH) bt_set_powered(!bt_powered());
 	else if (id >= H_BT_DEV && id < H_BT_DEV + 8) bt_activate(id - H_BT_DEV);
 	else if (id == H_WIFI_SWITCH) net_set_wifi(!net_wifi_enabled());
@@ -927,6 +1143,10 @@ static void click(int id) {
 	else if (id == H_MUTE) audio_set_mute(!audio_muted());
 	else if (id == H_SLIDER) { S.dragging = true; slide(S.mx); }
 	else if (id >= H_SINK && id < H_SINK + 32) audio_set_default(id - H_SINK);
+	if ((id >= H_MODE_PREV && id <= H_ENABLE) || id == H_ROTATE) {
+		arrange_heads(-1);
+		S.status[0] = 0;
+	}
 	redraw();
 }
 
@@ -936,17 +1156,33 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface
 	S.mx = wl_fixed_to_double(x); S.my = wl_fixed_to_double(y);
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su) {
-	S.dragging = false;
+	S.dragging = S.moving_head = false;
 	if (S.hover != -1) { S.hover = -1; redraw(); }
 }
 static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
 	S.mx = wl_fixed_to_double(x); S.my = wl_fixed_to_double(y);
 	if (S.dragging) { slide(S.mx); return; }
+	if (S.moving_head && S.diagram_scale > 0) {
+		struct head *h = &S.heads[S.sel_head];
+		h->px = S.orig_x + lround((S.mx - S.drag_x) / S.diagram_scale);
+		h->py = S.orig_y + lround((S.my - S.drag_y) / S.diagram_scale);
+		redraw();
+		return;
+	}
 	int h = hit_at(S.mx, S.my);
 	if (h != S.hover) { S.hover = h; redraw(); }
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t st) {
-	if (st != WL_POINTER_BUTTON_STATE_PRESSED) { S.dragging = false; return; }
+	if (st != WL_POINTER_BUTTON_STATE_PRESSED) {
+		if (S.moving_head) {
+			S.moving_head = false;
+			if (fabs(S.mx - S.drag_x) + fabs(S.my - S.drag_y) >= 4) arrange_heads(S.sel_head);
+			else { S.heads[S.sel_head].px = S.orig_x; S.heads[S.sel_head].py = S.orig_y; }
+			redraw();
+		}
+		S.dragging = false;
+		return;
+	}
 	int h = hit_at(S.mx, S.my);
 	if (h >= 0) click(h);
 }
@@ -1047,12 +1283,30 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		xdg_wm_base_add_listener(S.wm, &wm_l, NULL);
 	} else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name))
 		S.decomgr = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
-	else if (!strcmp(iface, zwlr_output_manager_v1_interface.name)) {
+	else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name))
+		S.ls = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, 1);
+	else if (!strcmp(iface, wl_output_interface.name) && ver >= 4 && S.nidf < MAXHEAD) {
+		int i = S.nidf++;
+		memset(&S.idf[i], 0, sizeof(S.idf[i]));
+		S.idf[i].gname = name;
+		S.idf[i].o = wl_registry_bind(r, name, &wl_output_interface, 4);
+		wl_output_add_listener(S.idf[i].o, &out_l, (void *)(intptr_t)i);
+	} else if (!strcmp(iface, zwlr_output_manager_v1_interface.name)) {
 		S.outmgr = wl_registry_bind(r, name, &zwlr_output_manager_v1_interface, ver < 4 ? ver : 4);
 		zwlr_output_manager_v1_add_listener(S.outmgr, &om_l, NULL);
 	}
 }
-static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
+	for (int i = 0; i < S.nidf; i++) {
+		if (S.idf[i].gname != name) continue;
+		identify_hide();
+		wl_output_destroy(S.idf[i].o);
+		/* keep indexes stable for listeners: move the last one in and re-point it */
+		S.idf[i] = S.idf[--S.nidf];
+		if (i < S.nidf) wl_proxy_set_user_data((struct wl_proxy *)S.idf[i].o, (void *)(intptr_t)i);
+		return;
+	}
+}
 static const struct wl_registry_listener reg_l = { .global = reg_global, .global_remove = reg_remove };
 
 int main(int argc, char **argv) {
@@ -1066,8 +1320,10 @@ int main(int argc, char **argv) {
 		snprintf(S.theme_names[i], sizeof(S.theme_names[i]), "%s", names[i]);
 		themefile_load_name(&S.themes[i], S.datadir, names[i]);
 	}
-	for (int i = 1; i < argc; i++) { /* xde-settings [tela|bluetooth|rede|personalizacao|som] */
-		const char *k[NPAGES] = { "tela", "bluetooth", "rede", "personalizacao", "som" };
+	bool want_identify = false;
+	for (int i = 1; i < argc; i++) { /* xde-settings [display|bluetooth|network|personalization|sound|identify] */
+		if (!strcmp(argv[i], "identify")) want_identify = true;
+		const char *k[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound" };
 		for (int p = 0; p < NPAGES; p++) if (!strcmp(argv[i], k[p])) S.page = p;
 	}
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
@@ -1090,7 +1346,7 @@ int main(int argc, char **argv) {
 	xdg_surface_add_listener(S.xs, &xs_l, NULL);
 	S.tl = xdg_surface_get_toplevel(S.xs);
 	xdg_toplevel_add_listener(S.tl, &tl_l, NULL);
-	xdg_toplevel_set_title(S.tl, "Configurações");
+	xdg_toplevel_set_title(S.tl, "Settings");
 	xdg_toplevel_set_app_id(S.tl, "xde-settings");
 	xdg_toplevel_set_min_size(S.tl, 720, 480);
 	if (S.decomgr) {
@@ -1109,7 +1365,9 @@ int main(int argc, char **argv) {
 	/* watch xde.conf: theme changes made elsewhere repaint us too */
 	int ifd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
 	inotify_add_watch(ifd, S.confdir, IN_CLOSE_WRITE | IN_MOVED_TO);
-	struct pollfd fds[4];
+	S.idfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (want_identify) { wl_display_roundtrip(S.dpy); identify_show(); }
+	struct pollfd fds[5];
 	while (!S.closed) {
 		while (wl_display_prepare_read(S.dpy) != 0) wl_display_dispatch_pending(S.dpy);
 		wl_display_flush(S.dpy);
@@ -1117,7 +1375,8 @@ int main(int argc, char **argv) {
 		fds[1] = (struct pollfd){ .fd = ifd, .events = POLLIN };
 		net_pollfd(&fds[2]);
 		audio_pollfd(&fds[3]);
-		if (poll(fds, 4, -1) < 0) {
+		fds[4] = (struct pollfd){ .fd = S.idfd, .events = POLLIN };
+		if (poll(fds, 5, -1) < 0) {
 			wl_display_cancel_read(S.dpy);
 			if (errno == EINTR) continue;
 			break;
@@ -1135,6 +1394,7 @@ int main(int argc, char **argv) {
 		net_dispatch(&fds[2]);
 		bt_after_dispatch();
 		audio_dispatch(&fds[3]);
+		if (fds[4].revents & POLLIN) { uint64_t n; (void)!read(S.idfd, &n, sizeof(n)); identify_hide(); }
 	}
 	if (S.page == P_BT) bt_scan(false);
 	explicit_bzero(S.pw, sizeof(S.pw));

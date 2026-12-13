@@ -8,6 +8,7 @@
 #include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
 #include "../common/paint.h"
 #include "../common/themefile.h"
+#include "../common/icons.h"
 
 #define BAR_H 48
 #define TILE 40
@@ -17,7 +18,7 @@
 struct win {
 	struct zwlr_foreign_toplevel_handle_v1 *h;
 	char *title, *app_id;
-	bool activated, minimized, pending_activated, pending_minimized;
+	bool activated, minimized, pending_activated, pending_minimized, icon_changed;
 };
 
 struct buf {
@@ -36,6 +37,10 @@ struct bar_state {
 	struct wl_pointer *ptr;
 	struct zwlr_layer_shell_v1 *ls;
 	struct zwlr_foreign_toplevel_manager_v1 *ftl;
+	struct wp_viewporter *vp;
+	struct wl_subcompositor *subcomp;
+	struct wl_registry *reg;
+	struct wl_surface *kb_surf;  /* surface with our keyboard focus */
 	struct wl_surface *surf;
 	struct zwlr_layer_surface_v1 *lsurf;
 	struct buf bufs[2];
@@ -49,7 +54,8 @@ struct bar_state {
 	double px, py;
 	struct xde_theme theme;
 	struct fcft_font *font, *font_big;
-	char conf[512], confdir[512];
+	char conf[512], confdir[512], bar_conf[544];
+	struct wl_output *active_output;
 	const char *datadir;
 	char clock_l1[16], clock_l2[32];
 };
@@ -61,6 +67,8 @@ void shm_bufs_free(struct buf bufs[2]);
 uint32_t tile_color(const char *s);
 /* Rounded colored square with the first letter of name (until real icons). */
 void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name);
+/* Real icon (Icon= name, else looked up from the app id), letter tile as the last resort. */
+void draw_app_icon(struct canvas *c, int x, int y, int size, const char *app_id, const char *icon);
 
 /* Start menu (menu.c) */
 void menu_toggle(void);
@@ -72,6 +80,31 @@ void menu_leave(void);
 void menu_button(bool pressed);
 void menu_redraw(void);
 extern const struct wl_keyboard_listener menu_kbd_listener;
+
+/* Start menu pick mode: the chosen app goes to cb instead of launching. */
+void menu_pick(void (*cb)(const char *desktop_path, const char *name));
+/* Modifier state from the shared keyboard. */
+bool kb_ctrl(void);
+bool kb_shift(void);
+
+/* Desktop icons + right click menu (desktop.c) */
+#include <stdio.h>
+void desktop_init(void);
+void desktop_output_add(uint32_t name, struct wl_output *out);
+void desktop_output_remove(uint32_t name);
+bool desktop_owns(struct wl_surface *s);
+void desktop_enter(struct wl_surface *s, double x, double y);
+void desktop_leave(struct wl_surface *s);
+void desktop_motion(double x, double y);
+void desktop_button(uint32_t button, bool pressed, uint32_t time, bool ctrl, bool shift);
+bool desktop_kb_owns(struct wl_surface *s);
+void desktop_kb_enter(struct wl_surface *s);
+void desktop_kb_leave(struct wl_surface *s);
+void desktop_key(uint32_t sym, const char *utf8, bool ctrl);
+int desktop_fd(void);
+void desktop_dispatch(void);
+void desktop_redraw(void);
+void desktop_dump(FILE *f);
 
 /* Notifications (notify.c) */
 struct pollfd;
@@ -105,7 +138,28 @@ void qs_pollfd(struct pollfd *p);
 void qs_dispatch(struct pollfd *p);
 void qs_redraw(void);
 bool qs_key(uint32_t sym, const char *utf8);
-int qs_button_w(void);
+enum module { START, TASKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL, MODULES };
+enum { HIT_CLOCK = 1000, HIT_BELL, HIT_SOUND = 2000, HIT_NETWORK, HIT_BT, HIT_TRAY = 3000 };
+void qs_show(int part);
+int qs_part(void);
+enum panel_kind { PANEL_NONE, CALENDAR, HISTORY, CUSTOMIZE, ICONS };
+int panel_current(void);
+void panel_toggle(int kind);
+void panel_close(void);
+bool panel_owns(struct wl_surface *s);
+void panel_motion(double x, double y);
+void panel_button(bool pressed);
+void panel_scroll(double delta);
+void panel_redraw(void);
+void panel_dump(FILE *f);
+void panel_record(uint32_t id, const char *app, const char *title, const char *body);
+void panel_forget(uint32_t id);
+bool panel_unread(void);
+void notify_center(bool showing);
+void notify_dismiss(uint32_t id);
+extern int bar_order[MODULES];
+extern bool bar_hidden[MODULES], bar_left;
+void bar_save(void);
 void draw_net_glyph(struct canvas *c, float x, float y, uint32_t color);
 void draw_bt_glyph(struct canvas *c, float x, float y, uint32_t color);
 

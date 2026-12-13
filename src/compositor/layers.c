@@ -31,7 +31,7 @@ void layers_arrange(struct xde_output *output) {
 	}
 	bool changed = memcmp(&usable, &output->usable, sizeof(usable)) != 0;
 	output->usable = usable;
-	if (changed) xde_refit_maximized(output);
+	if (changed && !server->out_applying) xde_refit_maximized(output);
 }
 
 static void layer_map(struct wl_listener *l, void *data) {
@@ -49,6 +49,7 @@ static void layer_map(struct wl_listener *l, void *data) {
 
 static void layer_unmap(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, unmap);
+	if (ly->server->desktop_kb == ly->layer_surface->surface) ly->server->desktop_kb = NULL;
 	if (ly->server->layer_kb == ly->layer_surface->surface) xde_kb_restore(ly->server);
 	struct xde_output *o = output_for(ly->server, ly->layer_surface->output);
 	if (o) layers_arrange(o);
@@ -71,6 +72,7 @@ static void layer_commit(struct wl_listener *l, void *data) {
 
 static void layer_destroy(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, destroy);
+	if (ly->server->desktop_kb == ly->layer_surface->surface) ly->server->desktop_kb = NULL;
 	if (ly->server->layer_kb == ly->layer_surface->surface) xde_kb_restore(ly->server);
 	wl_list_remove(&ly->link);
 	wl_list_remove(&ly->map.link);

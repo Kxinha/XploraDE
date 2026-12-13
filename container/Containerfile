@@ -1,7 +1,7 @@
 FROM docker.io/library/archlinux:latest
 RUN pacman -Syu --noconfirm --needed base-devel meson ninja pkgconf git \
       wlroots0.20 wayland wayland-protocols pixman libxkbcommon libinput \
-      fcft tllist harfbuzz foot grim python procps-ng ttf-dejavu icewm xorg-server xf86-video-dummy xorg-xinit xterm xorg-xprop wtype libnotify pipewire wireplumber copyq network-manager-applet python-dbusmock xdg-desktop-portal python-gobject gst-plugin-pipewire gst-plugins-good \
+      fcft tllist harfbuzz foot grim python procps-ng ttf-dejavu icewm xorg-server xf86-video-dummy xorg-xinit xterm xorg-xprop xorg-xwayland wtype libnotify pipewire wireplumber copyq network-manager-applet python-dbusmock xdg-desktop-portal python-gobject gst-plugin-pipewire gst-plugins-good nanosvg papirus-icon-theme breeze-icons xdg-user-dirs \
  && pacman -Scc --noconfirm
 # lock screen tests: a user with the host uid (podman keep-id reuses it) and a known password
 RUN useradd -u 1000 -m tester && echo 'tester:senha123' | chpasswd \

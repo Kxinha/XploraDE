@@ -14,6 +14,9 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
+
+static struct zxdg_decoration_manager_v1 *deco;
 #include "tearing-control-v1-client-protocol.h"
 
 static struct wl_compositor *comp;
@@ -31,6 +34,8 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t n, const char *i
 	if (!strcmp(i, wl_compositor_interface.name)) comp = wl_registry_bind(r, n, &wl_compositor_interface, 4);
 	else if (!strcmp(i, wl_shm_interface.name)) shm = wl_registry_bind(r, n, &wl_shm_interface, 1);
 	else if (!strcmp(i, xdg_wm_base_interface.name)) wm = wl_registry_bind(r, n, &xdg_wm_base_interface, 1);
+	else if (!strcmp(i, zxdg_decoration_manager_v1_interface.name))
+		deco = wl_registry_bind(r, n, &zxdg_decoration_manager_v1_interface, 1);
 	else if (!strcmp(i, wp_tearing_control_manager_v1_interface.name))
 		tmgr = wl_registry_bind(r, n, &wp_tearing_control_manager_v1_interface, 1);
 }
@@ -120,6 +125,12 @@ int main(int argc, char **argv) {
 	xdg_toplevel_add_listener(tl, &tl_l, NULL);
 	xdg_toplevel_set_title(tl, title);
 	xdg_toplevel_set_app_id(tl, "xde-gameclient");
+	if (deco && getenv("TEST_CSD")) {
+		struct zxdg_toplevel_decoration_v1 *dec =
+			zxdg_decoration_manager_v1_get_toplevel_decoration(deco, tl);
+		zxdg_toplevel_decoration_v1_set_mode(dec, ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+		xdg_surface_set_window_geometry(xs, 16, 10, W - 32, H - 26);
+	}
 	if (!windowed) xdg_toplevel_set_fullscreen(tl, NULL);
 	wl_surface_commit(surf);
 	time_t end = seconds ? time(NULL) + seconds : 0;

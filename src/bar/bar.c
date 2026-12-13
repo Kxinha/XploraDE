@@ -19,6 +19,7 @@
 #include "net.h"
 #include "bt.h"
 #include "audio.h"
+#include "viewporter-client-protocol.h"
 
 #ifndef XDE_DATADIR
 #define XDE_DATADIR "/usr/share/xplora-de"
@@ -71,40 +72,101 @@ struct buf *shm_buf(struct buf bufs[2], int w, int h) {
 
 /* ---------- layout ---------- */
 
-static int items_x0(void) {
-	int n = 1 + b.nwin;
-	int total = n * TILE + (n - 1) * GAP;
-	return (b.w - total) / 2;
+int bar_order[MODULES] = { START, TASKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL };
+bool bar_hidden[MODULES], bar_left;
+static int first_task;
+static const int hits[] = { 0, 1, HIT_TRAY, HIT_BT, HIT_NETWORK, HIT_SOUND, HIT_CLOCK, HIT_BELL };
+static const char *keys[] = { "start", "windows", "icons", "bluetooth", "network", "sound", "clock", "bell" };
+
+void bar_save(void) {
+	char value[128];
+	int used = snprintf(value, sizeof(value), "%s", bar_left ? "left" : "center");
+	for (int i = 0; i < MODULES; i++) {
+		int m = bar_order[i];
+		used += snprintf(value + used, sizeof(value) - used, " %s%s", bar_hidden[m] ? "-" : "", keys[m]);
+	}
+	themefile_conf_set(b.bar_conf, "layout", value);
+	draw_bar();
 }
 
-static int clock_w(void) {
-	int a = paint_text_width(b.font, b.clock_l1), c = paint_text_width(b.font, b.clock_l2);
-	return (a > c ? a : c) + 24;
+static void bar_load(void) {
+	char value[256];
+	themefile_conf_get(b.bar_conf, "layout", value, sizeof(value), "");
+	bool seen[MODULES] = {0};
+	int n = 0;
+	for (char *v = strtok(value, " "); v; v = strtok(NULL, " ")) {
+		if (!strcmp(v, "left")) bar_left = true;
+		bool hidden = *v == '-';
+		for (int m = 0; m < MODULES; m++) if (!seen[m] && !strcmp(v + hidden, keys[m])) {
+			bar_order[n++] = m;
+			bar_hidden[m] = hidden;
+			seen[m] = true;
+		}
+	}
+	for (int m = 0; m < MODULES; m++) if (!seen[m]) bar_order[n++] = m;
 }
 
-/* quick settings button (speaker) sits left of the clock */
-static bool qs_shown(void) { return audio_ok() || net_ok() || bt_ok(); }
-static int qs_x(void) { return b.w - clock_w() - 8 - GAP - qs_button_w(); }
-/* tray icons sit left of the speaker */
-static int tray_x0(void) {
-	return (qs_shown() ? qs_x() - GAP : qs_x() + qs_button_w()) - tray_count() * TRAY_W;
+struct layout { int x[MODULES], w[MODULES], first, count; };
+static int clock_width;
+
+/* Shared geometry for drawing, clicks and scroll. Reserve status space first.
+ * The leading group ends with Start or Windows, whichever comes last. */
+static struct layout layout(void) {
+	struct layout l = { .w = { TILE, 0, 0, bt_ok() ? 32 : 0, net_ok() ? 32 : 0,
+		audio_ok() ? 32 : 0, clock_width, 32 } };
+	int fixed = 16, last = -1;
+	for (int i = 0; i < MODULES; i++) {
+		int m = bar_order[i];
+		if (bar_hidden[m]) l.w[m] = 0;
+		else if (m == START || m == TASKS) last = i;
+		if (l.w[m]) fixed += l.w[m] + GAP;
+	}
+	int reserve = b.nwin && !bar_hidden[TASKS] ? TILE + GAP : 0;
+	tray_limit((b.w - fixed - reserve - GAP) / TRAY_W);
+	if (!bar_hidden[TRAY] && tray_count()) {
+		l.w[TRAY] = tray_count() * TRAY_W;
+		fixed += l.w[TRAY] + GAP;
+	}
+	if (reserve && b.w > fixed) {
+		l.count = (b.w - fixed) / (TILE + GAP);
+		if (l.count > b.nwin) l.count = b.nwin;
+		if (l.count) l.w[TASKS] = l.count * (TILE + GAP) - GAP;
+		l.first = first_task > b.nwin - l.count ? b.nwin - l.count : first_task;
+	}
+	int right = b.w - 8, lead = 0;
+	for (int i = MODULES - 1; i >= 0; i--) {
+		int m = bar_order[i];
+		if (!l.w[m]) continue;
+		if (i <= last) { lead += l.w[m] + GAP; continue; }
+		l.x[m] = right -= l.w[m];
+		right -= GAP;
+	}
+	int x = (b.w - lead + GAP) / 2;
+	if (x + lead > right) x = right - lead;
+	if (bar_left || x < 8) x = 8;
+	for (int i = 0; i <= last; i++) {
+		int m = bar_order[i];
+		l.x[m] = x;
+		if (l.w[m]) x += l.w[m] + GAP;
+	}
+	return l;
 }
 
 static int item_at(double x, double y) {
-	if (y < 0 || y >= b.h) return -1;
-	int x0 = items_x0(), top = (b.h - TILE) / 2;
-	if (y >= top && y < top + TILE) {
-		for (int i = 0; i <= b.nwin; i++) {
-			int ix = x0 + i * (TILE + GAP);
-			if (x >= ix && x < ix + TILE) return i;
-		}
+	int top = (b.h - TILE) / 2;
+	if (y < top || y >= top + TILE) return -1;
+	struct layout l = layout();
+	for (int m = 0; m < MODULES; m++) {
+		int dx = (int)x - l.x[m];
+		if (dx < 0 || dx >= l.w[m]) continue;
+		if (m == TASKS) return dx % (TILE + GAP) < TILE ? 1 + l.first + dx / (TILE + GAP) : -1;
+		if (m == TRAY) return HIT_TRAY + dx / TRAY_W;
+		return hits[m];
 	}
-	if (y >= top && y < top + TILE && x >= tray_x0() && x < tray_x0() + tray_count() * TRAY_W)
-		return 3000 + (int)(x - tray_x0()) / TRAY_W;
-	if (qs_shown() && x >= qs_x() && x < qs_x() + qs_button_w() && y >= top && y < top + TILE) return 2000;
-	if (x >= b.w - clock_w() - 8) return 1000;
 	return -1;
 }
+
+static int tray_x0(void) { return layout().x[TRAY]; }
 
 uint32_t tile_color(const char *s) {
 	static const uint32_t pal[] = { 0xff0067c0, 0xff8a3ffc, 0xff107c10, 0xffc239b3,
@@ -149,10 +211,16 @@ void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name
 	paint_text(c, f, letter, x + (size - lw) / 2, y + size / 2 + asc / 2 - 1, c->w, 0xffffffff);
 }
 
+void draw_app_icon(struct canvas *c, int x, int y, int size, const char *app_id, const char *icon) {
+	if (icon && *icon && icon_draw(c, x, y, size, icon)) return;
+	if (app_id && *app_id && icon_draw(c, x, y, size, icon_for_app(app_id))) return;
+	draw_letter_tile(c, x, y, size, app_id && *app_id ? app_id : "?");
+}
+
 static void draw_app(struct canvas *c, struct win *w, int x, int y) {
 	/* Last dotted component reads best (org.kde.dolphin -> dolphin). */
 	const char *id = w->app_id && *w->app_id ? w->app_id : (w->title ? w->title : "?");
-	draw_letter_tile(c, x + 8, y + 8, 24, id);
+	draw_app_icon(c, x + 8, y + 8, 24, id, NULL);
 	/* Indicator pill: long accent when active, short grey when just open. */
 	int pw = w->activated ? 16 : 6;
 	paint_rrect(c, x + (TILE - pw) / 2, y + TILE - 3, pw, 3, 1.5f,
@@ -165,6 +233,8 @@ static void update_clock(void) {
 	localtime_r(&now, &tm);
 	strftime(b.clock_l1, sizeof(b.clock_l1), "%H:%M", &tm);
 	strftime(b.clock_l2, sizeof(b.clock_l2), "%d/%m/%Y", &tm);
+	int a = paint_text_width(b.font, b.clock_l1), c = paint_text_width(b.font, b.clock_l2);
+	clock_width = (a > c ? a : c) + 20;
 }
 
 /* One taskbar per monitor (Win11 default: every taskbar lists every window).
@@ -178,7 +248,8 @@ struct bout {
 	struct zwlr_layer_surface_v1 *lsurf;
 	struct buf bufs[2];
 	int w, h;
-	bool configured, frame_pending, dirty;
+	bool configured, dirty;
+	struct wl_callback *frame;
 };
 static struct bout outs[MAXOUT];
 static int nout;
@@ -188,7 +259,9 @@ static bool is_bar(struct wl_surface *s) {
 	return false;
 }
 static void set_active(struct bout *o) {
+	if (b.surf != o->surf) b.hover = b.press = -1;
 	b.surf = o->surf;
+	b.active_output = o->out;
 	if (o->w > 0) { b.w = o->w; b.h = o->h; }
 }
 
@@ -197,7 +270,7 @@ static const struct wl_callback_listener frame_listener = { .done = frame_done }
 
 static void draw_one(struct bout *o) {
 	if (!o->configured || o->w <= 0) return;
-	if (o->frame_pending) { o->dirty = true; return; }
+	if (o->frame) { o->dirty = true; return; }
 	struct buf *x = shm_buf(o->bufs, o->w, o->h);
 	if (!x) { o->dirty = true; return; }
 	/* layout helpers read b.w/b.h and the hover state: point them at this bar */
@@ -207,9 +280,12 @@ static void draw_one(struct bout *o) {
 	struct canvas c = { x->px, b.w, b.h };
 	paint_fill(&c, 0, 0, b.w, b.h, premul(b.theme.bar_bg, 1));
 	paint_fill(&c, 0, 0, b.w, 1, premul(b.theme.bar_border, 1));
-	int x0 = items_x0(), top = (b.h - TILE) / 2;
-	for (int i = 0; i <= b.nwin; i++) {
-		int ix = x0 + i * (TILE + GAP);
+	struct layout l = layout();
+	int top = (b.h - TILE) / 2;
+	for (int k = -1; k < l.count; k++) {
+		if (k < 0 && !l.w[START]) continue;
+		int i = k < 0 ? 0 : 1 + l.first + k;
+		int ix = k < 0 ? l.x[START] : l.x[TASKS] + k * (TILE + GAP);
 		struct win *w = i ? &b.wins[i - 1] : NULL;
 		uint32_t bg = 0;
 		if (b.press == i && b.hover == i) bg = b.theme.bar_press;
@@ -218,31 +294,45 @@ static void draw_one(struct bout *o) {
 		if (i == 0) draw_start(&c, ix, top);
 		else draw_app(&c, w, ix, top);
 	}
-	if (qs_shown()) {
-		int qx = qs_x(), gx = qx + 12;
-		if (b.hover == 2000 || qs_is_open())
-			paint_rrect(&c, qx, top, qs_button_w(), TILE, 4,
-				b.press == 2000 ? b.theme.bar_press : b.theme.bar_hover);
-		if (net_ok()) { draw_net_glyph(&c, gx, top + 12, b.theme.bar_fg); gx += 24; }
-		if (audio_ok())
-			draw_speaker(&c, gx, top + 12, 16, audio_volume(), audio_muted(), b.theme.bar_fg);
-		if (!net_ok() && !audio_ok()) draw_bt_glyph(&c, gx + 3, top + 12, b.theme.bar_fg);
+	if (l.w[TRAY]) tray_draw(&c, l.x[TRAY], top, b.hover - HIT_TRAY, b.press - HIT_TRAY);
+	for (int m = BLUETOOTH; m < MODULES; m++) {
+		int w = l.w[m], left = l.x[m], gx = left + w / 2 - 8, gy = top + 12;
+		if (!w) continue;
+		bool open = qs_part() == hits[m] || (m == CLOCK && panel_current() == CALENDAR) ||
+			(m == BELL && panel_current() == HISTORY);
+		if (b.hover == hits[m] || (open && b.surf == o->surf))
+			paint_rrect(&c, left, top, w, TILE, 5,
+				b.press == hits[m] ? b.theme.bar_press : b.theme.bar_hover);
+		uint32_t fg = b.theme.bar_fg;
+		if (m == NETWORK) draw_net_glyph(&c, gx, gy, fg);
+		if (m == SOUND) draw_speaker(&c, gx, gy, 16, audio_volume(), audio_muted(), fg);
+		if (m == BLUETOOTH) draw_bt_glyph(&c, gx + 3, gy, bt_powered() ? fg : b.theme.bar_fg2);
+		if (m == CLOCK) {
+			int asc = b.font ? b.font->ascent : 12;
+			const char *lines[] = { b.clock_l1, b.clock_l2 };
+			for (int k = 0; k < 2; k++)
+				paint_text(&c, b.font, lines[k], left + (w - paint_text_width(b.font, lines[k])) / 2,
+					top + 4 + k * 17 + asc, left + w, fg);
+		}
+		if (m == BELL) {
+			paint_rrect(&c, gx + 2, gy + 1, 12, 12, 6, fg);
+			paint_fill(&c, gx + 2, gy + 7, 12, 6, premul(fg, 1));
+			paint_rrect(&c, gx + 4, gy + 3, 8, 10, 4, b.theme.bar_bg);
+			paint_fill(&c, gx + 4, gy + 7, 8, 5, premul(b.theme.bar_bg, 1));
+			paint_rrect(&c, gx, gy + 11, 16, 2, 1, fg);
+			paint_rrect(&c, gx + 6, gy + 14, 4, 2, 1, fg);
+			if (panel_unread()) paint_rrect(&c, gx + 10, gy - 2, 8, 8, 4, b.theme.accent);
+		}
 	}
-	tray_draw(&c, tray_x0(), top, b.hover >= 3000 ? b.hover - 3000 : -1,
-		b.press >= 3000 ? b.press - 3000 : -1);
-	int cw = clock_w(), cx = b.w - cw - 8;
-	if (b.hover == 1000) paint_rrect(&c, cx, top, cw, TILE, 4, b.theme.bar_hover);
-	int asc = b.font ? b.font->ascent : 12;
-	int w1 = paint_text_width(b.font, b.clock_l1), w2 = paint_text_width(b.font, b.clock_l2);
-	paint_text(&c, b.font, b.clock_l1, cx + cw - 12 - w1, top + 4 + asc, b.w, b.theme.bar_fg);
-	paint_text(&c, b.font, b.clock_l2, cx + cw - 12 - w2, top + 21 + asc, b.w, b.theme.bar_fg);
 
 	b.w = sw; b.h = sh; b.hover = shov; b.press = spr;
+	/* The overflow menu and its hit targets belong to the active screen. */
+	if (sw != o->w && tray_total()) layout();
 	wl_surface_attach(o->surf, x->wl, 0, 0);
 	wl_surface_damage_buffer(o->surf, 0, 0, o->w, o->h);
 	struct wl_callback *cb = wl_surface_frame(o->surf);
 	wl_callback_add_listener(cb, &frame_listener, o);
-	o->frame_pending = true;
+	o->frame = cb;
 	wl_surface_commit(o->surf);
 	x->busy = true;
 	o->dirty = false;
@@ -257,7 +347,7 @@ void draw_bar(void) { draw(); }
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 	struct bout *o = data;
 	wl_callback_destroy(cb);
-	o->frame_pending = false;
+	o->frame = NULL;
 	if (o->dirty) draw_one(o);
 }
 
@@ -274,7 +364,7 @@ static void t_title(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const ch
 }
 static void t_app_id(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *s) {
 	struct win *w = win_of(h);
-	if (w) { free(w->app_id); w->app_id = strdup(s); }
+	if (w) { free(w->app_id); w->app_id = strdup(s); w->icon_changed = true; }
 }
 static void t_out(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {}
 static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *st) {
@@ -290,9 +380,14 @@ static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct w
 static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
 	struct win *w = win_of(h);
 	if (!w) return;
+	/* Browser tabs change title frequently. A title-only event cannot
+	 * change a tile with a known application icon. */
+	bool change = w->icon_changed || !w->app_id || !*w->app_id ||
+		w->activated != w->pending_activated || w->minimized != w->pending_minimized;
 	w->activated = w->pending_activated;
 	w->minimized = w->pending_minimized;
-	draw();
+	w->icon_changed = false;
+	if (change) draw();
 }
 static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
 	struct win *w = win_of(h);
@@ -302,6 +397,7 @@ static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
 		int i = w - b.wins;
 		memmove(&b.wins[i], &b.wins[i + 1], (b.nwin - i - 1) * sizeof(struct win));
 		b.nwin--;
+		if (first_task >= b.nwin) first_task = 0;
 		b.hover = b.press = -1;
 	}
 	zwlr_foreign_toplevel_handle_v1_destroy(h);
@@ -327,8 +423,12 @@ static const struct zwlr_foreign_toplevel_manager_v1_listener m_listener = {
 
 /* ---------- pointer ---------- */
 
+static void draw_active(void) {
+	for (int i = 0; i < nout; i++)
+		if (outs[i].surf && outs[i].surf == b.surf) draw_one(&outs[i]);
+}
 static void set_hover(int i) {
-	if (i != b.hover) { b.hover = i; draw(); }
+	if (i != b.hover) { b.hover = i; draw_active(); }
 }
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
 		wl_fixed_t x, wl_fixed_t y) {
@@ -339,25 +439,31 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 			if (menu_is_open()) menu_close();
 			if (qs_is_open()) qs_close();
 			if (tray_menu_open()) tray_menu_close();
+			panel_close();
 			set_active(&outs[i]);
 		}
+	if (panel_owns(s)) { panel_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (menu_owns(s)) { menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (notify_owns(s)) { notify_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (qs_owns(s)) { qs_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (tray_owns(s)) { tray_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
+	if (desktop_owns(s)) { desktop_enter(s, wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
 	set_hover(item_at(b.px, b.py));
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
 	b.ptr_surf = NULL;
+	if (panel_owns(s)) { panel_motion(-1, -1); return; }
 	if (menu_owns(s)) { menu_leave(); return; }
 	if (notify_owns(s)) { notify_leave(); return; }
 	if (qs_owns(s)) { qs_leave(); return; }
 	if (tray_owns(s)) { tray_leave(); return; }
+	if (desktop_owns(s)) { desktop_leave(s); return; }
 	b.press = -1;
 	set_hover(-1);
 }
 static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+	if (panel_owns(b.ptr_surf)) { panel_motion(wl_fixed_to_double(x), wl_fixed_to_double(y)); return; }
 	if (b.ptr_surf && menu_owns(b.ptr_surf)) {
 		menu_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 		return;
@@ -372,6 +478,10 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl
 	}
 	if (b.ptr_surf && tray_owns(b.ptr_surf)) {
 		tray_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+		return;
+	}
+	if (b.ptr_surf && desktop_owns(b.ptr_surf)) {
+		desktop_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 		return;
 	}
 	b.px = wl_fixed_to_double(x); b.py = wl_fixed_to_double(y);
@@ -390,21 +500,33 @@ static void activate(int i) {
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 		uint32_t button, uint32_t state) {
 	bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+	if (b.ptr_surf && desktop_owns(b.ptr_surf)) {
+		desktop_button(button, pressed, t, kb_ctrl(), kb_shift());
+		return;
+	}
 	if (b.ptr_surf && tray_owns(b.ptr_surf)) {
 		tray_button(pressed, button == BTN_RIGHT ? TRAY_RIGHT : button == BTN_MIDDLE ? TRAY_MIDDLE : TRAY_LEFT, t);
 		return;
 	}
+	if (panel_owns(b.ptr_surf)) {
+		if (button == BTN_LEFT) panel_button(pressed);
+		return;
+	}
 	if (button != BTN_LEFT) {
-		/* right and middle click only mean something on tray icons */
+		if (!is_bar(b.ptr_surf)) return;
 		int i = item_at(b.px, b.py);
-		if ((button == BTN_RIGHT || button == BTN_MIDDLE) && i >= 3000 && is_bar(b.ptr_surf)) {
+		if (button == BTN_RIGHT && (i < HIT_TRAY || kb_shift())) {
+			if (!pressed) panel_toggle(i >= HIT_TRAY ? ICONS : CUSTOMIZE);
+		} else if (button == BTN_MIDDLE && i == HIT_SOUND) {
+			if (pressed) audio_set_mute(!audio_muted());
+		} else if ((button == BTN_RIGHT || button == BTN_MIDDLE) && i >= HIT_TRAY) {
 			if (pressed) b.press = i;
 			else {
-				if (b.press == i) tray_click(i - 3000, button == BTN_RIGHT ? TRAY_RIGHT : TRAY_MIDDLE,
-					tray_x0() + (i - 3000) * TRAY_W + TRAY_W / 2);
+				if (b.press == i) tray_click(i - HIT_TRAY, button == BTN_RIGHT ? TRAY_RIGHT : TRAY_MIDDLE,
+					tray_x0() + (i - HIT_TRAY) * TRAY_W + TRAY_W / 2);
 				b.press = -1;
 			}
-			draw();
+			draw_active();
 		}
 		return;
 	}
@@ -420,25 +542,42 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 		qs_button(state == WL_POINTER_BUTTON_STATE_PRESSED);
 		return;
 	}
+	if (!is_bar(b.ptr_surf)) return;
 	int i = item_at(b.px, b.py);
-	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-		b.press = i;
-	} else {
-		if (b.press == i && i == 2000) { if (tray_menu_open()) tray_menu_close(); qs_toggle(); }
-		else if (b.press == i && i >= 3000)
-			tray_click(i - 3000, TRAY_LEFT, tray_x0() + (i - 3000) * TRAY_W + TRAY_W / 2);
-		else if (b.press == i && i == 0) { if (qs_is_open()) qs_close(); menu_toggle(); }
-		else if (b.press == i) activate(i);
+	if (pressed) b.press = i;
+	else {
+		if (b.press == i) {
+			if (i != HIT_CLOCK && i != HIT_BELL) panel_close();
+			if (i < HIT_TRAY && tray_menu_open()) tray_menu_close();
+			if (i >= HIT_SOUND && i <= HIT_BT) qs_show(i);
+			else if (i == HIT_CLOCK || i == HIT_BELL) panel_toggle(i == HIT_CLOCK ? CALENDAR : HISTORY);
+			else if (i >= HIT_TRAY) tray_click(i - HIT_TRAY, TRAY_LEFT,
+				tray_x0() + (i - HIT_TRAY) * TRAY_W + TRAY_W / 2);
+			else if (i == 0) { qs_close(); menu_toggle(); }
+			else activate(i);
+		} else if (b.press > 0 && b.press <= b.nwin && i > 0 && i <= b.nwin) {
+			struct win tmp = b.wins[b.press - 1];
+			b.wins[b.press - 1] = b.wins[i - 1];
+			b.wins[i - 1] = tmp;
+			draw();
+		}
 		b.press = -1;
 	}
-	draw();
+	draw_active();
 }
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
-	/* wheel over the speaker changes the volume, like Windows */
-	if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && is_bar(b.ptr_surf) && b.hover == 2000)
-		qs_scroll(wl_fixed_to_double(v));
-	else if (a == WL_POINTER_AXIS_VERTICAL_SCROLL && is_bar(b.ptr_surf) && b.hover >= 3000)
-		tray_scroll(b.hover - 3000, wl_fixed_to_double(v));
+	if (a != WL_POINTER_AXIS_VERTICAL_SCROLL || !v) return;
+	if (panel_owns(b.ptr_surf)) { panel_scroll(wl_fixed_to_double(v)); return; }
+	if (!is_bar(b.ptr_surf)) return;
+	if (b.hover == HIT_SOUND) qs_scroll(wl_fixed_to_double(v));
+	else if (b.hover >= HIT_TRAY) {
+		layout();
+		tray_scroll(b.hover - HIT_TRAY, wl_fixed_to_double(v));
+	} else if (b.hover > 0 && b.hover <= b.nwin) {
+		struct layout l = layout();
+		int first = l.first + (v > 0 ? 1 : -1);
+		if (first >= 0 && first + l.count <= b.nwin) { first_task = first; draw(); }
+	}
 }
 static void p_frame(void *d, struct wl_pointer *p) {}
 static void p_axis_source(void *d, struct wl_pointer *p, uint32_t s) {}
@@ -475,6 +614,7 @@ static void ls_configure(void *d, struct zwlr_layer_surface_v1 *s, uint32_t seri
 	draw_one(o);
 }
 static void bar_destroy(struct bout *o) {
+	if (o->frame) wl_callback_destroy(o->frame);
 	if (b.ptr_surf == o->surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(o->lsurf);
 	wl_surface_destroy(o->surf);
@@ -485,10 +625,11 @@ static void bar_destroy(struct bout *o) {
 	memset(o, 0, sizeof(*o));
 	if (was_active) {
 		b.surf = NULL;
+		b.active_output = NULL;
 		for (int i = 0; i < nout; i++) if (outs[i].surf) { set_active(&outs[i]); break; }
 	}
 	/* popups were on the active monitor: close them so nothing dangles */
-	if (was_active) { menu_close(); qs_close(); tray_menu_close(); }
+	if (was_active) { panel_close(); menu_close(); qs_close(); tray_menu_close(); }
 }
 static void ls_closed(void *d, struct zwlr_layer_surface_v1 *s) {
 	/* the compositor closes our bar when its monitor is unplugged */
@@ -499,6 +640,7 @@ static const struct zwlr_layer_surface_v1_listener ls_listener = {
 };
 
 static void bar_create(struct bout *o);
+static bool desk_ready;
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface,
 		uint32_t ver) {
 	if (!strcmp(iface, wl_compositor_interface.name))
@@ -508,7 +650,11 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 	else if (!strcmp(iface, wl_seat_interface.name) && !b.seat) {
 		b.seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5);
 		wl_seat_add_listener(b.seat, &seat_listener, NULL);
-	} else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name))
+	} else if (!strcmp(iface, wp_viewporter_interface.name))
+		b.vp = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+	else if (!strcmp(iface, wl_subcompositor_interface.name))
+		b.subcomp = wl_registry_bind(r, name, &wl_subcompositor_interface, 1);
+	else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name))
 		b.ls = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
 	else if (!strcmp(iface, wl_output_interface.name)) {
 		struct bout *o = NULL;
@@ -518,6 +664,7 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		o->name = name;
 		o->out = wl_registry_bind(r, name, &wl_output_interface, ver < 3 ? ver : 3);
 		if (b.ls) bar_create(o);
+		if (desk_ready) desktop_output_add(name, wl_registry_bind(r, name, &wl_output_interface, ver < 3 ? ver : 3));
 	} else if (!strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name)) {
 		b.ftl = wl_registry_bind(r, name, &zwlr_foreign_toplevel_manager_v1_interface,
 			ver < 3 ? ver : 3);
@@ -525,6 +672,7 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 	}
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
+	desktop_output_remove(name);
 	for (int i = 0; i < nout; i++)
 		if (outs[i].out && outs[i].name == name) { bar_destroy(&outs[i]); draw(); return; }
 }
@@ -557,7 +705,11 @@ int main(void) {
 	b.datadir = getenv("XDE_DATA_DIR");
 	if (!b.datadir) b.datadir = XDE_DATADIR;
 	themefile_paths(b.confdir, sizeof(b.confdir), b.conf, sizeof(b.conf));
+	mkdir(b.confdir, 0755);
+	snprintf(b.bar_conf, sizeof(b.bar_conf), "%s/bar.conf", b.confdir);
+	bar_load();
 	themefile_load(&b.theme, b.conf, b.datadir);
+	icons_set_theme(b.conf);
 	b.font = paint_font(b.datadir, "pixelsize=12");
 	b.font_big = paint_font(b.datadir, "pixelsize=15:weight=semibold");
 	update_clock();
@@ -570,6 +722,14 @@ int main(void) {
 	if (!b.comp || !b.shm || !b.ls) { fprintf(stderr, "xde-bar: missing globals\n"); return 1; }
 
 	for (int i = 0; i < nout; i++) if (outs[i].out) bar_create(&outs[i]);
+	/* desktop icons + right click menu; XDE_NO_DESKTOP=1 turns them off */
+	const char *nodesk = getenv("XDE_NO_DESKTOP");
+	if (b.vp && b.subcomp && !(nodesk && *nodesk == '1')) {
+		desktop_init();
+		desk_ready = true;
+		for (int i = 0; i < nout; i++)
+			if (outs[i].out) desktop_output_add(outs[i].name, wl_registry_bind(reg, outs[i].name, &wl_output_interface, 3));
+	}
 
 	int tfd = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
 	arm_clock(tfd);
@@ -588,7 +748,7 @@ int main(void) {
 	unlink(ctl);
 	mkfifo(ctl, 0600);
 	int cfd = open(ctl, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-	struct pollfd fds[9] = {
+	struct pollfd fds[10] = {
 		{ .fd = wl_display_get_fd(b.dpy), .events = POLLIN },
 		{ .fd = tfd, .events = POLLIN },
 		{ .fd = ifd, .events = POLLIN },
@@ -601,7 +761,8 @@ int main(void) {
 		qs_pollfd(&fds[6]);
 		fds[7] = (struct pollfd){ .fd = cfd, .events = POLLIN };
 		net_pollfd(&fds[8]);
-		if (poll(fds, 9, to) < 0) {
+		fds[9] = (struct pollfd){ .fd = desk_ready ? desktop_fd() : -1, .events = POLLIN };
+		if (poll(fds, 10, to) < 0) {
 			wl_display_cancel_read(b.dpy);
 			if (errno == EINTR) continue;
 			break;
@@ -618,6 +779,7 @@ int main(void) {
 			(void)!read(tfd, &n, sizeof(n));
 			arm_clock(tfd);
 			update_clock();
+			if (panel_current() == CALENDAR) panel_redraw();
 			draw();
 		}
 		if (fds[2].revents & POLLIN) {
@@ -633,11 +795,14 @@ int main(void) {
 			}
 			if (hit) {
 				themefile_load(&b.theme, b.conf, b.datadir);
+				icons_set_theme(b.conf);
 				draw();
+				if (desk_ready) desktop_redraw();
 				menu_redraw();
 				notify_redraw();
 				qs_redraw();
 				tray_redraw();
+				panel_redraw();
 			}
 		}
 		notify_dispatch(&fds[3]);
@@ -645,6 +810,7 @@ int main(void) {
 		qs_dispatch(&fds[6]);
 		net_dispatch(&fds[8]);
 		bt_after_dispatch();
+		if (fds[9].revents & POLLIN) desktop_dispatch();
 		if (fds[7].revents & POLLIN) {
 			char cbuf[256];
 			ssize_t k = read(cfd, cbuf, sizeof(cbuf) - 1);
@@ -654,10 +820,16 @@ int main(void) {
 					if (!strncmp(line, "geom ", 5)) { /* test hook */
 						FILE *gf = fopen(line + 5, "w");
 						if (gf) {
+							struct layout l = layout();
+							for (int m = 0; m < MODULES; m++)
+								fprintf(gf, "module\t%s\t%d\t%d\n", keys[m], l.x[m] + l.w[m] / 2, l.w[m]);
+							panel_dump(gf);
+							int part = audio_ok() ? SOUND : net_ok() ? NETWORK : BLUETOOTH;
 							fprintf(gf, "qs\t%d\t%d\nvol\t%.2f\t%d\nsinks\t%d\t%d\n",
-								qs_x() + TILE / 2, b.h / 2, audio_volume(), audio_muted(),
+								l.x[part] + l.w[part] / 2, b.h / 2, audio_volume(), audio_muted(),
 								audio_nsinks(), audio_default());
 							tray_dump(gf, tray_x0(), b.h / 2);
+							if (desk_ready) desktop_dump(gf);
 							fprintf(gf, "net\t%d\t%d\t%d\t%d\t%d\t%d\n", net_ok(), net_kind(),
 								net_wifi_enabled(), net_naps(), net_nvpn(), net_strength());
 							for (int i = 0; i < net_naps(); i++)
@@ -672,7 +844,7 @@ int main(void) {
 									bt_dev(i)->paired, bt_dev(i)->connected, bt_dev(i)->busy);
 							fclose(gf);
 						}
-					} else if (!strcmp(line, "start")) { if (qs_is_open()) qs_close(); menu_toggle(); }
+					} else if (!strcmp(line, "start")) { panel_close(); if (qs_is_open()) qs_close(); menu_toggle(); }
 					else if (!strcmp(line, "qs")) { if (menu_is_open()) menu_close(); qs_toggle(); }
 					else qs_command(line);
 			}

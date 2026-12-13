@@ -98,6 +98,10 @@ static void on_unlock(struct wl_listener *l, void *data) {
 	server->locked = false;
 	wlr_scene_node_set_enabled(&server->lock_cover->node, false);
 	wlr_log(WLR_INFO, "session unlocked");
+	if (server->greeter) { /* login done: greetd starts the real session after we leave */
+		wl_display_terminate(server->wl_display);
+		return;
+	}
 	xde_kb_restore(server);
 }
 
@@ -164,6 +168,15 @@ void xde_lock_layout(struct xde_server *server) {
 	wlr_output_layout_get_box(server->output_layout, NULL, &all);
 	wlr_scene_node_set_position(&server->lock_cover->node, all.x, all.y);
 	wlr_scene_rect_set_size(server->lock_cover, all.width, all.height);
+}
+
+/* greeter mode: locked from the first frame, the greeter is the locker */
+void xde_lock_greeter(struct xde_server *server) {
+	server->locked = true;
+	wlr_scene_node_set_enabled(&server->lock_cover->node, true);
+	wlr_scene_node_raise_to_top(&server->lock_tree->node);
+	xde_lock_layout(server);
+	wl_event_source_timer_update(server->lock_timer, 1);
 }
 
 void xde_lock_now(struct xde_server *server) {

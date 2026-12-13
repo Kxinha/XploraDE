@@ -9,6 +9,11 @@ enum { TRAY_LEFT, TRAY_RIGHT, TRAY_MIDDLE };
 
 bool tray_init(sd_bus *bus);
 int tray_count(void);
+int tray_total(void);
+void tray_limit(int slots);
+const char *tray_label(int row);
+const char *tray_policy(int row);
+void tray_change(int row, int step);
 void tray_draw(struct canvas *c, int x, int top, int hover, int press);
 void tray_click(int k, int button, int cx);
 void tray_scroll(int k, double delta);

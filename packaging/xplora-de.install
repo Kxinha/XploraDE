@@ -1,0 +1,5 @@
+# The login screen keeps the last user/session in /var/cache/xde-greeter (owned by greetd's greeter user).
+_own() { id greeter >/dev/null 2>&1 && chown greeter:greeter /var/cache/xde-greeter; true; }
+post_install() { _own; }
+post_upgrade() { _own; }
+pre_remove() { rm -f /var/cache/xde-greeter/state; }

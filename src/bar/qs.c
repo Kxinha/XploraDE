@@ -31,7 +31,7 @@ static struct {
 	struct zwlr_layer_surface_v1 *ls;
 	struct buf bufs[2];
 	bool configured, frame_pending, dirty;
-	int h;
+	int h, part;
 	double mx, my;
 	int hover;          /* -2 mute btn, -3 slider, 0..n sink rows, -1 none */
 	bool dragging;
@@ -136,7 +136,7 @@ static int list_end(void) {
 	return 56 + (nshown() ? 16 + nshown() * ROW : 0) + (q.pw_ap >= 0 ? PWH : 0);
 }
 static int net_h(void) {
-	if (!net_ok()) return 0;
+	if (!net_ok() || (q.part && q.part != HIT_NETWORK)) return 0;
 	int h = list_end();
 	if (net_nvpn()) h += 28 + net_nvpn() * ROW;
 	return h + 12;
@@ -164,11 +164,11 @@ static int nhit(double x, double y) {
 static void draw_net(struct canvas *c) {
 	const struct xde_theme *t = &b.theme;
 	int asc = b.font ? b.font->ascent : 10;
-	const char *title = net_has_wifi() ? "Wi-Fi" : "Rede";
+	const char *title = net_has_wifi() ? "Wi-Fi" : "Network";
 	paint_text(c, b.font_big, title, QPAD, 16 + 26, QW, t->bar_fg);
 	if (net_has_wifi()) draw_switch(c, QW - QPAD - 40, 26, net_wifi_enabled(), q.hover == 100);
 	else {
-		const char *st = net_kind() == NET_WIRED ? "Cabo conectado" : "Sem conexão";
+		const char *st = net_kind() == NET_WIRED ? "Ethernet connected" : "Not connected";
 		int w = paint_text_width(b.font, st);
 		paint_text(c, b.font, st, QW - QPAD - w, 16 + 20 + asc / 2, QW, t->bar_fg2);
 	}
@@ -188,7 +188,7 @@ static void draw_net(struct canvas *c) {
 			paint_line(c, lx + 4, ly - 4.5f, lx + 6.5f, ly - 2.5f, 1.1f, t->bar_fg2);
 		}
 		if (a->active) {
-			const char *cs = "Conectado";
+			const char *cs = "Connected";
 			int w = paint_text_width(b.font, cs);
 			paint_text(c, b.font, cs, QW - QPAD - w, cy + asc / 2 - 1, QW, t->bar_fg2);
 		}
@@ -200,15 +200,15 @@ static void draw_net(struct canvas *c) {
 			size_t nch = 0;
 			for (const char *p = q.pw; *p; p++) if (((unsigned char)*p & 0xc0) != 0x80) nch++;
 			for (size_t k = 0; k < nch && k < 64; k++) strcat(dots, "\xe2\x80\xa2");
-			const char *show = nch ? dots : "Senha de segurança de rede";
+			const char *show = nch ? dots : "Network security key";
 			int ex = paint_text(c, b.font, show, QPAD + 10, py + 16 + asc / 2 - 1, QPAD + fw - 8,
 				nch ? t->bar_fg : t->bar_fg2);
 			paint_fill(c, QPAD + 10 + (nch ? ex : 0) + 1, py + 8, 1, 16, premul(t->bar_fg, 1));
 			int bx = QW - QPAD - 88;
 			paint_rrect(c, bx, py, 88, 32, 4, q.hover == 300 ? t->bar_hover : t->accent);
 			if (q.hover == 300) paint_rrect(c, bx, py, 88, 32, 4, t->accent);
-			int lw = paint_text_width(b.font, "Conectar");
-			paint_text(c, b.font, "Conectar", bx + (88 - lw) / 2, py + 16 + asc / 2 - 1, QW, 0xffffffff);
+			int lw = paint_text_width(b.font, "Connect");
+			paint_text(c, b.font, "Connect", bx + (88 - lw) / 2, py + 16 + asc / 2 - 1, QW, 0xffffffff);
 		}
 	}
 	if (net_nvpn()) {
@@ -260,7 +260,7 @@ static int bt_end(void) {
 	if (!bt_powered()) return 56;
 	return 72 + bt_shown() * ROW + (req_row() != -2 ? REQH : 0) + (bt_shown() ? 0 : 32);
 }
-static int bt_h(void) { return bt_ok() ? bt_end() + 12 : 0; }
+static int bt_h(void) { return bt_ok() && (!q.part || q.part == HIT_BT) ? bt_end() + 12 : 0; }
 static int top_h(void) { return net_h() + bt_h(); }
 static int dev_y(int i) {
 	int rr = req_row();
@@ -307,7 +307,7 @@ static void draw_bt(struct canvas *c, int oy) {
 	paint_text(c, b.font_big, "Bluetooth", QPAD, oy + 16 + 26, QW, t->bar_fg);
 	draw_switch(c, QW - QPAD - 40, oy + 26, bt_powered(), q.hover == 600);
 	if (bt_powered() && !bt_shown()) {
-		paint_text(c, b.font, "Procurando dispositivos...", QPAD, oy + 72 + 10 + asc / 2, QW - QPAD,
+		paint_text(c, b.font, "Searching for devices...", QPAD, oy + 72 + 10 + asc / 2, QW - QPAD,
 			t->bar_fg2);
 	}
 	for (int i = 0; i < bt_shown(); i++) {
@@ -315,8 +315,8 @@ static void draw_bt(struct canvas *c, int oy) {
 		int ry = oy + dev_y(i), cy = ry + ROW / 2;
 		if (q.hover == 700 + i || (req_row() == i)) paint_rrect(c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
 		draw_bt_rune(c, QPAD + 3, cy - 8, d->connected ? t->accent : t->bar_fg);
-		const char *st = d->busy ? (d->connected ? "Desconectando..." : d->paired ? "Conectando..." : "Pareando...") :
-			d->failed ? "Não foi possível conectar" : d->connected ? "Conectado" : d->paired ? "Pareado" : "";
+		const char *st = d->busy ? (d->connected ? "Disconnecting..." : d->paired ? "Connecting..." : "Pairing...") :
+			d->failed ? "Couldn't connect" : d->connected ? "Connected" : d->paired ? "Paired" : "";
 		int sw = st[0] ? paint_text_width(b.font, st) + 12 : 0;
 		paint_text(c, b.font, d->name, QPAD + 30, cy + asc / 2 - 1, QW - QPAD - sw, t->bar_fg);
 		if (st[0]) paint_text(c, b.font, st, QW - QPAD - sw + 12, cy + asc / 2 - 1, QW, t->bar_fg2);
@@ -324,12 +324,12 @@ static void draw_bt(struct canvas *c, int oy) {
 	if (req_row() != -2) {
 		int py = oy + req_y(), r = bt_req(), di = bt_req_dev();
 		char title[96];
-		snprintf(title, sizeof(title), "Parear com %s", di >= 0 ? bt_dev(di)->name : "dispositivo");
-		if (r == BTREQ_AUTH) snprintf(title, sizeof(title), "%s quer se conectar", di >= 0 ? bt_dev(di)->name : "Dispositivo");
+		snprintf(title, sizeof(title), "Pair with %s", di >= 0 ? bt_dev(di)->name : "device");
+		if (r == BTREQ_AUTH) snprintf(title, sizeof(title), "%s wants to connect", di >= 0 ? bt_dev(di)->name : "Device");
 		paint_text(c, b.font, title, QPAD, py + 16, QW - QPAD, t->bar_fg);
-		const char *hint = r == BTREQ_CONFIRM ? "Confirme se o código aparece no dispositivo" :
-			r == BTREQ_DISPLAY ? "Digite este código no dispositivo" :
-			r == BTREQ_AUTH ? "Permitir este dispositivo?" : "Digite o PIN do dispositivo";
+		const char *hint = r == BTREQ_CONFIRM ? "Confirm the code shown on the device" :
+			r == BTREQ_DISPLAY ? "Type this code on the device" :
+			r == BTREQ_AUTH ? "Allow this device?" : "Enter the device PIN";
 		paint_text(c, b.font, hint, QPAD, py + 38, QW - QPAD, t->bar_fg2);
 		int ry = py + 52, fw = QW - 2 * QPAD - 2 * BTN_W - 16;
 		if (r == BTREQ_CONFIRM || r == BTREQ_DISPLAY) {
@@ -345,8 +345,8 @@ static void draw_bt(struct canvas *c, int oy) {
 		}
 		if (r == BTREQ_DISPLAY) draw_btn(c, QW - QPAD - BTN_W, ry, "OK", true, q.hover == 800);
 		else {
-			draw_btn(c, QW - QPAD - 2 * BTN_W - 8, ry, r == BTREQ_AUTH ? "Permitir" : "Parear", true, q.hover == 800);
-			draw_btn(c, QW - QPAD - BTN_W, ry, r == BTREQ_AUTH ? "Negar" : "Cancelar", false, q.hover == 801);
+			draw_btn(c, QW - QPAD - 2 * BTN_W - 8, ry, r == BTREQ_AUTH ? "Allow" : "Pair", true, q.hover == 800);
+			draw_btn(c, QW - QPAD - BTN_W, ry, r == BTREQ_AUTH ? "Deny" : "Cancel", false, q.hover == 801);
 		}
 	}
 	if (audio_ok()) paint_fill(c, 1, oy + bt_h() - 1, QW - 2, 1, premul(t->menu_border, 1));
@@ -358,7 +358,7 @@ static int slider_x0(void) { return QPAD + 40; }
 static int slider_x1(void) { return QW - QPAD - 44; }
 
 static int flyout_h(void) {
-	if (!audio_ok()) return top_h() + 4;
+	if (!audio_ok() || (q.part && q.part != HIT_SOUND)) return top_h() + 4;
 	int n = audio_nsinks();
 	return SLIDER_Y + 40 + 24 + 28 + n * ROW + 16;
 }
@@ -366,7 +366,7 @@ static int flyout_h(void) {
 static int qhit(double x, double y) {
 	if (y < net_h()) return nhit(x, y);
 	if (y < top_h()) return bthit(x, y - net_h());
-	if (!audio_ok()) return -1;
+	if (!audio_ok() || (q.part && q.part != HIT_SOUND)) return -1;
 	if (y >= SLIDER_Y && y < SLIDER_Y + 40) {
 		if (x >= QPAD - 4 && x < QPAD + 36) return -2;
 		if (x >= slider_x0() - 8 && x < slider_x1() + 8) return -3;
@@ -392,9 +392,9 @@ static void qdraw(void) {
 	paint_rrect(&c, 0, 0, QW, q.h, 8, t->menu_border);
 	paint_rrect(&c, 1, 1, QW - 2, q.h - 2, 7, t->menu_bg);
 	int asc = b.font ? b.font->ascent : 10;
-	if (net_ok()) draw_net(&c);
-	if (bt_ok()) draw_bt(&c, net_h());
-	if (!audio_ok()) goto commit;
+	if (net_h()) draw_net(&c);
+	if (bt_h()) draw_bt(&c, net_h());
+	if (!audio_ok() || (q.part && q.part != HIT_SOUND)) goto commit;
 	float vol = audio_volume();
 	bool muted = audio_muted();
 	/* mute button + slider + percent (Win11 quick settings volume row) */
@@ -417,7 +417,7 @@ static void qdraw(void) {
 	/* outputs */
 	int hy = SLIDER_Y + 40 + 24;
 	paint_fill(&c, 1, hy - 12, QW - 2, 1, premul(t->menu_border, 1));
-	paint_text(&c, b.font_big, "Saída de som", QPAD, hy + 14, QW, t->bar_fg);
+	paint_text(&c, b.font_big, "Sound output", QPAD, hy + 14, QW, t->bar_fg);
 	int ly = hy + 28, def = audio_default();
 	for (int i = 0; i < audio_nsinks(); i++) {
 		int ry = ly + i * ROW;
@@ -485,6 +485,7 @@ void qs_close(void) {
 
 static void qs_resize(void) {
 	int h = flyout_h();
+	if (h <= 4) { qs_close(); return; }
 	if (h == q.h) { qdraw(); return; }
 	q.h = h;
 	zwlr_layer_surface_v1_set_size(q.ls, QW, h);
@@ -492,8 +493,17 @@ static void qs_resize(void) {
 	wl_surface_commit(q.surf);
 }
 
-void qs_toggle(void) {
-	if (q.surf) { qs_close(); return; }
+void qs_toggle(void) { qs_show(0); }
+int qs_part(void) { return q.surf ? q.part : -1; }
+
+void qs_show(int part) {
+	if (q.surf) {
+		bool same = q.part == part;
+		qs_close();
+		if (same) return;
+	}
+	q.part = part;
+	panel_close();
 	if (menu_is_open()) menu_close();
 	q.surf = wl_compositor_create_surface(b.comp);
 	q.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, q.surf, NULL,
@@ -508,7 +518,7 @@ void qs_toggle(void) {
 	q.h = 0;
 	q.configured = q.frame_pending = q.dirty = false;
 	qs_resize();
-	bt_scan(true);
+	if (q.surf && bt_h()) bt_scan(true);
 	draw_bar();
 }
 
@@ -582,7 +592,7 @@ static bool bt_key(uint32_t sym, const char *utf8) {
 }
 
 bool qs_key(uint32_t sym, const char *utf8) {
-	if (q.surf && req_row() != -2 && q.pw_ap < 0) return bt_key(sym, utf8);
+	if (q.surf && bt_h() && req_row() != -2 && q.pw_ap < 0) return bt_key(sym, utf8);
 	if (!q.surf || q.pw_ap < 0) return false;
 	if (sym == XKB_KEY_Escape) { q.pw_ap = -1; memset(q.pw, 0, sizeof(q.pw)); qs_resize(); return true; }
 	if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
@@ -600,19 +610,14 @@ bool qs_key(uint32_t sym, const char *utf8) {
 	return true;
 }
 
-/* quick settings button on the taskbar: network + speaker share one button */
-int qs_button_w(void) {
-	int k = net_ok() + audio_ok();
-	return k == 2 ? 64 : 40;
-}
-
 void bt_changed(void) {
+	draw_bar();
 	if (bt_req() == BTREQ_NONE) explicit_bzero(q.bt_entry, sizeof(q.bt_entry));
 	if (q.surf) qs_resize();
 }
 /* the agent needs an answer: bring the flyout up where the question is */
 void bt_request_ui(void) {
-	if (!q.surf) qs_toggle();
+	if (!q.surf || !bt_h()) qs_show(HIT_BT);
 }
 
 void net_changed(void) {

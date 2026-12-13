@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Xplora DE
+Comment=Lightweight Windows 11 style desktop
+Exec=xplora-de-session
+TryExec=xde
+DesktopNames=XploraDE
