@@ -98,7 +98,7 @@ mkdir -p "$WORK/arch"
 git -C "$TOP" archive --format=tar --prefix=xde/ HEAD | tar -x -C "$WORK/arch"
 podman run --rm -e SOURCE_DATE_EPOCH -v "$WORK/arch:/b:Z" "$ARCH" bash -c '
   set -e
-  pacman -Syu --noconfirm --needed base-devel meson ninja wayland-protocols wlroots0.20 wayland pixman libxkbcommon \
+  pacman -Syu --noconfirm --needed base-devel meson ninja wayland-protocols tllist wlroots0.20 wayland pixman libxkbcommon \
     fcft fontconfig libdrm libpng libjpeg-turbo systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme >/dev/null
   useradd -m b; chown -R b /b
   cd /b/xde/packaging && su b -c "PKGDEST=/b makepkg --nodeps -f >/b/makepkg.log 2>&1"' \
