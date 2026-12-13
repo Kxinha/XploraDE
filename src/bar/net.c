@@ -20,7 +20,8 @@ static struct {
 	sd_bus *bus;
 	bool ok, dirty, wifi_on;
 	int kind, strength;
-	char wdev[128];
+	char wdev[128], cname[64];
+	unsigned speed;
 	struct net_ap aps[MAXAP];
 	int naps;
 	struct net_vpn vpns[MAXVPN];
@@ -191,6 +192,15 @@ static void refresh(void) {
 	if (!ptype[0]) snprintf(ptype, sizeof(ptype), "%s", fallback);
 	n.kind = !strcmp(ptype, "802-11-wireless") ? NET_WIFI :
 		!strcmp(ptype, "802-3-ethernet") ? NET_WIRED : NET_NONE;
+	/* name + link speed of the primary connection, for the flyout row */
+	n.cname[0] = 0;
+	n.speed = 0;
+	if (prim[0] && strcmp(prim, "/")) {
+		prop_str(prim, NM ".Connection.Active", "Id", n.cname, sizeof(n.cname));
+		char pdev[1][128];
+		if (n.kind == NET_WIRED && prop_paths(prim, NM ".Connection.Active", "Devices", pdev, 1) > 0)
+			n.speed = prop_u(pdev[0], NM ".Device.Wired", "Speed", "u");
+	}
 	/* wifi device + access points (one entry per ssid, strongest wins) */
 	n.wdev[0] = 0;
 	n.naps = 0;
@@ -274,6 +284,8 @@ void net_dispatch(struct pollfd *p) {
 }
 
 struct sd_bus *net_bus(void) { return n.bus; }
+const char *net_name(void) { return n.cname; }
+unsigned net_speed(void) { return n.speed; }
 bool net_ok(void) { return n.ok; }
 int net_kind(void) { return n.kind; }
 int net_strength(void) { return n.strength; }

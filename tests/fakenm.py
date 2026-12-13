@@ -17,6 +17,20 @@ if cmd == "setup":
     nm.Set("org.freedesktop.NetworkManager", "WirelessEnabled", True,
            dbus_interface="org.freedesktop.DBus.Properties")
     print(dev)
+elif cmd == "ethernet":
+    # wired link, active and primary, 1000 Mb/s
+    dev = mock.AddEthernetDevice("eth0", "eth0", 100)
+    s = dbus.Dictionary({
+        "connection": dbus.Dictionary({"id": "Wired connection 1", "type": "802-3-ethernet",
+                                       "uuid": "22222222-2222-3333-4444-555555555555"}, signature="sv"),
+    }, signature="sa{sv}")
+    st = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager/Settings")
+    conn = dbus.Interface(st, "org.freedesktop.NetworkManager.Settings").AddConnection(s)
+    act = mock.AddActiveConnection([dev], conn, "/", "eth", 2)
+    dm = dbus.Interface(bus.get_object("org.freedesktop.NetworkManager", dev), "org.freedesktop.DBus.Mock")
+    dm.UpdateProperties("org.freedesktop.NetworkManager.Device.Wired", {"Speed": dbus.UInt32(1000)})
+    mock.AddProperty("org.freedesktop.NetworkManager", "PrimaryConnection", dbus.ObjectPath(act))
+    print(dev)
 elif cmd == "vpn-add":
     s = dbus.Dictionary({
         "connection": dbus.Dictionary({"id": "Trabalho VPN", "type": "vpn",

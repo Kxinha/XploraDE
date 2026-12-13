@@ -25,13 +25,14 @@
 #define ROWS 4
 #define CELL_H 84
 #define ROW_H 44
-#define MAXRES 10
+#define MAXRES 64
 #define FOOT_H 64
 
 struct app {
 	char *id, *name, *exec, *icon, *hay; /* hay = lowercase name + generic + keywords + exec */
 	char *path;
 	bool terminal;
+	int cat;
 };
 
 static struct {
@@ -41,8 +42,12 @@ static struct {
 	bool open, configured, frame_pending, dirty;
 	struct app *apps;
 	int napps;
-	int pinned[COLS * ROWS], npinned;
+	int pinned[COLS * ROWS], npinned, nexplicit; /* explicit pins first, then autofill */
 	int res[MAXRES], nres;
+	int *lst, nlst;      /* rows of the list views (All apps, KDE pane) */
+	int view, cat, scroll;
+	bool kde;            /* menu_style = kde: Favorites / categories / list */
+	int ctx, ctx_x, ctx_y, ctx_hover; /* right click menu on app ctx (-1 closed) */
 	char query[256];
 	int sel, hover, press;
 	double mx, my;
@@ -52,7 +57,7 @@ static struct {
 	struct xkb_keymap *keymap;
 	struct xkb_state *state;
 	void (*pick)(const char *path, const char *name); /* pick mode: "New shortcut" */
-} m = { .sel = -1, .hover = -1, .press = -1 };
+} m = { .sel = -1, .hover = -1, .press = -1, .ctx = -1 };
 
 /* ---------- .desktop parsing ---------- */
 
@@ -115,6 +120,20 @@ static bool on_path(const char *prog) {
 	return false;
 }
 
+/* freedesktop main categories folded the way KDE's launcher shows them */
+static const char *cat_names[] = { "Favorites", "All Applications", "Development", "Education",
+	"Games", "Graphics", "Internet", "Multimedia", "Office", "Settings", "System", "Utilities", "Other" };
+enum { CAT_FAV, CAT_ALL, CAT_FIRST, NCAT = 13 };
+static int category_of(const char *cats) {
+	static const struct { const char *key; int cat; } map[] = {
+		{ "Settings", 9 }, { "Game", 4 }, { "Development", 2 }, { "Education", 3 }, { "Science", 3 },
+		{ "Graphics", 5 }, { "Network", 6 }, { "AudioVideo", 7 }, { "Audio", 7 }, { "Video", 7 },
+		{ "Office", 8 }, { "System", 10 }, { "Utility", 11 } };
+	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+		if (list_has(cats, map[i].key)) return map[i].cat;
+	return 12;
+}
+
 static void parse_desktop(const char *path, const char *id) {
 	if (app_seen(id)) return; /* earlier dirs win (XDG_DATA_HOME first) */
 	FILE *f = fopen(path, "r");
@@ -125,7 +144,7 @@ static void parse_desktop(const char *path, const char *id) {
 	snprintf(kfull, sizeof(kfull), "Name[%s]", full);
 	snprintf(klang, sizeof(klang), "Name[%s]", lang);
 	char *name = NULL, *lname = NULL, *fname = NULL, *gen = NULL, *kw = NULL, *exec = NULL,
-		*icon = NULL, *type = NULL;
+		*icon = NULL, *type = NULL, *cats = NULL;
 	bool hidden = false, terminal = false, in_group = false;
 	const char *desk = getenv("XDG_CURRENT_DESKTOP");
 	if (!desk) desk = "XploraDE";
@@ -153,6 +172,7 @@ static void parse_desktop(const char *path, const char *id) {
 		else if (!strcmp(k, "Exec") && !exec) exec = dupval(v);
 		else if (!strcmp(k, "Icon") && !icon) icon = dupval(v);
 		else if (!strcmp(k, "Type") && !type) type = dupval(v);
+		else if (!strcmp(k, "Categories") && !cats) cats = dupval(v);
 		else if (!strcmp(k, "NoDisplay") || !strcmp(k, "Hidden")) hidden |= !strcmp(v, "true");
 		else if (!strcmp(k, "Terminal")) terminal = !strcmp(v, "true");
 		else if (!strcmp(k, "OnlyShowIn")) hidden |= !list_has(v, desk);
@@ -171,6 +191,7 @@ static void parse_desktop(const char *path, const char *id) {
 		a->exec = exec; exec = NULL;
 		a->icon = icon; icon = NULL;
 		a->terminal = terminal;
+		a->cat = category_of(cats ? cats : "");
 		size_t hl = strlen(show) + (name ? strlen(name) : 0) + (gen ? strlen(gen) : 0) +
 			(kw ? strlen(kw) : 0) + strlen(a->exec) + 8;
 		a->hay = malloc(hl);
@@ -182,7 +203,7 @@ static void parse_desktop(const char *path, const char *id) {
 		if (m.napps % 64 == 0) m.apps = realloc(m.apps, (m.napps + 64) * sizeof(struct app));
 		m.apps[m.napps++] = (struct app){ .id = strdup(id) };
 	}
-	free(name); free(lname); free(fname); free(gen); free(kw); free(exec); free(icon); free(type);
+	free(name); free(lname); free(fname); free(gen); free(kw); free(exec); free(icon); free(type); free(cats);
 }
 
 static void scan_dir(const char *dir, const char *prefix) {
@@ -216,6 +237,53 @@ static int by_name(const void *a, const void *c) {
 	return strcasecmp(x->name, y->name);
 }
 
+/* Pinned: "pinned = a.desktop;b.desktop" in xde.conf. Until the user pins or
+ * unpins anything the defaults show, topped up alphabetically. */
+static void build_pins(void) {
+	char pins[4096];
+	themefile_conf_get(b.conf, "pinned", pins, sizeof(pins), "\x01");
+	bool custom = strcmp(pins, "\x01") != 0;
+	if (!custom) snprintf(pins, sizeof(pins), "%s",
+		"org.xplora.Xplora.desktop;xplora.desktop;foot.desktop;firefox.desktop;"
+		"chromium.desktop;google-chrome.desktop;org.kde.konsole.desktop");
+	m.npinned = 0;
+	for (char *t = strtok(pins, ";"); t && m.npinned < COLS * ROWS; t = strtok(NULL, ";")) {
+		for (int i = 0; i < m.napps; i++) {
+			if (!strcmp(m.apps[i].id, t)) { m.pinned[m.npinned++] = i; break; }
+		}
+	}
+	/* until customized the whole shown grid counts as pinned, so the first
+	 * unpin keeps everything else the user saw */
+	m.nexplicit = m.npinned;
+	for (int i = 0; !custom && i < m.napps && m.npinned < COLS * ROWS; i++) {
+		bool dup = false;
+		for (int j = 0; j < m.npinned; j++) dup |= m.pinned[j] == i;
+		if (!dup) m.pinned[m.npinned++] = i;
+	}
+	if (!custom) m.nexplicit = m.npinned;
+}
+
+static int pin_index(int app) {
+	for (int j = 0; j < m.nexplicit; j++) if (m.pinned[j] == app) return j;
+	return -1;
+}
+
+/* pin or unpin app (index into m.apps), saved to xde.conf */
+static void toggle_pin(int app) {
+	char list[4096] = "";
+	size_t used = 0;
+	int at = pin_index(app);
+	for (int j = 0; j < m.nexplicit; j++) {
+		if (j == at) continue;
+		used += snprintf(list + used, sizeof(list) - used, "%s;", m.apps[m.pinned[j]].id);
+		if (used >= sizeof(list)) return;
+	}
+	if (at < 0 && m.nexplicit >= COLS * ROWS) return; /* grid full */
+	if (at < 0) snprintf(list + used, sizeof(list) - used, "%s;", m.apps[app].id);
+	themefile_conf_set(b.conf, "pinned", list);
+	build_pins();
+}
+
 static void load_apps(void) {
 	char dir[1024];
 	const char *home = getenv("HOME");
@@ -242,22 +310,10 @@ static void load_apps(void) {
 	m.napps = k;
 	qsort(m.apps, m.napps, sizeof(struct app), by_name);
 
-	/* Pinned: "pinned = a.desktop;b.desktop" in xde.conf, then fill alphabetically. */
-	char pins[2048];
-	themefile_conf_get(b.conf, "pinned", pins, sizeof(pins),
-		"org.xplora.Xplora.desktop;xplora.desktop;foot.desktop;firefox.desktop;"
-		"chromium.desktop;google-chrome.desktop;org.kde.konsole.desktop");
-	m.npinned = 0;
-	for (char *t = strtok(pins, ";"); t && m.npinned < COLS * ROWS; t = strtok(NULL, ";")) {
-		for (int i = 0; i < m.napps; i++) {
-			if (!strcmp(m.apps[i].id, t)) { m.pinned[m.npinned++] = i; break; }
-		}
-	}
-	for (int i = 0; i < m.napps && m.npinned < COLS * ROWS; i++) {
-		bool dup = false;
-		for (int j = 0; j < m.npinned; j++) dup |= m.pinned[j] == i;
-		if (!dup) m.pinned[m.npinned++] = i;
-	}
+	build_pins();
+	char style[16];
+	themefile_conf_get(b.conf, "menu_style", style, sizeof(style), "win11");
+	m.kde = !strcmp(style, "kde");
 }
 
 static void free_apps(void) {
@@ -266,8 +322,10 @@ static void free_apps(void) {
 		free(m.apps[i].icon); free(m.apps[i].hay); free(m.apps[i].path);
 	}
 	free(m.apps);
+	free(m.lst);
 	m.apps = NULL;
-	m.napps = m.npinned = m.nres = 0;
+	m.lst = NULL;
+	m.napps = m.npinned = m.nres = m.nlst = m.nexplicit = 0;
 }
 
 /* ---------- search ---------- */
@@ -296,6 +354,7 @@ static void search(void) {
 	}
 	m.sel = m.nres ? 0 : -1;
 	m.hover = -1;
+	m.scroll = 0;
 }
 
 /* ---------- launching ---------- */
@@ -348,29 +407,93 @@ static void activate(struct app *a) {
 
 /* ---------- geometry ---------- */
 
+enum { V_GRID, V_LIST };
+enum { H_ALL = 1000, H_CAT = 2000, H_CTX = 3000 };
+#define SIDE_W 192
+#define CTX_W 200
+#define CTX_ROW 32
+static int cats[NCAT], ncats;
+
 static int grid_x(int i) { return PAD + (i % COLS) * ((MW - 2 * PAD) / COLS); }
 static int grid_y(int i) { return 124 + (i / COLS) * CELL_H; }
 static int cell_w(void) { return (MW - 2 * PAD) / COLS; }
+static bool grid_view(void) { return !m.query[0] && !m.kde && m.view == V_GRID; }
+
+/* rows of the current list view */
+static const int *rows(int *n) {
+	if (m.query[0]) { *n = m.nres; return m.res; }
+	*n = m.nlst;
+	return m.lst;
+}
+static void list_box(int *x, int *y, int *w, int *h) {
+	if (m.kde && !m.query[0]) { *x = SIDE_W + 12; *y = 80; *w = MW - SIDE_W - 24; }
+	else { *x = PAD - 8; *y = 120; *w = MW - 2 * PAD + 16; }
+	*h = MH - FOOT_H - 8 - *y;
+}
+static int visible_rows(void) { int x, y, w, h; list_box(&x, &y, &w, &h); return h / ROW_H; }
+
+/* fill m.lst for the KDE category or the Win11 All apps list */
+static void fill_list(void) {
+	if (!m.lst) m.lst = malloc((m.napps + 1) * sizeof(int));
+	m.nlst = 0;
+	ncats = 0;
+	cats[ncats++] = CAT_FAV;
+	cats[ncats++] = CAT_ALL;
+	for (int c = CAT_FIRST; c < NCAT; c++) {
+		bool any = false;
+		for (int i = 0; i < m.napps && !any; i++) any = m.apps[i].cat == c;
+		if (any) cats[ncats++] = c;
+	}
+	if (m.kde && m.cat == CAT_FAV) {
+		for (int j = 0; j < m.npinned; j++) m.lst[m.nlst++] = m.pinned[j];
+		return;
+	}
+	bool all = !m.kde || m.cat == CAT_ALL;
+	for (int i = 0; i < m.napps; i++) if (all || m.apps[i].cat == m.cat) m.lst[m.nlst++] = i;
+}
+
+static void clamp_scroll(void) {
+	int n, max;
+	rows(&n);
+	max = n - visible_rows();
+	if (m.scroll > max) m.scroll = max;
+	if (m.scroll < 0) m.scroll = 0;
+}
 
 static int hit(double x, double y) {
-	if (m.query[0]) {
-		for (int i = 0; i < m.nres; i++) {
-			int ry = 120 + i * ROW_H;
-			if (x >= PAD - 8 && x < MW - PAD + 8 && y >= ry && y < ry + ROW_H) return i;
+	if (m.ctx >= 0) {
+		int k = (int)(y - m.ctx_y - 4) / CTX_ROW;
+		if (x >= m.ctx_x && x < m.ctx_x + CTX_W && y >= m.ctx_y + 4 && k >= 0 && k < 3) return H_CTX + k;
+		return -1;
+	}
+	if (!m.query[0] && !m.kde && x >= MW - PAD - 112 && x < MW - PAD && y >= 84 && y < 112) return H_ALL;
+	if (m.kde && !m.query[0]) {
+		for (int i = 0; i < ncats; i++) {
+			int ry = 80 + i * 36;
+			if (x >= 12 && x < SIDE_W && y >= ry && y < ry + 34) return H_CAT + i;
 		}
-	} else {
+	}
+	if (grid_view()) {
 		for (int i = 0; i < m.npinned; i++) {
 			int cx = grid_x(i), cy = grid_y(i);
 			if (x >= cx && x < cx + cell_w() && y >= cy && y < cy + CELL_H - 4) return i;
 		}
+		return -1;
 	}
-	return -1;
+	int lx, ly, lw, lh, n;
+	list_box(&lx, &ly, &lw, &lh);
+	rows(&n);
+	if (x < lx || x >= lx + lw || y < ly || y >= ly + visible_rows() * ROW_H) return -1;
+	int i = m.scroll + (int)(y - ly) / ROW_H;
+	return i < n ? i : -1;
 }
 
 static struct app *app_at(int i) {
-	if (i < 0) return NULL;
-	if (m.query[0]) return i < m.nres ? &m.apps[m.res[i]] : NULL;
-	return i < m.npinned ? &m.apps[m.pinned[i]] : NULL;
+	if (i < 0 || i >= H_ALL) return NULL;
+	if (grid_view()) return i < m.npinned ? &m.apps[m.pinned[i]] : NULL;
+	int n;
+	const int *r = rows(&n);
+	return i < n ? &m.apps[r[i]] : NULL;
 }
 
 /* ---------- drawing ---------- */
@@ -435,36 +558,74 @@ static void draw(void) {
 	}
 
 	int hasc = m.f14b ? m.f14b->ascent : 12;
-	if (!m.query[0]) {
-		paint_text(&c, m.f14b, m.pick ? "New shortcut: pick an app or search" : "Pinned", PAD + 12, 92 + hasc, MW, t->bar_fg);
+	if (m.pick) paint_text(&c, m.f14b, "New shortcut: pick an app or search", PAD + 12, 92 + hasc, MW, t->bar_fg);
+	if (grid_view()) {
+		if (!m.pick) paint_text(&c, m.f14b, "Pinned", PAD + 12, 92 + hasc, MW, t->bar_fg);
 		for (int i = 0; i < m.npinned; i++) {
 			struct app *a = &m.apps[m.pinned[i]];
 			int cx = grid_x(i), cy = grid_y(i), cw = cell_w();
-			if (i == m.sel || i == m.hover) {
+			if (i == m.sel || i == m.hover || i == m.ctx) {
 				paint_rrect(&c, cx, cy, cw, CELL_H - 4, 4,
 					i == m.press && i == m.hover ? t->bar_press : t->menu_sel);
 			}
 			draw_app_icon(&c, cx + (cw - 32) / 2, cy + 12, 32, a->name, a->icon);
 			text_ellipsized(&c, b.font, a->name, cx + cw / 2, cy + 64, cw - 8, t->bar_fg, true);
 		}
-	} else if (m.nres) {
-		paint_text(&c, m.f14b, "Best match", PAD + 12, 92 + hasc, MW, t->bar_fg);
-		for (int i = 0; i < m.nres; i++) {
-			struct app *a = &m.apps[m.res[i]];
-			int ry = 120 + i * ROW_H;
-			if (i == m.sel || i == m.hover) {
-				paint_rrect(&c, PAD - 8, ry, MW - 2 * PAD + 16, ROW_H - 4, 4,
-					i == m.press && i == m.hover ? t->bar_press : t->menu_sel);
-				if (i == m.sel) paint_rrect(&c, PAD - 8, ry + 11, 3, ROW_H - 26, 1.5f, t->accent);
-			}
-			draw_app_icon(&c, PAD + 4, ry + 6, 28, a->name, a->icon);
-			text_ellipsized(&c, m.f14, a->name, PAD + 44, ry + 20 + asc / 2 - 1,
-				MW - 2 * PAD - 60, t->bar_fg, false);
-		}
 	} else {
-		char msg[300];
-		snprintf(msg, sizeof(msg), "No results for \"%s\"", m.query);
-		text_ellipsized(&c, m.f14, msg, MW / 2, 160, MW - 2 * PAD, t->bar_fg2, true);
+		if (m.kde && !m.query[0]) {
+			/* Kickoff style: categories on the left, Favorites first */
+			for (int i = 0; i < ncats; i++) {
+				int ry = 80 + i * 36;
+				bool on = cats[i] == m.cat;
+				if (on || m.hover == H_CAT + i)
+					paint_rrect(&c, 12, ry, SIDE_W - 12, 34, 4, t->menu_sel);
+				if (on) paint_rrect(&c, 12, ry + 9, 3, 16, 1.5f, t->accent);
+				paint_text(&c, on ? m.f14b : m.f14, cat_names[cats[i]], 28, ry + 17 + asc / 2 - 1,
+					SIDE_W - 4, t->bar_fg);
+			}
+			paint_fill(&c, SIDE_W + 4, 80, 1, MH - FOOT_H - 96, premul(t->menu_border, 1));
+		} else if (!m.pick) {
+			const char *head = m.query[0] ? (m.nres ? "Best match" : "") : "All apps";
+			paint_text(&c, m.f14b, head, PAD + 12, 92 + hasc, MW, t->bar_fg);
+		}
+		int lx, ly, lw, lh, n;
+		list_box(&lx, &ly, &lw, &lh);
+		const int *r = rows(&n);
+		int vis = visible_rows();
+		for (int k = 0; k < vis && m.scroll + k < n; k++) {
+			int i = m.scroll + k;
+			struct app *a = &m.apps[r[i]];
+			int ry = ly + k * ROW_H;
+			if (i == m.sel || i == m.hover || i == m.ctx) {
+				paint_rrect(&c, lx, ry, lw, ROW_H - 4, 4,
+					i == m.press && i == m.hover ? t->bar_press : t->menu_sel);
+				if (i == m.sel) paint_rrect(&c, lx, ry + 11, 3, ROW_H - 26, 1.5f, t->accent);
+			}
+			draw_app_icon(&c, lx + 12, ry + 6, 28, a->name, a->icon);
+			text_ellipsized(&c, m.f14, a->name, lx + 52, ry + 20 + asc / 2 - 1,
+				lw - 64, t->bar_fg, false);
+		}
+		if (n > vis) { /* scroll thumb */
+			int th = lh * vis / n, ty = ly + (lh - th) * m.scroll / (n - vis);
+			paint_rrect(&c, lx + lw - 3, ty, 3, th, 1.5f, t->bar_fg2);
+		}
+		if (m.query[0] && !m.nres) {
+			char msg[300];
+			snprintf(msg, sizeof(msg), "No results for \"%s\"", m.query);
+			text_ellipsized(&c, m.f14, msg, MW / 2, 160, MW - 2 * PAD, t->bar_fg2, true);
+		}
+	}
+	if (!m.query[0] && !m.kde) {
+		/* "All apps >" / "< Back", Win11 style pill */
+		int bx = MW - PAD - 112, by = 84;
+		paint_rrect(&c, bx, by, 112, 28, 4, m.hover == H_ALL ? t->menu_sel : t->menu_field);
+		const char *bl = m.view == V_GRID ? "All apps" : "Back";
+		int bw = paint_text_width(b.font, bl);
+		int tx = m.view == V_GRID ? bx + 16 : bx + 36;
+		paint_text(&c, b.font, bl, tx, by + 14 + (b.font ? b.font->ascent : 12) / 2 - 1, MW, t->bar_fg);
+		float ax = m.view == V_GRID ? tx + bw + 12 : bx + 20, ay = by + 14, d = m.view == V_GRID ? 3 : -3;
+		paint_line(&c, ax - d, ay - 4, ax + d, ay, 1.3f, t->bar_fg);
+		paint_line(&c, ax + d, ay, ax - d, ay + 4, 1.3f, t->bar_fg);
 	}
 
 	/* footer: user */
@@ -484,6 +645,22 @@ static void draw(void) {
 	paint_text(&c, b.font, uname, ux + 44, uy + (b.font ? b.font->ascent : 12) / 2 - 1, MW,
 		t->bar_fg);
 
+	struct app *ca = m.ctx >= 0 ? app_at(m.ctx) : NULL;
+	if (ca) {
+		const char *pin = pin_index((int)(ca - m.apps)) >= 0 ?
+			(m.kde ? "Remove from Favorites" : "Unpin from Start") :
+			(m.kde ? "Add to Favorites" : "Pin to Start");
+		const char *items[] = { "Open", pin, "Add to Desktop" };
+		int h = 3 * CTX_ROW + 8;
+		paint_rrect(&c, m.ctx_x, m.ctx_y, CTX_W, h, 6, t->menu_border);
+		paint_rrect(&c, m.ctx_x + 1, m.ctx_y + 1, CTX_W - 2, h - 2, 5, t->menu_bg);
+		for (int k = 0; k < 3; k++) {
+			int ry = m.ctx_y + 4 + k * CTX_ROW;
+			if (m.hover == H_CTX + k) paint_rrect(&c, m.ctx_x + 4, ry, CTX_W - 8, CTX_ROW, 4, t->menu_sel);
+			paint_text(&c, m.f14, items[k], m.ctx_x + 16, ry + CTX_ROW / 2 + asc / 2 - 1,
+				m.ctx_x + CTX_W - 8, t->bar_fg);
+		}
+	}
 	wl_surface_attach(m.surf, x->wl, 0, 0);
 	wl_surface_damage_buffer(m.surf, 0, 0, MW, MH);
 	struct wl_callback *cb = wl_surface_frame(m.surf);
@@ -525,14 +702,17 @@ static void menu_open(void) {
 	}
 	load_apps();
 	m.query[0] = 0;
-	m.sel = m.hover = m.press = -1;
+	m.sel = m.hover = m.press = m.ctx = -1;
+	m.view = V_GRID;
+	m.cat = CAT_FAV;
+	m.scroll = 0;
+	fill_list();
 	m.surf = wl_compositor_create_surface(b.comp);
 	m.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, m.surf, NULL,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-start");
 	zwlr_layer_surface_v1_add_listener(m.ls, &mls_listener, NULL);
 	zwlr_layer_surface_v1_set_size(m.ls, MW, MH);
-	zwlr_layer_surface_v1_set_anchor(m.ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
-	zwlr_layer_surface_v1_set_margin(m.ls, 0, 0, 12, 0);
+	popup_anchor(m.ls, false);
 	zwlr_layer_surface_v1_set_keyboard_interactivity(m.ls,
 		ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
 	wl_surface_commit(m.surf);
@@ -573,26 +753,86 @@ void menu_pick(void (*cb)(const char *desktop_path, const char *name)) {
 void menu_motion(double x, double y) {
 	m.mx = x; m.my = y;
 	int h = hit(x, y);
+	if (m.kde && h >= H_CAT && h < H_CTX && cats[h - H_CAT] != m.cat) {
+		m.cat = cats[h - H_CAT];
+		m.scroll = 0; m.sel = -1;
+		fill_list();
+		m.hover = h;
+		draw();
+		return;
+	}
 	if (h != m.hover) { m.hover = h; draw(); }
 }
 void menu_leave(void) {
 	m.press = -1;
 	if (m.hover != -1) { m.hover = -1; draw(); }
 }
-void menu_button(bool pressed) {
+void menu_scroll(double delta) {
+	if (m.ctx >= 0 || grid_view()) return;
+	m.scroll += delta > 0 ? 3 : -3;
+	clamp_scroll();
+	m.hover = hit(m.mx, m.my);
+	draw();
+}
+
+static void ctx_run(int k) {
+	struct app *a = app_at(m.ctx);
+	m.ctx = -1;
+	if (!a) { draw(); return; }
+	if (k == 0) { activate(a); return; }
+	if (k == 1) {
+		toggle_pin((int)(a - m.apps));
+		if (m.kde && m.cat == CAT_FAV) fill_list();
+		clamp_scroll();
+	}
+	if (k == 2 && a->path) desktop_add_shortcut(a->path);
+	m.hover = hit(m.mx, m.my);
+	draw();
+}
+
+void menu_button(uint32_t button, bool pressed) {
 	int h = hit(m.mx, m.my);
+	if (m.ctx >= 0) { /* the popup eats the click; outside it just closes */
+		if (pressed) return;
+		if (h >= H_CTX && button == BTN_LEFT) ctx_run(h - H_CTX);
+		else { m.ctx = -1; m.hover = hit(m.mx, m.my); draw(); }
+		return;
+	}
+	if (button == BTN_RIGHT) {
+		if (pressed || !app_at(h) || m.pick) return;
+		m.ctx = h;
+		m.ctx_x = (int)m.mx + CTX_W > MW - 8 ? MW - 8 - CTX_W : (int)m.mx;
+		m.ctx_y = (int)m.my + 3 * CTX_ROW + 8 > MH - 8 ? MH - 8 - 3 * CTX_ROW - 8 : (int)m.my;
+		m.hover = hit(m.mx, m.my);
+		draw();
+		return;
+	}
+	if (button != BTN_LEFT) return;
 	if (pressed) {
 		m.press = h;
 		draw();
 		return;
 	}
-	struct app *a = (h >= 0 && h == m.press) ? app_at(h) : NULL;
+	bool same = h == m.press;
 	m.press = -1;
-	if (a) {
-		activate(a);
-	} else {
+	if (same && h == H_ALL) {
+		m.view = m.view == V_GRID ? V_LIST : V_GRID;
+		m.scroll = 0; m.sel = -1;
+		fill_list();
+		m.hover = hit(m.mx, m.my);
 		draw();
+		return;
 	}
+	if (same && h >= H_CAT && h < H_CTX) {
+		m.cat = cats[h - H_CAT];
+		m.scroll = 0; m.sel = -1;
+		fill_list();
+		draw();
+		return;
+	}
+	struct app *a = same ? app_at(h) : NULL;
+	if (a) activate(a);
+	else draw();
 }
 
 /* ---------- keyboard ---------- */
@@ -630,16 +870,27 @@ static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_s
 }
 
 static void move_sel(int dx, int dy) {
-	if (m.query[0]) {
-		if (!m.nres) return;
-		int s = m.sel + dy + dx;
-		m.sel = s < 0 ? 0 : s >= m.nres ? m.nres - 1 : s;
-	} else {
+	if (grid_view()) {
 		if (!m.npinned) return;
 		if (m.sel < 0) { m.sel = 0; return; }
 		int s = m.sel + dx + dy * COLS;
 		if (s >= 0 && s < m.npinned) m.sel = s;
+		return;
 	}
+	if (m.kde && !m.query[0] && dx) { /* Left/Right walk the categories */
+		int i = 0;
+		while (i < ncats && cats[i] != m.cat) i++;
+		i += dx;
+		if (i >= 0 && i < ncats) { m.cat = cats[i]; m.scroll = 0; m.sel = -1; fill_list(); }
+		return;
+	}
+	int n;
+	rows(&n);
+	if (!n) return;
+	int s = m.sel + dy + (m.query[0] ? dx : 0);
+	m.sel = s < 0 ? 0 : s >= n ? n - 1 : s;
+	if (m.sel < m.scroll) m.scroll = m.sel;
+	if (m.sel >= m.scroll + visible_rows()) m.scroll = m.sel - visible_rows() + 1;
 }
 
 static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key,
@@ -664,7 +915,9 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 	if (!m.open) return;
 	switch (sym) {
 	case XKB_KEY_Escape:
-		if (m.query[0]) { m.query[0] = 0; m.sel = -1; m.hover = -1; draw(); }
+		if (m.ctx >= 0) { m.ctx = -1; draw(); }
+		else if (m.query[0]) { m.query[0] = 0; m.sel = -1; m.hover = -1; m.scroll = 0; draw(); }
+		else if (!m.kde && m.view == V_LIST) { m.view = V_GRID; m.sel = -1; draw(); }
 		else menu_close();
 		return;
 	case XKB_KEY_Return: case XKB_KEY_KP_Enter: {
@@ -676,12 +929,14 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 	case XKB_KEY_Down: move_sel(0, 1); draw(); return;
 	case XKB_KEY_Left: if (!m.query[0]) { move_sel(-1, 0); draw(); } return;
 	case XKB_KEY_Right: if (!m.query[0]) { move_sel(1, 0); draw(); } return;
+	case XKB_KEY_Page_Up: case XKB_KEY_Page_Down:
+		move_sel(0, (sym == XKB_KEY_Page_Up ? -1 : 1) * visible_rows()); draw(); return;
 	case XKB_KEY_BackSpace: {
 		size_t n = strlen(m.query);
 		if (!n) return;
 		do n--; while (n > 0 && ((unsigned char)m.query[n] & 0xc0) == 0x80);
 		m.query[n] = 0;
-		if (m.query[0]) search(); else m.sel = -1;
+		if (m.query[0]) search(); else { m.sel = -1; m.scroll = 0; }
 		draw();
 		return;
 	}

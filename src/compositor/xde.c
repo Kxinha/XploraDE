@@ -1023,6 +1023,21 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	wlr_scene_output_layout_add_output(server->scene_layout, l_output, scene_output);
 	wlr_output_layout_get_box(server->output_layout, wlr_output, &output->usable);
 	layers_arrange(output);
+	/* Start with a visible pointer: wlroots shows nothing until an image is
+	 * set, which used to wait for the first mouse move. Park it in the middle
+	 * of the main display (xde.conf primary), else of the first screen. */
+	{
+		char prim[64];
+		themefile_conf_get(server->config_path, "primary", prim, sizeof(prim), "");
+		bool outside = !wlr_output_layout_output_at(server->output_layout,
+			server->cursor->x, server->cursor->y);
+		if (outside || (!server->cursor_placed && !strcmp(prim, wlr_output->name))) {
+			struct wlr_box ob = output->usable;
+			wlr_cursor_warp(server->cursor, NULL, ob.x + ob.width / 2.0, ob.y + ob.height / 2.0);
+			if (!strcmp(prim, wlr_output->name)) server->cursor_placed = true;
+		}
+		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+	}
 	/* Connector enumeration order must not override a saved off switch. */
 	if (!output->temporary) wl_list_for_each(other, &server->outputs, link) {
 		if (!other->temporary) continue;

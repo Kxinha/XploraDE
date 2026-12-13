@@ -26,7 +26,9 @@ void net_pollfd(struct pollfd *p);
 void net_dispatch(struct pollfd *p);
 bool net_ok(void);
 int net_kind(void);
-int net_strength(void);         /* active AP, 0 when not on Wi-Fi */
+int net_strength(void);
+const char *net_name(void);    /* primary connection id, "" if none */
+unsigned net_speed(void);      /* wired link speed in Mb/s, 0 unknown */         /* active AP, 0 when not on Wi-Fi */
 bool net_has_wifi(void);
 bool net_wifi_enabled(void);
 void net_set_wifi(bool on);
