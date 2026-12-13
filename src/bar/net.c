@@ -33,6 +33,9 @@ static struct {
 	struct net_eth eths[MAXVPN];
 	int neth;
 	char edev[128]; /* first ethernet device */
+	struct net_conn conns[MAXSAVED];
+	int nconn;
+	bool hotspot;
 } n;
 
 static int get_prop(const char *path, const char *iface, const char *prop, const char *sig,
@@ -93,8 +96,10 @@ static void ssid_of(const void *d, size_t len, char *out) {
 
 /* Settings.Connection.GetSettings: a{sa{sv}}, we want connection.type/id and
  * 802-11-wireless.ssid */
-static void read_settings(const char *path, char *type, char *id, char *ssid) {
+static void read_settings(const char *path, char *type, char *id, char *ssid, bool *autoc, bool *ap) {
 	type[0] = id[0] = ssid[0] = 0;
+	*autoc = true;
+	*ap = false;
 	sd_bus_message *r = NULL;
 	if (sd_bus_call_method(n.bus, NM, path, NM ".Settings.Connection", "GetSettings", NULL, &r, "") < 0)
 		return;
@@ -111,6 +116,16 @@ static void read_settings(const char *path, char *type, char *id, char *ssid) {
 						sd_bus_message_enter_container(r, 'v', "s") > 0) {
 					sd_bus_message_read(r, "s", &s);
 					snprintf(!strcmp(k, "type") ? type : id, 64, "%s", s);
+					sd_bus_message_exit_container(r);
+				} else if (con && !strcmp(k, "autoconnect") && sd_bus_message_enter_container(r, 'v', "b") > 0) {
+					int b = 1;
+					sd_bus_message_read(r, "b", &b);
+					*autoc = b;
+					sd_bus_message_exit_container(r);
+				} else if (!strcmp(grp, "802-11-wireless") && !strcmp(k, "mode") &&
+						sd_bus_message_enter_container(r, 'v', "s") > 0) {
+					sd_bus_message_read(r, "s", &s);
+					*ap = !strcmp(s, "ap");
 					sd_bus_message_exit_container(r);
 				} else if (!strcmp(grp, "802-11-wireless") && !strcmp(k, "ssid") &&
 						sd_bus_message_enter_container(r, 'v', "ay") > 0) {
@@ -154,13 +169,26 @@ static void refresh(void) {
 	sd_bus_message_unref(r);
 	n.wifi_on = prop_u(NMP, NM, "WirelessEnabled", "b");
 	/* saved connections: wifi ssids and vpns */
-	n.nsaved = n.nvpn = n.neth = 0;
+	n.nsaved = n.nvpn = n.neth = n.nconn = 0;
+	n.hotspot = false;
+	bool isap[MAXSAVED] = { 0 };
 	r = NULL;
 	if (sd_bus_call_method(n.bus, NM, NMP "/Settings", NM ".Settings", "ListConnections", NULL, &r, "") >= 0) {
 		int k = read_paths(r, paths, MAXSAVED);
 		for (int i = 0; i < k; i++) {
 			char type[64], id[64], ssid[64];
-			read_settings(paths[i], type, id, ssid);
+			bool autoc, ap;
+			read_settings(paths[i], type, id, ssid, &autoc, &ap);
+			if (type[0] && strcmp(type, "loopback") && n.nconn < MAXSAVED) {
+				isap[n.nconn] = ap;
+				struct net_conn *c = &n.conns[n.nconn++];
+				snprintf(c->id, sizeof(c->id), "%s", id[0] ? id : ssid[0] ? ssid : type);
+				snprintf(c->path, sizeof(c->path), "%s", paths[i]);
+				snprintf(c->type, sizeof(c->type), "%s", type);
+				c->active[0] = 0;
+				c->autoconnect = autoc;
+			}
+			if (ap) continue; /* our own hotspot is not a network to join */
 			if (!strcmp(type, "802-11-wireless") && ssid[0] && n.nsaved < MAXSAVED) {
 				snprintf(n.saved[n.nsaved].ssid, 64, "%s", ssid);
 				snprintf(n.saved[n.nsaved++].path, 128, "%s", paths[i]);
@@ -197,6 +225,11 @@ static void refresh(void) {
 			if (!strcmp(n.eths[v].path, conn)) snprintf(n.eths[v].active, 128, "%s", paths[i]);
 		for (int v = 0; v < n.nvpn; v++)
 			if (!strcmp(n.vpns[v].path, conn)) snprintf(n.vpns[v].active, 128, "%s", paths[i]);
+		for (int v = 0; v < n.nconn; v++)
+			if (!strcmp(n.conns[v].path, conn)) {
+				snprintf(n.conns[v].active, 128, "%s", paths[i]);
+				if (isap[v]) n.hotspot = true;
+			}
 	}
 	char prim[128] = "", ptype[64] = "";
 	if (prop_obj(NMP, NM, "PrimaryConnection", prim, sizeof(prim)) && strcmp(prim, "/"))
@@ -445,12 +478,18 @@ void net_wired_details(struct net_wired_info *o) {
 		addr_list(cfg, NM ".IP6Config", "AddressData", o->ip6, sizeof(o->ip6), true);
 }
 
-bool net_eth_get_ipv4(int i, struct net_ipv4 *o) {
+/* ---------- profiles: IPv4/IPv6, autoconnect, forget ---------- */
+
+static const struct net_conn *conn_by_path(const char *path) {
+	for (int i = 0; i < n.nconn; i++) if (!strcmp(n.conns[i].path, path)) return &n.conns[i];
+	return NULL;
+}
+
+bool net_conn_get_ipv4(const char *path, struct net_ipv4 *o) {
 	memset(o, 0, sizeof(*o));
 	o->prefix = 24;
-	const struct net_eth *e = net_eth(i);
 	sd_bus_message *r = NULL;
-	if (!e || sd_bus_call_method(n.bus, NM, e->path, NM ".Settings.Connection", "GetSettings", NULL, &r, "") < 0) {
+	if (!path || !*path || sd_bus_call_method(n.bus, NM, path, NM ".Settings.Connection", "GetSettings", NULL, &r, "") < 0) {
 		sd_bus_message_unref(r);
 		return false;
 	}
@@ -458,12 +497,19 @@ bool net_eth_get_ipv4(int i, struct net_ipv4 *o) {
 		while (sd_bus_message_enter_container(r, 'e', "sa{sv}") > 0) {
 			const char *grp;
 			sd_bus_message_read(r, "s", &grp);
-			if (strcmp(grp, "ipv4")) { sd_bus_message_skip(r, "a{sv}"); sd_bus_message_exit_container(r); continue; }
+			bool v6 = !strcmp(grp, "ipv6");
+			if (strcmp(grp, "ipv4") && !v6) { sd_bus_message_skip(r, "a{sv}"); sd_bus_message_exit_container(r); continue; }
 			sd_bus_message_enter_container(r, 'a', "{sv}");
 			while (sd_bus_message_enter_container(r, 'e', "sv") > 0) {
 				const char *k, *s;
 				sd_bus_message_read(r, "s", &k);
-				if (!strcmp(k, "method") && sd_bus_message_enter_container(r, 'v', "s") > 0) {
+				if (v6) {
+					if (!strcmp(k, "method") && sd_bus_message_enter_container(r, 'v', "s") > 0) {
+						sd_bus_message_read(r, "s", &s);
+						o->ip6_off = !strcmp(s, "disabled") || !strcmp(s, "ignore");
+						sd_bus_message_exit_container(r);
+					} else sd_bus_message_skip(r, "v");
+				} else if (!strcmp(k, "method") && sd_bus_message_enter_container(r, 'v', "s") > 0) {
 					sd_bus_message_read(r, "s", &s);
 					o->manual = !strcmp(s, "manual");
 					sd_bus_message_exit_container(r);
@@ -517,48 +563,117 @@ bool net_eth_get_ipv4(int i, struct net_ipv4 *o) {
 	sd_bus_message_unref(r);
 	return true;
 }
+bool net_eth_get_ipv4(int i, struct net_ipv4 *o) {
+	const struct net_eth *e = net_eth(i);
+	return net_conn_get_ipv4(e ? e->path : NULL, o);
+}
 
 static bool ip4_ok(const char *s) { struct in_addr a; return inet_pton(AF_INET, s, &a) == 1; }
 
-/* GetSettings -> same dict with a new ipv4 group -> Update (saved to disk) ->
- * activate again so the new addresses apply now */
-bool net_eth_set_ipv4(int i, const struct net_ipv4 *in) {
-	const struct net_eth *e = net_eth(i);
-	if (!e) return false;
-	uint32_t dns[8];
-	int ndns = 0;
-	char tmp[160];
-	snprintf(tmp, sizeof(tmp), "%s", in->dns);
-	for (char *t = strtok(tmp, ", ;"); t && ndns < 8; t = strtok(NULL, ", ;")) {
-		struct in_addr a;
-		if (inet_pton(AF_INET, t, &a) != 1) return false;
-		dns[ndns++] = a.s_addr; /* NM wants network byte order */
+/* one group to rebuild in an Update: keys named in drop (or every key when
+ * all) are left out, then add() appends the new ones */
+struct edit {
+	const char *grp;
+	bool all;
+	const char *drop[4];
+	void (*add)(sd_bus_message *m, const void *ud);
+	const void *ud;
+	bool seen;
+};
+static bool dropped(const struct edit *e, const char *k) {
+	if (e->all) return true;
+	for (int i = 0; i < 4 && e->drop[i]; i++) if (!strcmp(e->drop[i], k)) return true;
+	return false;
+}
+/* the secrets of one setting (Wi-Fi password) go back in, GetSettings never has them */
+static void copy_secrets(sd_bus_message *m, sd_bus_message *sec, const char *grp) {
+	if (!sec || sd_bus_message_rewind(sec, true) < 0) return;
+	if (sd_bus_message_enter_container(sec, 'a', "{sa{sv}}") <= 0) return;
+	while (sd_bus_message_enter_container(sec, 'e', "sa{sv}") > 0) {
+		const char *g;
+		sd_bus_message_read(sec, "s", &g);
+		if (strcmp(g, grp)) { sd_bus_message_skip(sec, "a{sv}"); sd_bus_message_exit_container(sec); continue; }
+		sd_bus_message_enter_container(sec, 'a', "{sv}");
+		while (sd_bus_message_enter_container(sec, 'e', "sv") > 0) {
+			const char *k;
+			sd_bus_message_read(sec, "s", &k);
+			sd_bus_message_open_container(m, 'e', "sv");
+			sd_bus_message_append(m, "s", k);
+			sd_bus_message_copy(m, sec, false);
+			sd_bus_message_close_container(m);
+			sd_bus_message_exit_container(sec);
+		}
+		sd_bus_message_exit_container(sec);
+		sd_bus_message_exit_container(sec);
+		return;
 	}
-	if (in->manual && (!ip4_ok(in->addr) || in->prefix < 1 || in->prefix > 32 ||
-			(in->gw[0] && !ip4_ok(in->gw)))) return false;
-	sd_bus_message *r = NULL, *m = NULL;
-	if (sd_bus_call_method(n.bus, NM, e->path, NM ".Settings.Connection", "GetSettings", NULL, &r, "") < 0 ||
-			sd_bus_message_new_method_call(n.bus, &m, NM, e->path, NM ".Settings.Connection", "Update") < 0) {
+}
+/* GetSettings -> same dict with the edits -> Update (saved to disk) */
+static bool conn_update(const char *path, struct edit *ed, int ned) {
+	sd_bus_message *r = NULL, *m = NULL, *sec = NULL;
+	if (sd_bus_call_method(n.bus, NM, path, NM ".Settings.Connection", "GetSettings", NULL, &r, "") < 0 ||
+			sd_bus_message_new_method_call(n.bus, &m, NM, path, NM ".Settings.Connection", "Update") < 0) {
 		sd_bus_message_unref(r);
 		return false;
 	}
+	const struct net_conn *c = conn_by_path(path);
+	if (c && !strcmp(c->type, "802-11-wireless") &&
+			sd_bus_call_method(n.bus, NM, path, NM ".Settings.Connection", "GetSecrets", NULL, &sec, "s",
+				"802-11-wireless-security") < 0) sec = sd_bus_message_unref(sec);
 	sd_bus_message_open_container(m, 'a', "{sa{sv}}");
 	if (sd_bus_message_enter_container(r, 'a', "{sa{sv}}") > 0)
 		while (sd_bus_message_enter_container(r, 'e', "sa{sv}") > 0) {
 			const char *grp;
 			sd_bus_message_read(r, "s", &grp);
-			if (!strcmp(grp, "ipv4")) sd_bus_message_skip(r, "a{sv}");
-			else {
-				sd_bus_message_open_container(m, 'e', "sa{sv}");
-				sd_bus_message_append(m, "s", grp);
-				sd_bus_message_copy(m, r, false);
-				sd_bus_message_close_container(m);
+			struct edit *e = NULL;
+			for (int i = 0; i < ned; i++) if (!strcmp(ed[i].grp, grp)) e = &ed[i];
+			sd_bus_message_open_container(m, 'e', "sa{sv}");
+			sd_bus_message_append(m, "s", grp);
+			sd_bus_message_open_container(m, 'a', "{sv}");
+			sd_bus_message_enter_container(r, 'a', "{sv}");
+			while (sd_bus_message_enter_container(r, 'e', "sv") > 0) {
+				const char *k;
+				sd_bus_message_read(r, "s", &k);
+				if (e && dropped(e, k)) sd_bus_message_skip(r, "v");
+				else {
+					sd_bus_message_open_container(m, 'e', "sv");
+					sd_bus_message_append(m, "s", k);
+					sd_bus_message_copy(m, r, false);
+					sd_bus_message_close_container(m);
+				}
+				sd_bus_message_exit_container(r);
 			}
 			sd_bus_message_exit_container(r);
+			if (!strcmp(grp, "802-11-wireless-security")) copy_secrets(m, sec, grp);
+			if (e) { e->add(m, e->ud); e->seen = true; }
+			sd_bus_message_close_container(m);
+			sd_bus_message_close_container(m);
+			sd_bus_message_exit_container(r);
 		}
-	sd_bus_message_open_container(m, 'e', "sa{sv}");
-	sd_bus_message_append(m, "s", "ipv4");
-	sd_bus_message_open_container(m, 'a', "{sv}");
+	for (int i = 0; i < ned; i++) {
+		if (ed[i].seen) continue;
+		sd_bus_message_open_container(m, 'e', "sa{sv}");
+		sd_bus_message_append(m, "s", ed[i].grp);
+		sd_bus_message_open_container(m, 'a', "{sv}");
+		ed[i].add(m, ed[i].ud);
+		sd_bus_message_close_container(m);
+		sd_bus_message_close_container(m);
+	}
+	sd_bus_message_close_container(m);
+	sd_bus_message_unref(r);
+	sd_bus_message_unref(sec);
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	int rc = sd_bus_call(n.bus, m, TMO, &err, NULL);
+	sd_bus_message_unref(m);
+	if (rc < 0) { fprintf(stderr, "xde: connection update failed: %s\n", err.message ? err.message : "?"); sd_bus_error_free(&err); return false; }
+	n.dirty = true;
+	return true;
+}
+
+struct ip4_new { const struct net_ipv4 *in; uint32_t dns[8]; int ndns; };
+static void add_ipv4(sd_bus_message *m, const void *ud) {
+	const struct ip4_new *x = ud;
+	const struct net_ipv4 *in = x->in;
 	sd_bus_message_append(m, "{sv}", "method", "s", in->manual ? "manual" : "auto");
 	if (in->manual) {
 		sd_bus_message_open_container(m, 'e', "sv");
@@ -571,25 +686,212 @@ bool net_eth_set_ipv4(int i, const struct net_ipv4 *in) {
 		sd_bus_message_close_container(m);
 		if (in->gw[0]) sd_bus_message_append(m, "{sv}", "gateway", "s", in->gw);
 	}
-	if (ndns) {
+	if (x->ndns) {
 		sd_bus_message_open_container(m, 'e', "sv");
 		sd_bus_message_append(m, "s", "dns");
 		sd_bus_message_open_container(m, 'v', "au");
-		sd_bus_message_append_array(m, 'u', dns, ndns * sizeof(uint32_t));
+		sd_bus_message_append_array(m, 'u', x->dns, x->ndns * sizeof(uint32_t));
 		sd_bus_message_close_container(m);
 		sd_bus_message_close_container(m);
 		if (!in->manual) sd_bus_message_append(m, "{sv}", "ignore-auto-dns", "b", 1);
 	}
-	sd_bus_message_close_container(m);
-	sd_bus_message_close_container(m);
-	sd_bus_message_close_container(m);
-	sd_bus_message_unref(r);
-	sd_bus_error err = SD_BUS_ERROR_NULL;
-	int rc = sd_bus_call(n.bus, m, TMO, &err, NULL);
-	sd_bus_message_unref(m);
-	if (rc < 0) { fprintf(stderr, "xde: ipv4 update failed: %s\n", err.message ? err.message : "?"); sd_bus_error_free(&err); return false; }
-	sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "ActivateConnection", NULL, NULL,
-		"ooo", e->path, n.edev[0] ? n.edev : "/", "/");
-	n.dirty = true;
+}
+static void add_ipv6(sd_bus_message *m, const void *ud) {
+	sd_bus_message_append(m, "{sv}", "method", "s", *(const bool *)ud ? "disabled" : "auto");
+}
+static void reactivate(const struct net_conn *c, const char *path) {
+	bool wifi = c && !strcmp(c->type, "802-11-wireless"), eth = c && !strcmp(c->type, "802-3-ethernet");
+	/* only what is up (or the cable, which KDE also brings up) gets the new addresses now */
+	if (!(c && c->active[0]) && !eth) return;
+	sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "ActivateConnection", NULL, NULL, "ooo", path,
+		wifi && n.wdev[0] ? n.wdev : eth && n.edev[0] ? n.edev : "/", "/");
+}
+bool net_conn_set_ipv4(const char *path, const struct net_ipv4 *in) {
+	if (!path || !*path) return false;
+	struct ip4_new x = { .in = in };
+	char tmp[160];
+	snprintf(tmp, sizeof(tmp), "%s", in->dns);
+	char *save = NULL;
+	for (char *t = strtok_r(tmp, ", ;", &save); t && x.ndns < 8; t = strtok_r(NULL, ", ;", &save)) {
+		struct in_addr a;
+		if (inet_pton(AF_INET, t, &a) != 1) return false;
+		x.dns[x.ndns++] = a.s_addr; /* NM wants network byte order */
+	}
+	if (in->manual && (!ip4_ok(in->addr) || in->prefix < 1 || in->prefix > 32 ||
+			(in->gw[0] && !ip4_ok(in->gw)))) return false;
+	/* IPv6 is rewritten only when its on/off switch changed: manual v6 setups stay intact */
+	struct net_ipv4 old;
+	bool v6 = net_conn_get_ipv4(path, &old) && old.ip6_off != in->ip6_off;
+	struct edit ed[2] = {
+		{ .grp = "ipv4", .all = true, .add = add_ipv4, .ud = &x },
+		{ .grp = "ipv6", .drop = { "method" }, .add = add_ipv6, .ud = &in->ip6_off },
+	};
+	if (!conn_update(path, ed, v6 ? 2 : 1)) return false;
+	reactivate(conn_by_path(path), path);
 	return true;
+}
+bool net_eth_set_ipv4(int i, const struct net_ipv4 *in) {
+	const struct net_eth *e = net_eth(i);
+	return e && net_conn_set_ipv4(e->path, in);
+}
+static void add_autoc(sd_bus_message *m, const void *ud) {
+	sd_bus_message_append(m, "{sv}", "autoconnect", "b", *(const bool *)ud);
+}
+bool net_conn_set_autoconnect(const char *path, bool on) {
+	struct edit ed = { .grp = "connection", .drop = { "autoconnect" }, .add = add_autoc, .ud = &on };
+	return conn_update(path, &ed, 1);
+}
+void net_conn_forget(const char *path) {
+	const struct net_conn *c = conn_by_path(path);
+	if (c && c->active[0])
+		sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "DeactivateConnection", NULL, NULL, "o", c->active);
+	sd_bus_call_method_async(n.bus, NULL, NM, path, NM ".Settings.Connection", "Delete", NULL, NULL, "");
+	n.dirty = true;
+}
+int net_nconn(void) { return n.nconn; }
+const struct net_conn *net_conn(int i) { return i >= 0 && i < n.nconn ? &n.conns[i] : NULL; }
+void net_conn_toggle(int i) {
+	const struct net_conn *c = net_conn(i);
+	if (!c) return;
+	if (c->active[0])
+		sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "DeactivateConnection", NULL, NULL, "o", c->active);
+	else {
+		bool wifi = !strcmp(c->type, "802-11-wireless"), eth = !strcmp(c->type, "802-3-ethernet");
+		sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "ActivateConnection", NULL, NULL, "ooo", c->path,
+			wifi && n.wdev[0] ? n.wdev : eth && n.edev[0] ? n.edev : "/", "/");
+	}
+}
+
+/* ---------- hidden network, hotspot ---------- */
+
+static void open_group(sd_bus_message *m, const char *g) {
+	sd_bus_message_open_container(m, 'e', "sa{sv}");
+	sd_bus_message_append(m, "s", g);
+	sd_bus_message_open_container(m, 'a', "{sv}");
+}
+static void close_group(sd_bus_message *m) {
+	sd_bus_message_close_container(m);
+	sd_bus_message_close_container(m);
+}
+static void add_ssid(sd_bus_message *m, const char *ssid) {
+	sd_bus_message_open_container(m, 'e', "sv");
+	sd_bus_message_append(m, "s", "ssid");
+	sd_bus_message_open_container(m, 'v', "ay");
+	sd_bus_message_append_array(m, 'y', ssid, strlen(ssid));
+	sd_bus_message_close_container(m);
+	sd_bus_message_close_container(m);
+}
+static bool psk_ok(const char *p) { size_t l = p ? strlen(p) : 0; return l >= 8 && l <= 63; }
+
+bool net_connect_hidden(const char *ssid, const char *psk) {
+	size_t l = ssid ? strlen(ssid) : 0;
+	bool secure = psk && *psk;
+	if (!n.wdev[0] || l < 1 || l > 32 || (secure && !psk_ok(psk))) return false;
+	sd_bus_message *m = NULL;
+	if (sd_bus_message_new_method_call(n.bus, &m, NM, NMP, NM, "AddAndActivateConnection") < 0) return false;
+	sd_bus_message_open_container(m, 'a', "{sa{sv}}");
+	open_group(m, "connection");
+	sd_bus_message_append(m, "{sv}", "id", "s", ssid);
+	sd_bus_message_append(m, "{sv}", "type", "s", "802-11-wireless");
+	close_group(m);
+	open_group(m, "802-11-wireless");
+	add_ssid(m, ssid);
+	sd_bus_message_append(m, "{sv}", "hidden", "b", 1);
+	close_group(m);
+	if (secure) {
+		open_group(m, "802-11-wireless-security");
+		sd_bus_message_append(m, "{sv}", "key-mgmt", "s", "wpa-psk");
+		sd_bus_message_append(m, "{sv}", "psk", "s", psk);
+		close_group(m);
+	}
+	sd_bus_message_close_container(m);
+	sd_bus_message_append(m, "oo", n.wdev, "/");
+	int r = sd_bus_call_async(n.bus, NULL, m, NULL, NULL, 0);
+	sd_bus_message_unref(m);
+	n.dirty = true;
+	return r >= 0;
+}
+
+bool net_hotspot_on(void) { return n.hotspot; }
+bool net_hotspot(bool on, const char *ssid, const char *psk) {
+	if (!on) {
+		for (int i = 0; i < n.nconn; i++) {
+			struct net_conn *c = &n.conns[i];
+			if (!c->active[0] || strcmp(c->type, "802-11-wireless")) continue;
+			char ty[64], id[64], ss[64];
+			bool autoc, ap;
+			read_settings(c->path, ty, id, ss, &autoc, &ap);
+			if (ap) sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "DeactivateConnection", NULL, NULL, "o", c->active);
+		}
+		n.dirty = true;
+		return true;
+	}
+	size_t l = ssid ? strlen(ssid) : 0;
+	if (!n.wdev[0] || l < 1 || l > 32 || !psk_ok(psk)) return false;
+	/* one profile named Hotspot, rewritten each time (like GNOME) */
+	for (int i = 0; i < n.nconn; i++)
+		if (!strcmp(n.conns[i].id, "Hotspot"))
+			sd_bus_call_method(n.bus, NM, n.conns[i].path, NM ".Settings.Connection", "Delete", NULL, NULL, "");
+	sd_bus_message *m = NULL;
+	if (sd_bus_message_new_method_call(n.bus, &m, NM, NMP, NM, "AddAndActivateConnection") < 0) return false;
+	sd_bus_message_open_container(m, 'a', "{sa{sv}}");
+	open_group(m, "connection");
+	sd_bus_message_append(m, "{sv}", "id", "s", "Hotspot");
+	sd_bus_message_append(m, "{sv}", "type", "s", "802-11-wireless");
+	sd_bus_message_append(m, "{sv}", "autoconnect", "b", 0);
+	close_group(m);
+	open_group(m, "802-11-wireless");
+	add_ssid(m, ssid);
+	sd_bus_message_append(m, "{sv}", "mode", "s", "ap");
+	close_group(m);
+	open_group(m, "802-11-wireless-security");
+	sd_bus_message_append(m, "{sv}", "key-mgmt", "s", "wpa-psk");
+	sd_bus_message_append(m, "{sv}", "psk", "s", psk);
+	close_group(m);
+	open_group(m, "ipv4");
+	sd_bus_message_append(m, "{sv}", "method", "s", "shared");
+	close_group(m);
+	open_group(m, "ipv6");
+	sd_bus_message_append(m, "{sv}", "method", "s", "ignore");
+	close_group(m);
+	sd_bus_message_close_container(m);
+	sd_bus_message_append(m, "oo", n.wdev, "/");
+	int r = sd_bus_call_async(n.bus, NULL, m, NULL, NULL, 0);
+	sd_bus_message_unref(m);
+	n.dirty = true;
+	return r >= 0;
+}
+
+/* Wi-Fi card + the access point it is on */
+void net_wifi_details(struct net_wired_info *o) {
+	memset(o, 0, sizeof(*o));
+	if (!n.ok || !n.wdev[0]) return;
+	prop_str(n.wdev, NM ".Device", "Interface", o->iface, sizeof(o->iface));
+	if (!prop_str(n.wdev, NM ".Device", "HwAddress", o->mac, sizeof(o->mac)))
+		prop_str(n.wdev, NM ".Device.Wireless", "HwAddress", o->mac, sizeof(o->mac));
+	o->up = prop_u(n.wdev, NM ".Device", "State", "u") == 100;
+	o->speed = prop_u(n.wdev, NM ".Device.Wireless", "Bitrate", "u") / 1000;
+	char ap[128] = "";
+	if (prop_obj(n.wdev, NM ".Device.Wireless", "ActiveAccessPoint", ap, sizeof(ap)) && strcmp(ap, "/") && ap[0]) {
+		sd_bus_message *m = NULL;
+		const void *d;
+		size_t len;
+		if (get_prop(ap, NM ".AccessPoint", "Ssid", "ay", &m) > 0 && sd_bus_message_read_array(m, 'y', &d, &len) >= 0)
+			ssid_of(d, len, o->ssid);
+		sd_bus_message_unref(m);
+		o->freq = prop_u(ap, NM ".AccessPoint", "Frequency", "u");
+		o->strength = prop_u(ap, NM ".AccessPoint", "Strength", "y");
+		uint32_t rsn = prop_u(ap, NM ".AccessPoint", "RsnFlags", "u"), wpa = prop_u(ap, NM ".AccessPoint", "WpaFlags", "u");
+		/* key management bits: 0x100 PSK, 0x200 802.1X, 0x400 SAE (WPA3) */
+		snprintf(o->sec, sizeof(o->sec), "%s", rsn & 0x400 ? "WPA3 Personal" : rsn & 0x200 ? "WPA2 Enterprise" :
+			rsn ? "WPA2 Personal" : wpa ? "WPA Personal" : prop_u(ap, NM ".AccessPoint", "Flags", "u") & 1 ? "WEP" : "Open");
+	}
+	char cfg[128];
+	if (prop_obj(n.wdev, NM ".Device", "Ip4Config", cfg, sizeof(cfg)) && strcmp(cfg, "/")) {
+		addr_list(cfg, NM ".IP4Config", "AddressData", o->ip4, sizeof(o->ip4), false);
+		prop_str(cfg, NM ".IP4Config", "Gateway", o->gw4, sizeof(o->gw4));
+		addr_list(cfg, NM ".IP4Config", "NameserverData", o->dns, sizeof(o->dns), false);
+	}
+	if (prop_obj(n.wdev, NM ".Device", "Ip6Config", cfg, sizeof(cfg)) && strcmp(cfg, "/"))
+		addr_list(cfg, NM ".IP6Config", "AddressData", o->ip6, sizeof(o->ip6), true);
 }

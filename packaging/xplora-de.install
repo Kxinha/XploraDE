@@ -1,5 +1,11 @@
 # The login screen keeps the last user/session in /var/cache/xde-greeter (owned by greetd's greeter user).
-_own() { id greeter >/dev/null 2>&1 && chown greeter:greeter /var/cache/xde-greeter; true; }
+# /var/lib/xplora-de/users holds each user's photo + lock picture copy (sticky, like /tmp) so the
+# greeter can show them while the homes stay private; the greeter trusts a file only by its owner.
+_own() {
+	id greeter >/dev/null 2>&1 && chown greeter:greeter /var/cache/xde-greeter
+	mkdir -p /var/lib/xplora-de/users && chmod 1777 /var/lib/xplora-de/users
+	true
+}
 post_install() { _own; }
 post_upgrade() { _own; }
-pre_remove() { rm -f /var/cache/xde-greeter/state; }
+pre_remove() { rm -f /var/cache/xde-greeter/state; rm -f /var/lib/xplora-de/users/*.face /var/lib/xplora-de/users/*.lock; }

@@ -14,7 +14,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/input-event-codes.h>
@@ -33,6 +36,7 @@
 struct out {
 	struct wl_output *wl;
 	struct zxdg_output_v1 *xo;
+	char name[32];
 	int x, y, w, h;                 /* logical */
 	/* frozen capture */
 	struct zwlr_screencopy_frame_v1 *fr;
@@ -84,25 +88,59 @@ static struct {
 } S;
 
 /* ---------- capture ---------- */
+/* shm formats we can read; real GPUs often offer only one, e.g. BGR888 (24 bit) */
+static int fmt_rank(uint32_t f) {
+	switch (f) {
+	case WL_SHM_FORMAT_XRGB8888: case WL_SHM_FORMAT_ARGB8888: return 3;
+	case WL_SHM_FORMAT_XBGR8888: case WL_SHM_FORMAT_ABGR8888: return 2;
+	case WL_SHM_FORMAT_BGR888: case WL_SHM_FORMAT_RGB888: return 1;
+	}
+	return 0;
+}
 static void f_buffer(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t fmt, uint32_t w, uint32_t h, uint32_t stride) {
 	struct out *o = d;
-	if (o->stride || (fmt != WL_SHM_FORMAT_XRGB8888 && fmt != WL_SHM_FORMAT_ARGB8888)) return;
+	if (fmt_rank(fmt) <= (o->stride ? fmt_rank(o->fmt) : 0)) return;
 	o->fmt = fmt; o->pw = w; o->ph = h; o->stride = stride;
+}
+/* any readable layout -> XRGB8888, top row first, owned by o (malloc) */
+static bool to_xrgb(struct out *o, const uint8_t *src, uint32_t fmt, int stride, bool yinv) {
+	uint32_t *dst = malloc((size_t)o->pw * o->ph * 4);
+	if (!dst) return false;
+	for (int y = 0; y < o->ph; y++) {
+		const uint8_t *s = src + (size_t)(yinv ? o->ph - 1 - y : y) * stride;
+		uint32_t *d = dst + (size_t)y * o->pw;
+		switch (fmt) {
+		case WL_SHM_FORMAT_XRGB8888: case WL_SHM_FORMAT_ARGB8888:
+			memcpy(d, s, (size_t)o->pw * 4);
+			break;
+		case WL_SHM_FORMAT_XBGR8888: case WL_SHM_FORMAT_ABGR8888:
+			for (int x = 0; x < o->pw; x++, s += 4) d[x] = (uint32_t)s[0] << 16 | s[1] << 8 | s[2];
+			break;
+		case WL_SHM_FORMAT_BGR888: /* bytes R G B */
+			for (int x = 0; x < o->pw; x++, s += 3) d[x] = (uint32_t)s[0] << 16 | s[1] << 8 | s[2];
+			break;
+		default: /* RGB888: bytes B G R */
+			for (int x = 0; x < o->pw; x++, s += 3) d[x] = (uint32_t)s[2] << 16 | s[1] << 8 | s[0];
+			break;
+		}
+	}
+	o->px = dst;
+	o->stride = o->pw * 4;
+	o->fmt = WL_SHM_FORMAT_XRGB8888;
+	return true;
 }
 static void f_flags(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t fl) {
 	((struct out *)d)->yinv = fl & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT;
 }
 static void f_ready(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t a, uint32_t b, uint32_t c) {
 	struct out *o = d;
-	if (o->yinv) { /* flip once so everything else reads top-down */
-		uint32_t *row = malloc(o->stride);
-		for (int y = 0; row && y < o->ph / 2; y++) {
-			uint8_t *p = (uint8_t *)o->px, *a1 = p + (size_t)y * o->stride, *b1 = p + (size_t)(o->ph - 1 - y) * o->stride;
-			memcpy(row, a1, o->stride); memcpy(a1, b1, o->stride); memcpy(b1, row, o->stride);
-		}
-		free(row);
-	}
-	o->ready = true;
+	uint8_t *shm = (uint8_t *)o->px;
+	o->px = NULL;
+	bool ok = to_xrgb(o, shm, o->fmt, o->stride, o->yinv);
+	munmap(shm, o->size);
+	if (o->cbuf) { wl_buffer_destroy(o->cbuf); o->cbuf = NULL; }
+	if (ok) o->ready = true;
+	else o->failed = true;
 }
 static void f_failed(void *d, struct zwlr_screencopy_frame_v1 *f) { ((struct out *)d)->failed = true; }
 static void f_damage(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {}
@@ -138,6 +176,84 @@ static void xo_done(void *d, struct zxdg_output_v1 *x) {}
 static void xo_name(void *d, struct zxdg_output_v1 *x, const char *n) {}
 static void xo_desc(void *d, struct zxdg_output_v1 *x, const char *n) {}
 static const struct zxdg_output_v1_listener xo_l = { xo_pos, xo_size, xo_done, xo_name, xo_desc };
+
+static void wo_geo(void *d, struct wl_output *w, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t tr) {}
+static void wo_mode(void *d, struct wl_output *w, uint32_t f, int32_t wd, int32_t ht, int32_t r) {}
+static void wo_done(void *d, struct wl_output *w) {}
+static void wo_scale(void *d, struct wl_output *w, int32_t f) {}
+static void wo_name(void *d, struct wl_output *w, const char *n) { snprintf(((struct out *)d)->name, sizeof(((struct out *)d)->name), "%s", n); }
+static void wo_desc(void *d, struct wl_output *w, const char *n) {}
+static const struct wl_output_listener wo_l = { wo_geo, wo_mode, wo_done, wo_scale, wo_name, wo_desc };
+
+/* Outputs that wlroots screencopy cannot read (the compositor shows them through a
+ * linear copy on a second GPU): ask xde itself for its last frame, as a memfd. */
+static bool compositor_copy(struct out *o) {
+	const char *rt = getenv("XDG_RUNTIME_DIR"), *wd = getenv("WAYLAND_DISPLAY");
+	if (!rt || !o->name[0]) return false;
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof(a.sun_path), "%s/xde-shot-%s.sock", rt, wd && *wd ? wd : "wayland-0");
+	int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (s < 0) return false;
+	struct timeval tv = { 2, 0 };
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	bool ok = false;
+	char req[64], buf[128] = { 0 };
+	snprintf(req, sizeof(req), "copy %s\n", o->name);
+	if (connect(s, (struct sockaddr *)&a, sizeof(a)) == 0 && write(s, req, strlen(req)) == (ssize_t)strlen(req)) {
+		union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr al; } cb;
+		struct iovec iov = { buf, sizeof(buf) - 1 };
+		struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cb.b, .msg_controllen = sizeof(cb.b) };
+		ssize_t n = recvmsg(s, &m, 0);
+		struct cmsghdr *c = n > 0 ? CMSG_FIRSTHDR(&m) : NULL;
+		int fd = -1, w, h, stride;
+		uint32_t fmt;
+		if (c && c->cmsg_type == SCM_RIGHTS) memcpy(&fd, CMSG_DATA(c), sizeof(int));
+		if (fd >= 0 && sscanf(buf, "OK %d %d %d %u", &w, &h, &stride, &fmt) == 4 && w > 0 && h > 0 && stride >= w * 3) {
+			size_t size = (size_t)stride * h;
+			uint8_t *p = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+			if (p != MAP_FAILED) {
+				o->pw = w; o->ph = h;
+				ok = to_xrgb(o, p, fmt, stride, false);
+				munmap(p, size);
+			}
+		}
+		if (fd >= 0) close(fd);
+	}
+	close(s);
+	return ok;
+}
+
+/* A new Print replaces an older xde-shot (one stuck on an overlay or serving the clipboard). */
+static void single_instance(void) {
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (!rt) return;
+	char path[512], buf[32] = { 0 };
+	snprintf(path, sizeof(path), "%s/xde-shot.pid", rt);
+	int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (fd < 0) return;
+	if (read(fd, buf, sizeof(buf) - 1) > 0) {
+		pid_t old = atoi(buf);
+		char exe[64], comm[32] = { 0 };
+		snprintf(exe, sizeof(exe), "/proc/%d/comm", old);
+		int cf = old > 1 && old != getpid() ? open(exe, O_RDONLY | O_CLOEXEC) : -1;
+		if (cf >= 0) {
+			if (read(cf, comm, sizeof(comm) - 1) > 0 && !strncmp(comm, "xde-shot", 8)) kill(old, SIGTERM);
+			close(cf);
+		}
+	}
+	snprintf(buf, sizeof(buf), "%d\n", getpid());
+	if (ftruncate(fd, 0) == 0 && pwrite(fd, buf, strlen(buf), 0) < 0) {}
+	close(fd);
+}
+
+static void notify_fail(const char *why) {
+	sd_bus *bus = NULL;
+	if (sd_bus_open_user(&bus) < 0) return;
+	sd_bus_call_method(bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+		"org.freedesktop.Notifications", "Notify", NULL, NULL, "susssasa{sv}i",
+		"Screenshot", 0, "dialog-error", "Screenshot failed", why, 0, 0, 5000);
+	sd_bus_flush_close_unref(bus);
+}
 
 /* ---------- png ---------- */
 static void png_mem(png_structp p, png_bytep data, png_size_t len) {
@@ -190,7 +306,10 @@ static bool encode_all(void) {
 		if (o->y + o->h > y1) y1 = o->y + o->h;
 	}
 	if (x1 <= x0 || y1 <= y0) return false;
-	if (S.n == 1 || x0 == 1 << 30) return encode(&S.o[0], 0, 0, S.o[0].pw, S.o[0].ph);
+	int nready = 0;
+	struct out *only = NULL;
+	for (int i = 0; i < S.n; i++) if (S.o[i].ready) { nready++; only = &S.o[i]; }
+	if (nready == 1) return encode(only, 0, 0, only->pw, only->ph);
 	struct out all = { .pw = x1 - x0, .ph = y1 - y0 };
 	all.stride = all.pw * 4;
 	all.px = calloc((size_t)all.pw * all.ph, 4);
@@ -306,7 +425,7 @@ static void finish(struct out *o, int lx, int ly, int lw, int lh) {
 	} else S.quit = true;
 	/* free the frozen frames: only the png is kept while serving the clipboard */
 	for (int i = 0; i < S.n; i++)
-		if (S.o[i].px) { munmap(S.o[i].px, S.o[i].size); S.o[i].px = NULL; }
+		if (S.o[i].px) { free(S.o[i].px); S.o[i].px = NULL; }
 }
 
 /* ---------- overlay drawing ---------- */
@@ -505,8 +624,11 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 	else if (!strcmp(iface, zxdg_output_manager_v1_interface.name)) S.xom = wl_registry_bind(r, name, &zxdg_output_manager_v1_interface, 2);
 	else if (!strcmp(iface, wp_viewporter_interface.name)) S.vpr = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
 	else if (!strcmp(iface, wl_data_device_manager_interface.name)) S.ddm = wl_registry_bind(r, name, &wl_data_device_manager_interface, ver < 3 ? ver : 3);
-	else if (!strcmp(iface, wl_output_interface.name) && S.n < MAXOUT)
-		S.o[S.n++].wl = wl_registry_bind(r, name, &wl_output_interface, 1);
+	else if (!strcmp(iface, wl_output_interface.name) && S.n < MAXOUT) {
+		struct out *o = &S.o[S.n++];
+		o->wl = wl_registry_bind(r, name, &wl_output_interface, ver < 4 ? ver : 4);
+		wl_output_add_listener(o->wl, &wo_l, o);
+	}
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_l = { reg_global, reg_remove };
@@ -514,6 +636,7 @@ static const struct wl_registry_listener reg_l = { reg_global, reg_remove };
 int main(int argc, char **argv) {
 	S.full = argc > 1 && (!strcmp(argv[1], "-f") || !strcmp(argv[1], "--full"));
 	signal(SIGPIPE, SIG_IGN);
+	single_instance();
 	S.dpy = wl_display_connect(NULL);
 	if (!S.dpy) { fprintf(stderr, "xde-shot: no Wayland display\n"); return 1; }
 	wl_registry_add_listener(wl_display_get_registry(S.dpy), &reg_l, NULL);
@@ -526,10 +649,45 @@ int main(int argc, char **argv) {
 		o->fr = zwlr_screencopy_manager_v1_capture_output(S.sc, 0, o->wl);
 		zwlr_screencopy_frame_v1_add_listener(o->fr, &frame_l, o);
 	}
+	wl_display_roundtrip(S.dpy); /* names */
+	const char *only_sock = getenv("XDE_SHOT_TEST_SOCKET"); /* test hook: pretend screencopy failed here */
+	for (int i = 0; i < S.n; i++) {
+		struct out *o = &S.o[i];
+		if (only_sock && !strcmp(only_sock, o->name)) {
+			zwlr_screencopy_frame_v1_destroy(o->fr);
+			o->fr = NULL;
+			if (o->cbuf) { wl_buffer_destroy(o->cbuf); o->cbuf = NULL; }
+			if (o->px) { munmap(o->px, o->size); o->px = NULL; }
+			o->ready = false;
+			o->failed = true;
+		}
+	}
+	/* wait for every capture, but never forever: a monitor that never answers is skipped */
+	struct timespec t0, tn;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
 	for (int left = S.n; left > 0;) {
-		if (wl_display_dispatch(S.dpy) < 0) return 1;
+		wl_display_flush(S.dpy);
+		clock_gettime(CLOCK_MONOTONIC, &tn);
+		int ms = 3000 - (int)((tn.tv_sec - t0.tv_sec) * 1000 + (tn.tv_nsec - t0.tv_nsec) / 1000000);
+		if (ms <= 0) break;
+		struct pollfd pf = { wl_display_get_fd(S.dpy), POLLIN, 0 };
+		if (wl_display_prepare_read(S.dpy) != 0) { wl_display_dispatch_pending(S.dpy); }
+		else if (poll(&pf, 1, ms) > 0) { if (wl_display_read_events(S.dpy) < 0) return 1; wl_display_dispatch_pending(S.dpy); }
+		else wl_display_cancel_read(S.dpy);
 		left = 0;
 		for (int i = 0; i < S.n; i++) if (!S.o[i].ready && !S.o[i].failed) left++;
+	}
+	int got = 0;
+	for (int i = 0; i < S.n; i++) {
+		struct out *o = &S.o[i];
+		if (!o->ready && o->px) { munmap(o->px, o->size); o->px = NULL; }
+		if (!o->ready && compositor_copy(o)) o->ready = true;
+		got += o->ready;
+	}
+	if (!got) {
+		fprintf(stderr, "xde-shot: no monitor could be captured\n");
+		notify_fail("No monitor could be captured.");
+		return 1;
 	}
 	for (int i = 0; i < S.n; i++) {
 		struct out *o = &S.o[i];
@@ -544,10 +702,12 @@ int main(int argc, char **argv) {
 		const char *names[] = { "sans-serif:size=11" };
 		S.font = fcft_from_name(1, names, NULL);
 	}
+	bool helper = false;
 	for (int i = 0; i < S.n; i++) {
 		struct out *o = &S.o[i];
 		if (!o->ready) continue;
-		if (S.full && i > 0) break;
+		if (S.full && helper) break; /* the 1x1 helper only needs one output */
+		helper = true;
 		o->surf = wl_compositor_create_surface(S.comp);
 		o->ls = zwlr_layer_shell_v1_get_layer_surface(S.layer, o->surf, o->wl, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "xde-shot");
 		if (S.full) zwlr_layer_surface_v1_set_size(o->ls, 1, 1);

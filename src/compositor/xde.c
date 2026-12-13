@@ -5,6 +5,10 @@
 #include <fcntl.h>
 #include <signal.h>
 #include "xde.h"
+#include <math.h>
+#include <wlr/backend/libinput.h>
+#include <wlr/types/wlr_data_control_v1.h>
+#include <wlr/types/wlr_ext_data_control_v1.h>
 
 void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface) {
 	/* locked: nothing but the lock screen may ever get the keyboard */
@@ -146,23 +150,42 @@ static void place(struct xde_toplevel *t, struct wlr_box b) {
 	tl_set_size(t, b.width, b.height - frame_th(t));
 }
 
-/* Win+Left / Win+Right: half of the screen, Win11 snap */
-static void snap_to(struct xde_toplevel *t, int side) {
+/* Snap layouts, Win11/KDE style: 1 left half, 2 right half, 3 top left, 4 top right,
+ * 5 bottom left, 6 bottom right quarter. 7 is only a drag zone (top edge = maximize). */
+static struct wlr_box snap_box(struct wlr_box u, int snap) {
+	int hw = u.width / 2, hh = u.height / 2;
+	switch (snap) {
+	case 1: return (struct wlr_box){ u.x, u.y, hw, u.height };
+	case 2: return (struct wlr_box){ u.x + hw, u.y, u.width - hw, u.height };
+	case 3: return (struct wlr_box){ u.x, u.y, hw, hh };
+	case 4: return (struct wlr_box){ u.x + hw, u.y, u.width - hw, hh };
+	case 5: return (struct wlr_box){ u.x, u.y + hh, hw, u.height - hh };
+	case 6: return (struct wlr_box){ u.x + hw, u.y + hh, u.width - hw, u.height - hh };
+	}
+	return u;
+}
+static uint32_t snap_edges(int snap) {
+	uint32_t e = 0;
+	if (snap == 1 || snap == 3 || snap == 5) e |= WLR_EDGE_LEFT;
+	if (snap == 2 || snap == 4 || snap == 6) e |= WLR_EDGE_RIGHT;
+	if (snap <= 4) e |= WLR_EDGE_TOP;
+	if (snap <= 2 || snap >= 5) e |= WLR_EDGE_BOTTOM;
+	return e;
+}
+
+static void snap_in(struct xde_toplevel *t, int side, struct wlr_box u) {
 	if (!t->maximized && !t->snap) t->saved = frame_box(t);
-	struct wlr_box u = usable_for(t);
 	if (t->maximized) {
 		t->maximized = false;
 		tl_set_maximized(t, false);
 		if (t->ftl) wlr_foreign_toplevel_handle_v1_set_maximized(t->ftl, false);
 	}
 	t->snap = side;
-	int half = u.width / 2;
-	place(t, (struct wlr_box){ side == 1 ? u.x : u.x + half, u.y,
-		side == 1 ? half : u.width - half, u.height });
-	tl_set_tiled(t, WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
-		(side == 1 ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT));
+	place(t, snap_box(u, side));
+	tl_set_tiled(t, snap_edges(side));
 	deco_update(t);
 }
+static void snap_to(struct xde_toplevel *t, int side) { snap_in(t, side, usable_for(t)); }
 
 static void unsnap(struct xde_toplevel *t) {
 	t->snap = 0;
@@ -175,30 +198,94 @@ static void win_shortcut(struct xde_server *server, xkb_keysym_t sym) {
 	struct xde_toplevel *t = server->focused;
 	if (!t || !tl_ready(t)) return;
 	if (t->fullscreen && sym != XKB_KEY_Down) return; /* games: no snapping */
-	switch (sym) {
-	case XKB_KEY_Left:
-	case XKB_KEY_Right: {
-		int side = sym == XKB_KEY_Left ? 1 : 2;
-		/* snapped the other way: back to the floating size, like Windows */
-		if (t->snap && t->snap != side) unsnap(t);
-		else snap_to(t, side);
-		break;
+	/* where each arrow goes from each state, like Windows 11
+	 * (index: 0 free, 1 L, 2 R, 3 TL, 4 TR, 5 BL, 6 BR; -1 unsnap, 8 maximize, 9 minimize) */
+	static const int go_left[7]  = { 1, 1, -1, 3, 3, 5, 5 };
+	static const int go_right[7] = { 2, -1, 2, 4, 4, 6, 6 };
+	static const int go_up[7]    = { 8, 3, 4, 8, 8, 1, 2 };
+	static const int go_down[7]  = { 9, 5, 6, 1, 2, -1, -1 };
+	int cur = t->snap >= 0 && t->snap <= 6 ? t->snap : 0;
+	int to = sym == XKB_KEY_Left ? go_left[cur] : sym == XKB_KEY_Right ? go_right[cur] :
+		sym == XKB_KEY_Up ? go_up[cur] : go_down[cur];
+	if (t->maximized) {
+		if (sym == XKB_KEY_Down) { xde_toggle_maximize(t); return; }
+		if (sym == XKB_KEY_Up) return;
 	}
-	case XKB_KEY_Up:
+	if (to == -1) unsnap(t);
+	else if (to == 9) xde_minimize(t);
+	else if (to == 8) {
+		if (t->maximized) return;
+		struct wlr_box keep = t->saved;
+		bool was_snapped = t->snap != 0;
+		if (t->snap) { t->snap = 0; tl_set_tiled(t, WLR_EDGE_NONE); }
+		xde_toggle_maximize(t);
+		if (was_snapped) t->saved = keep; /* restore goes to the floating size */
+	} else snap_to(t, to);
+}
+
+/* ---- drag to a screen edge: preview, then snap on release ---- */
+static int snap_zone_at(struct xde_server *server, struct wlr_box *u_out) {
+	double cx = server->cursor->x, cy = server->cursor->y;
+	struct wlr_output_layout *L = server->output_layout;
+	struct wlr_output *wo = wlr_output_layout_output_at(L, cx, cy);
+	if (!wo) return 0;
+	struct wlr_box ob;
+	wlr_output_layout_get_box(L, wo, &ob);
+	struct xde_output *xo = output_for(server, wo);
+	*u_out = xo && xo->usable.width > 0 ? xo->usable : ob;
+	const double E = 3, C = ob.height / 6.0 > 60 ? ob.height / 6.0 : 60;
+	/* only outer edges: on a shared edge the cursor just goes to the next monitor */
+	bool left = cx < ob.x + E && !wlr_output_layout_output_at(L, ob.x - 1, cy);
+	bool right = cx > ob.x + ob.width - 1 - E && !wlr_output_layout_output_at(L, ob.x + ob.width + 1, cy);
+	bool top = cy < ob.y + E && !wlr_output_layout_output_at(L, cx, ob.y - 1);
+	bool ntop = cy < ob.y + C, nbot = cy > ob.y + ob.height - C;
+	if (left) return ntop ? 3 : nbot ? 5 : 1;
+	if (right) return ntop ? 4 : nbot ? 6 : 2;
+	if (top) return cx < ob.x + C ? 3 : cx > ob.x + ob.width - C ? 4 : 7;
+	return 0;
+}
+
+static void snap_preview(struct xde_server *server, int zone, struct wlr_box u) {
+	server->snap_zone = zone;
+	if (!zone) {
+		if (server->snap_tree) wlr_scene_node_set_enabled(&server->snap_tree->node, false);
+		return;
+	}
+	if (!server->snap_tree) {
+		server->snap_tree = wlr_scene_tree_create(server->windows);
+		float fill[4] = { 0.24f * 0.28f, 0.56f * 0.28f, 0.91f * 0.28f, 0.28f }; /* premultiplied accent */
+		float line[4] = { 0.24f * 0.85f, 0.56f * 0.85f, 0.91f * 0.85f, 0.85f };
+		server->snap_rect[0] = wlr_scene_rect_create(server->snap_tree, 1, 1, fill);
+		for (int i = 1; i < 5; i++) server->snap_rect[i] = wlr_scene_rect_create(server->snap_tree, 1, 1, line);
+	}
+	struct wlr_box b = zone == 7 ? u : snap_box(u, zone);
+	int g = 6; /* inset, so it reads as a floating card */
+	b.x += g; b.y += g; b.width -= 2 * g; b.height -= 2 * g;
+	wlr_scene_node_set_position(&server->snap_tree->node, b.x, b.y);
+	wlr_scene_rect_set_size(server->snap_rect[0], b.width, b.height);
+	wlr_scene_rect_set_size(server->snap_rect[1], b.width, 2);
+	wlr_scene_rect_set_size(server->snap_rect[2], b.width, 2);
+	wlr_scene_node_set_position(&server->snap_rect[2]->node, 0, b.height - 2);
+	wlr_scene_rect_set_size(server->snap_rect[3], 2, b.height);
+	wlr_scene_rect_set_size(server->snap_rect[4], 2, b.height);
+	wlr_scene_node_set_position(&server->snap_rect[4]->node, b.width - 2, 0);
+	wlr_scene_node_set_enabled(&server->snap_tree->node, true);
+	/* behind the window being dragged, above the rest */
+	if (server->grabbed_toplevel) wlr_scene_node_place_below(&server->snap_tree->node, &server->grabbed_toplevel->scene_tree->node);
+}
+
+static void snap_drop(struct xde_server *server) {
+	struct xde_toplevel *t = server->grabbed_toplevel;
+	int zone = server->snap_zone;
+	struct wlr_box u;
+	if (!zone || !t || snap_zone_at(server, &u) != zone) { snap_preview(server, 0, u); return; }
+	snap_preview(server, 0, u);
+	if (zone == 7) {
 		if (!t->maximized) {
-			struct wlr_box keep = t->saved;
-			bool was_snapped = t->snap != 0;
-			if (t->snap) { t->snap = 0; tl_set_tiled(t, WLR_EDGE_NONE); }
+			/* restore must go back to the size before the drag, not the snapped one */
 			xde_toggle_maximize(t);
-			if (was_snapped) t->saved = keep; /* restore goes to the floating size */
 		}
-		break;
-	case XKB_KEY_Down:
-		if (t->maximized) xde_toggle_maximize(t);
-		else if (t->snap) unsnap(t);
-		else xde_minimize(t);
-		break;
-	}
+	} else snap_in(t, zone, u);
 }
 
 /* Win+D: hide every window, press again to bring them back */
@@ -363,6 +450,7 @@ static void keyboard_handle_key(
 				else if (k == XKB_KEY_Left || k == XKB_KEY_Right || k == XKB_KEY_Up || k == XKB_KEY_Down)
 					win_shortcut(server, k);
 				else if (k == XKB_KEY_a || k == XKB_KEY_A) bar_send("qs\n");
+				else if (k == XKB_KEY_v || k == XKB_KEY_V) bar_send("clip\n");
 				else handled = false;
 			}
 		}
@@ -407,21 +495,113 @@ static void kb_apply(struct xde_server *server, struct xde_keyboard *kb) {
 	wlr_keyboard_set_repeat_info(kb->wlr_keyboard, server->repeat_rate, server->repeat_delay);
 }
 
-static int kde_input(const char *key, int def) {
+/* value of key in [section] of KDE's kcminputrc, or NULL */
+static const char *kde_ini(const char *section, const char *key, char *out, size_t n) {
 	const char *home = getenv("HOME"), *xc = getenv("XDG_CONFIG_HOME");
 	char p[600], line[256];
 	if (xc && *xc) snprintf(p, sizeof(p), "%s/kcminputrc", xc);
 	else snprintf(p, sizeof(p), "%s/.config/kcminputrc", home ? home : "");
 	FILE *f = fopen(p, "r");
-	if (!f) return def;
-	bool in = false;
-	size_t kl = strlen(key);
+	if (!f) return NULL;
+	bool in = false, found = false;
+	size_t kl = strlen(key), sl = strlen(section);
 	while (fgets(line, sizeof(line), f)) {
-		if (line[0] == '[') { in = !strncmp(line, "[Keyboard]", 10); continue; }
-		if (in && !strncmp(line, key, kl) && line[kl] == '=') { def = atoi(line + kl + 1); break; }
+		if (line[0] == '[') { in = !strncmp(line, section, sl) && line[sl] == '\n'; continue; }
+		if (in && !strncmp(line, key, kl) && line[kl] == '=') {
+			snprintf(out, n, "%s", line + kl + 1);
+			out[strcspn(out, "\r\n")] = 0;
+			found = true;
+			break;
+		}
 	}
 	fclose(f);
+	return found ? out : NULL;
+}
+static int kde_input(const char *key, int def) {
+	char v[64];
+	return kde_ini("[Keyboard]", key, v, sizeof(v)) ? atoi(v) : def;
+}
+
+/* ---- mouse and touchpad (Settings > Mouse): xde.conf first, then KDE's values ---- */
+static double conf_num(struct xde_server *server, const char *key, const char *kde_key, double def) {
+	char v[64];
+	themefile_conf_get(server->config_path, key, v, sizeof(v), "");
+	if (v[0]) return atof(v);
+	if (kde_key && kde_ini("[Libinput][Defaults][Pointer]", kde_key, v, sizeof(v))) {
+		if (!strcmp(v, "true")) return 1;
+		if (!strcmp(v, "false")) return 0;
+		return atof(v);
+	}
 	return def;
+}
+static void mouse_load(struct xde_server *server) {
+	struct xde_mouse *m = &server->mouse;
+	/* KDE keeps speed as -1..1 and the profile as libinput's bit (1 flat, 2 adaptive) */
+	double kspeed = conf_num(server, "", "PointerAcceleration", 0);
+	m->speed = conf_num(server, "mouse_speed", NULL, kspeed * 100) / 100.0;
+	char v[32];
+	themefile_conf_get(server->config_path, "mouse_accel", v, sizeof(v), "");
+	if (v[0]) m->flat = !strcmp(v, "flat");
+	else m->flat = conf_num(server, "", "PointerAccelerationProfile", 2) == 1;
+	m->left_handed = conf_num(server, "mouse_left_handed", "LeftHanded", 0) != 0;
+	m->natural = conf_num(server, "mouse_natural", "NaturalScroll", 0) != 0;
+	m->scroll = conf_num(server, "scroll_speed", NULL, conf_num(server, "", "ScrollFactor", 1) * 100) / 100.0;
+	m->tp_tap = conf_num(server, "tp_tap", NULL, 1) != 0;
+	m->tp_natural = conf_num(server, "tp_natural", NULL, 1) != 0;
+	m->tp_dwt = conf_num(server, "tp_dwt", NULL, 1) != 0;
+	if (m->speed < -1) m->speed = -1;
+	if (m->speed > 1) m->speed = 1;
+	if (m->scroll < 0.1 || m->scroll > 10) m->scroll = 1;
+	/* cursor theme and size: xde.conf, else KDE [Mouse], else default 24 */
+	char theme[64] = "", size[16] = "";
+	themefile_conf_get(server->config_path, "cursor_theme", theme, sizeof(theme), "");
+	themefile_conf_get(server->config_path, "cursor_size", size, sizeof(size), "");
+	if (!theme[0]) kde_ini("[Mouse]", "cursorTheme", theme, sizeof(theme));
+	if (!size[0]) kde_ini("[Mouse]", "cursorSize", size, sizeof(size));
+	int sz = atoi(size);
+	if (sz < 16 || sz > 128) sz = 24;
+	if (sz != m->cursor_size || strcmp(theme, m->cursor_theme)) {
+		m->cursor_size = sz;
+		snprintf(m->cursor_theme, sizeof(m->cursor_theme), "%s", theme);
+		/* apps started from now on use the same cursor */
+		char n[16];
+		snprintf(n, sizeof(n), "%d", sz);
+		setenv("XCURSOR_SIZE", n, 1);
+		if (theme[0]) setenv("XCURSOR_THEME", theme, 1);
+		if (server->cursor_mgr) {
+			struct wlr_xcursor_manager *old = server->cursor_mgr;
+			server->cursor_mgr = wlr_xcursor_manager_create(theme[0] ? theme : NULL, sz);
+			wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+			wlr_xcursor_manager_destroy(old);
+		}
+	}
+}
+static void pointer_apply(struct xde_server *server, struct wlr_input_device *dev) {
+	if (!wlr_input_device_is_libinput(dev)) return;
+	struct libinput_device *li = wlr_libinput_get_device_handle(dev);
+	struct xde_mouse *m = &server->mouse;
+	bool touchpad = libinput_device_config_tap_get_finger_count(li) > 0;
+	if (libinput_device_config_accel_is_available(li)) {
+		libinput_device_config_accel_set_speed(li, m->speed);
+		if (!touchpad)
+			libinput_device_config_accel_set_profile(li, m->flat ?
+				LIBINPUT_CONFIG_ACCEL_PROFILE_FLAT : LIBINPUT_CONFIG_ACCEL_PROFILE_ADAPTIVE);
+	}
+	if (libinput_device_config_left_handed_is_available(li))
+		libinput_device_config_left_handed_set(li, m->left_handed);
+	if (libinput_device_config_scroll_has_natural_scroll(li))
+		libinput_device_config_scroll_set_natural_scroll_enabled(li, touchpad ? m->tp_natural : m->natural);
+	if (touchpad) {
+		libinput_device_config_tap_set_enabled(li, m->tp_tap ? LIBINPUT_CONFIG_TAP_ENABLED : LIBINPUT_CONFIG_TAP_DISABLED);
+		if (libinput_device_config_dwt_is_available(li))
+			libinput_device_config_dwt_set_enabled(li, m->tp_dwt ? LIBINPUT_CONFIG_DWT_ENABLED : LIBINPUT_CONFIG_DWT_DISABLED);
+	}
+}
+static void pointer_destroy(struct wl_listener *l, void *data) {
+	struct xde_pointer *p = wl_container_of(l, p, destroy);
+	wl_list_remove(&p->destroy.link);
+	wl_list_remove(&p->link);
+	free(p);
 }
 
 /* "Super+Shift+S" -> mods + lowercase keysym; false if unknown */
@@ -474,7 +654,13 @@ void xde_input_load(struct xde_server *server) {
 		snprintf(b->cmd, sizeof(b->cmd), "%s", cmd);
 		server->nbinds++;
 	}
+	mouse_load(server);
+	wlr_log(WLR_INFO, "input: mouse speed %.2f %s left_handed %d natural %d scroll %.2f, cursor %s %d",
+		server->mouse.speed, server->mouse.flat ? "flat" : "adaptive", server->mouse.left_handed,
+		server->mouse.natural, server->mouse.scroll, server->mouse.cursor_theme, server->mouse.cursor_size);
 	if (!server->seat) return; /* first call happens before the seat exists */
+	struct xde_pointer *ptr;
+	wl_list_for_each(ptr, &server->pointers, link) pointer_apply(server, ptr->dev);
 	struct xde_keyboard *kb;
 	wl_list_for_each(kb, &server->keyboards, link) {
 		if (keymap_changed) kb_apply(server, kb);
@@ -514,6 +700,13 @@ static void server_new_pointer(struct xde_server *server,
 	 * opportunity to do libinput configuration on the device to set
 	 * acceleration, etc. */
 	wlr_cursor_attach_input_device(server->cursor, device);
+	struct xde_pointer *p = calloc(1, sizeof(*p));
+	if (!p) return;
+	p->dev = device;
+	p->destroy.notify = pointer_destroy;
+	wl_signal_add(&device->events.destroy, &p->destroy);
+	wl_list_insert(&server->pointers, &p->link);
+	pointer_apply(server, device);
 }
 
 static void server_new_vkbd(struct wl_listener *listener, void *data) {
@@ -638,7 +831,7 @@ static uint32_t edge_at(struct xde_server *server, double x, double y,
 		struct wlr_box b = frame_box(t);
 		bool inside = x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;
 		if (inside) return 0; /* a window above covers the point */
-		if (!t->ssd || t->maximized || t->fullscreen) continue;
+		if (t->maximized || t->fullscreen) continue;
 		if (x < b.x - XDE_EDGE || x >= b.x + b.width + XDE_EDGE ||
 				y < b.y - XDE_EDGE || y >= b.y + b.height + XDE_EDGE) continue;
 		uint32_t e = 0;
@@ -646,10 +839,49 @@ static uint32_t edge_at(struct xde_server *server, double x, double y,
 		if (x >= b.x + b.width) e |= WLR_EDGE_RIGHT;
 		if (y < b.y) e |= WLR_EDGE_TOP;
 		if (y >= b.y + b.height) e |= WLR_EDGE_BOTTOM;
+		/* corners are 16 px long along each edge, easy to hit like Windows 11 */
+		if (!(e & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT))) {
+			if (x < b.x + 16) e |= WLR_EDGE_LEFT;
+			else if (x >= b.x + b.width - 16) e |= WLR_EDGE_RIGHT;
+		} else if (!(e & (WLR_EDGE_TOP | WLR_EDGE_BOTTOM))) {
+			if (y < b.y + 16) e |= WLR_EDGE_TOP;
+			else if (y >= b.y + b.height - 16) e |= WLR_EDGE_BOTTOM;
+		}
 		*out = t;
 		return e;
 	}
 	return 0;
+}
+
+/* KDE Breeze style: 4 px inside our own frame also grab (sides and bottom only,
+ * the title bar top keeps its own 3 px) */
+#define XDE_EDGE_IN 4
+static uint32_t inner_edges(struct xde_toplevel *t, double x, double y) {
+	if (!t->ssd || t->maximized || t->fullscreen || t->minimized) return 0;
+	struct wlr_box b = frame_box(t);
+	uint32_t e = 0;
+	if (x < b.x + XDE_EDGE_IN) e |= WLR_EDGE_LEFT;
+	else if (x >= b.x + b.width - XDE_EDGE_IN) e |= WLR_EDGE_RIGHT;
+	if (y < b.y + 3) e |= WLR_EDGE_TOP;
+	else if (y >= b.y + b.height - XDE_EDGE_IN) e |= WLR_EDGE_BOTTOM;
+	/* corners grab a bit more along the edge so they are easy to hit */
+	if ((e & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT)) && !(e & (WLR_EDGE_TOP | WLR_EDGE_BOTTOM))) {
+		if (y >= b.y + b.height - 16) e |= WLR_EDGE_BOTTOM;
+		else if (y < b.y + 8) e |= WLR_EDGE_TOP;
+	} else if ((e & WLR_EDGE_BOTTOM) && !(e & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT))) {
+		if (x < b.x + 16) e |= WLR_EDGE_LEFT;
+		else if (x >= b.x + b.width - 16) e |= WLR_EDGE_RIGHT;
+	}
+	/* the close button sits in the top right corner: leave it alone */
+	if ((e & WLR_EDGE_TOP) && x >= b.x + b.width - 3 * XDE_BTN_W && !(e & WLR_EDGE_RIGHT)) return 0;
+	return e;
+}
+
+/* layer surface of the desktop (background/bottom): window edges win over it */
+static bool low_layer(struct wlr_surface *surface) {
+	if (!surface) return true;
+	struct wlr_layer_surface_v1 *ls = wlr_layer_surface_v1_try_from_wlr_surface(wlr_surface_get_root_surface(surface));
+	return ls && ls->current.layer <= ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
 }
 
 static const char *edge_cursor(uint32_t e) {
@@ -702,10 +934,24 @@ static void process_cursor_move(struct xde_server *server) {
 		xde_toggle_maximize(toplevel);
 		server->grab_x = rel * toplevel->saved.width;
 		server->grab_y = server->press_y - fb.y;
+	} else if (toplevel->snap) { /* same for a snapped window: back to its floating size */
+		double dx = server->cursor->x - server->press_x, dy = server->cursor->y - server->press_y;
+		if (dx * dx + dy * dy < 25) return;
+		struct wlr_box fb = frame_box(toplevel);
+		double rel = fb.width ? (server->press_x - fb.x) / fb.width : 0.5;
+		toplevel->snap = 0;
+		tl_set_tiled(toplevel, WLR_EDGE_NONE);
+		tl_set_size(toplevel, toplevel->saved.width, toplevel->saved.height - frame_th(toplevel));
+		deco_update(toplevel);
+		server->grab_x = rel * toplevel->saved.width;
+		server->grab_y = server->press_y - fb.y;
 	}
 	tl_move(toplevel,
 		server->cursor->x - server->grab_x,
 		server->cursor->y - server->grab_y);
+	struct wlr_box u;
+	int zone = snap_zone_at(server, &u);
+	if (zone != server->snap_zone) snap_preview(server, zone, u);
 }
 
 static void process_cursor_resize(struct xde_server *server) {
@@ -750,11 +996,25 @@ static void process_cursor_motion(struct xde_server *server, uint32_t time) {
 
 	double sx, sy;
 	struct wlr_seat *seat = server->seat;
+	struct wlr_seat_pointer_state *ps = &seat->pointer_state;
+	if (server->grab_surf && ps->button_count > 0 && ps->focused_surface == server->grab_surf) {
+		wlr_seat_pointer_notify_motion(seat, time, server->cursor->x - server->grab_ox,
+			server->cursor->y - server->grab_oy);
+		return;
+	}
+	server->grab_surf = NULL;
 	struct wlr_surface *surface = NULL;
 	struct xde_toplevel *toplevel = desktop_toplevel_at(server,
 			server->cursor->x, server->cursor->y, &surface, &sx, &sy);
 	struct xde_toplevel *et = NULL;
-	uint32_t edges = toplevel ? 0 : edge_at(server, server->cursor->x, server->cursor->y, &et);
+	uint32_t edges = toplevel ? inner_edges(toplevel, server->cursor->x, server->cursor->y) :
+		low_layer(surface) ? edge_at(server, server->cursor->x, server->cursor->y, &et) : 0;
+	if (edges) {
+		set_hover(server, NULL, XDE_BTN_NONE);
+		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, edge_cursor(edges));
+		wlr_seat_pointer_clear_focus(seat);
+		return;
+	}
 
 	if (toplevel && !surface) {
 		struct wlr_box b = frame_box(toplevel);
@@ -825,8 +1085,22 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 		}
 		wlr_seat_pointer_notify_button(server->seat,
 				event->time_msec, event->button, event->state);
+		if (server->cursor_mode == XDE_CURSOR_MOVE) snap_drop(server);
 		reset_cursor_mode(server);
+		if (server->grab_surf && server->seat->pointer_state.button_count == 0) {
+			server->grab_surf = NULL; /* hand the pointer to whatever is under it now */
+			process_cursor_motion(server, event->time_msec);
+		}
 		return;
+	}
+	server->super_tap = false; /* Super+drag is not a Start tap */
+	{
+		struct wlr_seat_pointer_state *ps = &server->seat->pointer_state;
+		if (ps->focused_surface && server->cursor_mode == XDE_CURSOR_PASSTHROUGH && !server->grab_surf) {
+			server->grab_surf = ps->focused_surface;
+			server->grab_ox = cx - ps->sx;
+			server->grab_oy = cy - ps->sy;
+		}
 	}
 
 	double sx, sy;
@@ -866,15 +1140,25 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	focus_toplevel(toplevel);
 
 	struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
-	bool alt = (kb && (wlr_keyboard_get_modifiers(kb) & WLR_MODIFIER_ALT)) ||
-		server->fake_alt;
-	if (alt) {
+	uint32_t km = kb ? wlr_keyboard_get_modifiers(kb) : 0;
+	bool alt = (km & (WLR_MODIFIER_ALT | WLR_MODIFIER_LOGO)) || server->fake_alt;
+	if (alt && (event->button == 0x110 || event->button == 0x111)) {
 		if (event->button == 0x110 /* BTN_LEFT */) {
 			begin_interactive(toplevel, XDE_CURSOR_MOVE, 0);
-		} else if (event->button == 0x111 /* BTN_RIGHT */) {
-			begin_interactive(toplevel, XDE_CURSOR_RESIZE,
-				WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT);
+		} else { /* BTN_RIGHT: resize from the nearest edge or corner, like KDE */
+			struct wlr_box fb = frame_box(toplevel);
+			double rx = fb.width ? (cx - fb.x) / fb.width : 1, ry = fb.height ? (cy - fb.y) / fb.height : 1;
+			uint32_t e = 0;
+			if (rx < 1 / 3.0) e |= WLR_EDGE_LEFT; else if (rx > 2 / 3.0) e |= WLR_EDGE_RIGHT;
+			if (ry < 1 / 3.0) e |= WLR_EDGE_TOP; else if (ry > 2 / 3.0) e |= WLR_EDGE_BOTTOM;
+			begin_interactive(toplevel, XDE_CURSOR_RESIZE, e ? e : WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT);
 		}
+		return;
+	}
+	/* thin grab band just inside the frame of our own (SSD) windows */
+	uint32_t in_e = event->button == 0x110 ? inner_edges(toplevel, cx, cy) : 0;
+	if (in_e) {
+		begin_interactive(toplevel, XDE_CURSOR_RESIZE, in_e);
 		return;
 	}
 
@@ -911,9 +1195,10 @@ static void server_cursor_axis(struct wl_listener *listener, void *data) {
 		wl_container_of(listener, server, cursor_axis);
 	struct wlr_pointer_axis_event *event = data;
 	/* Notify the client with pointer focus of the axis event. */
+	double k = server->mouse.scroll;
 	wlr_seat_pointer_notify_axis(server->seat,
-			event->time_msec, event->orientation, event->delta,
-			event->delta_discrete, event->source, event->relative_direction);
+			event->time_msec, event->orientation, event->delta * k,
+			(int32_t)lround(event->delta_discrete * k), event->source, event->relative_direction);
 }
 
 static void server_cursor_frame(struct wl_listener *listener, void *data) {
@@ -1026,11 +1311,7 @@ static void layout_change(struct wl_listener *listener, void *data) {
 		if (t->maximized || t->snap) {
 			t->saved.x = lost ? u.x : t->saved.x + dx;
 			t->saved.y = lost ? u.y : t->saved.y + dy;
-			if (t->snap) {
-				int half = u.width / 2;
-				if (t->snap == 2) u.x += half;
-				u.width = t->snap == 1 ? half : u.width - half;
-			}
+			if (t->snap) u = snap_box(u, t->snap);
 			place(t, u);
 			continue;
 		}
@@ -1228,8 +1509,13 @@ void xde_toplevel_map(struct wl_listener *listener, void *data) {
 	if (x < ob.x) x = ob.x;
 	if (y < ob.y) y = ob.y;
 	tl_move(toplevel, x, y);
-	if (ob.width > 0 && fb.width > ob.width && ob.height > ob.width)
-		tl_set_size(toplevel, ob.width, fb.height - frame_th(toplevel));
+	/* bigger than the free area (small or portrait screen, or a tall default
+	 * like Settings over a bar): shrink to fit so nothing hides under the taskbar */
+	if (ob.width > 0 && (fb.width > ob.width || fb.height > ob.height)) {
+		int nw = fb.width < ob.width ? fb.width : ob.width, nh = fb.height < ob.height ? fb.height : ob.height;
+		tl_move(toplevel, ob.x + (ob.width - nw) / 2, ob.y + (ob.height - nh) / 2);
+		tl_set_size(toplevel, nw, nh - frame_th(toplevel));
+	}
 placed:
 	deco_update(toplevel);
 	ftl_create(toplevel);
@@ -1381,6 +1667,12 @@ static void begin_interactive(struct xde_toplevel *toplevel,
 
 	if (toplevel->fullscreen) return;
 	if (toplevel->maximized && mode != XDE_CURSOR_MOVE) return;
+	if (toplevel->snap && mode == XDE_CURSOR_RESIZE) { /* resizing frees a snapped window */
+		toplevel->snap = 0;
+		tl_set_tiled(toplevel, WLR_EDGE_NONE);
+		deco_update(toplevel);
+	}
+	server->snap_zone = 0;
 	server->press_x = cx;
 	server->press_y = cy;
 	server->grabbed_toplevel = toplevel;
@@ -1580,6 +1872,58 @@ static int on_sigterm(int sig, void *data) {
 	return 0;
 }
 
+/* ---- paste from the clipboard history ---- */
+
+static struct wl_event_source *paste_timer;
+static struct wlr_keyboard dummy; /* defined with the test controls below */
+static uint32_t keycode_of(struct xkb_keymap *km, xkb_keysym_t want) {
+	for (xkb_keycode_t kc = xkb_keymap_min_keycode(km); kc <= xkb_keymap_max_keycode(km); kc++) {
+		const xkb_keysym_t *syms;
+		int n = xkb_keymap_key_get_syms_by_level(km, kc, 0, 0, &syms);
+		for (int i = 0; i < n; i++) if (syms[i] == want) return kc - 8;
+	}
+	return 0;
+}
+static int paste_now(void *data) {
+	struct xde_server *server = data;
+	struct wlr_seat *seat = server->seat;
+	struct wlr_keyboard *kb = wlr_seat_get_keyboard(seat);
+	if (!seat->keyboard_state.focused_surface || server->locked) return 0;
+	uint32_t v = kb && kb->keymap ? keycode_of(kb->keymap, XKB_KEY_v) : 0;
+	if (!v && dummy.keymap) { /* no keyboard, or a virtual one with a tiny keymap */
+		kb = &dummy;
+		wlr_seat_set_keyboard(seat, kb);
+		v = keycode_of(kb->keymap, XKB_KEY_v);
+	}
+	if (!v) return 0;
+	/* terminals paste with Ctrl+Shift+V */
+	bool term = false;
+	if (server->focused && server->focused->xdg_toplevel->app_id) {
+		static const char *terms[] = { "foot", "kitty", "Alacritty", "alacritty", "org.kde.konsole",
+			"org.wezfurlong.wezterm", "com.mitchellh.ghostty", "org.gnome.Terminal", "xterm", "footclient" };
+		for (size_t i = 0; i < sizeof(terms) / sizeof(*terms); i++)
+			if (!strcmp(server->focused->xdg_toplevel->app_id, terms[i])) term = true;
+	}
+	struct wlr_keyboard_modifiers saved = kb->modifiers, m = saved;
+	xkb_mod_index_t ctrl = xkb_keymap_mod_get_index(kb->keymap, XKB_MOD_NAME_CTRL);
+	xkb_mod_index_t shift = xkb_keymap_mod_get_index(kb->keymap, XKB_MOD_NAME_SHIFT);
+	m.depressed |= 1u << ctrl;
+	if (term) m.depressed |= 1u << shift;
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	uint32_t t = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+	wlr_seat_keyboard_notify_modifiers(seat, &m);
+	wlr_seat_keyboard_notify_key(seat, t, v, WL_KEYBOARD_KEY_STATE_PRESSED);
+	wlr_seat_keyboard_notify_key(seat, t + 1, v, WL_KEYBOARD_KEY_STATE_RELEASED);
+	wlr_seat_keyboard_notify_modifiers(seat, &saved);
+	return 0;
+}
+void xde_paste_later(struct xde_server *server) {
+	if (!paste_timer)
+		paste_timer = wl_event_loop_add_timer(wl_display_get_event_loop(server->wl_display), paste_now, server);
+	wl_event_source_timer_update(paste_timer, 80);
+}
+
 /* ---- Test control: line commands on the fifo named by $XDE_CTL ---- */
 
 static struct xde_toplevel *find_toplevel(struct xde_server *server,
@@ -1653,6 +1997,9 @@ static void ctl_dump(struct xde_server *server, const char *path) {
 	}
 	fprintf(f, "cursor\t%.0f\t%.0f\n", server->cursor->x, server->cursor->y);
 	fprintf(f, "lock\t%d\t%d\n", server->locked, server->lock != NULL);
+	fprintf(f, "mouse\t%.2f\t%s\t%d\t%d\t%.2f\t%d\n", server->mouse.speed, server->mouse.flat ? "flat" : "adaptive",
+		server->mouse.left_handed, server->mouse.natural, server->mouse.scroll, server->mouse.cursor_size);
+	fprintf(f, "snapzone\t%d\n", server->snap_tree && server->snap_tree->node.enabled ? server->snap_zone : 0);
 	fclose(f);
 	rename(tmp, path);
 }
@@ -1963,6 +2310,9 @@ int main(int argc, char *argv[]) {
 	wlr_subcompositor_create(server.wl_display);
 	wlr_viewporter_create(server.wl_display); /* desktop: 1x1 buffers stretched, no per monitor RAM */
 	wlr_data_device_manager_create(server.wl_display);
+	/* clipboard managers (xde-bar's Super+V history, wl-clipboard, cliphist) */
+	wlr_data_control_manager_v1_create(server.wl_display);
+	wlr_ext_data_control_manager_v1_create(server.wl_display, 1);
 	wlr_screencopy_manager_v1_create(server.wl_display);
 
 	/* Creates an output layout, which a wlroots utility for working with an
@@ -2028,7 +2378,8 @@ int main(int argc, char *argv[]) {
 	 * Xcursor themes to source cursor images from and makes sure that cursor
 	 * images are available at all scale factors on the screen (necessary for
 	 * HiDPI support). */
-	server.cursor_mgr = wlr_xcursor_manager_create(NULL, 24);
+	server.cursor_mgr = wlr_xcursor_manager_create(server.mouse.cursor_theme[0] ? server.mouse.cursor_theme : NULL,
+		server.mouse.cursor_size ? server.mouse.cursor_size : 24);
 
 	/*
 	 * wlr_cursor *only* displays an image on screen. It does not move around
@@ -2060,6 +2411,7 @@ int main(int argc, char *argv[]) {
 	 * let us know when new input devices are available on the backend.
 	 */
 	wl_list_init(&server.keyboards);
+	wl_list_init(&server.pointers);
 	server.new_input.notify = server_new_input;
 	wl_signal_add(&server.backend->events.new_input, &server.new_input);
 	server.seat = wlr_seat_create(server.wl_display, "seat0");
@@ -2150,6 +2502,7 @@ int main(int argc, char *argv[]) {
 	 * compositor. Starting the backend rigged up all of the necessary event
 	 * loop configuration to listen to libinput events, DRM events, generate
 	 * frame events at the refresh rate, and so on. */
+	shotsrv_init(&server, socket);
 	wlr_log(WLR_INFO, "Running Wayland compositor on WAYLAND_DISPLAY=%s",
 			socket);
 	wl_display_run(server.wl_display);

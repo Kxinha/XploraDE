@@ -427,6 +427,26 @@ void tray_change(int row, int step) {
 	}
 	refresh_items();
 }
+/* write policy and rank of every item (bar.conf keeps one line per app) */
+static void save_all(void) {
+	for (int i = 0; i < t.n; i++) {
+		struct item *it = ordered[i];
+		it->rank = i;
+		if (!it->key[0]) continue;
+		char v[32];
+		snprintf(v, sizeof(v), "%d %d", it->policy, i);
+		themefile_conf_set(b.bar_conf, it->key, v);
+	}
+}
+/* move it to sit where dst is in the order */
+static void move_to(struct item *it, struct item *dst) {
+	int from = -1, to = -1;
+	for (int i = 0; i < t.n; i++) { if (ordered[i] == it) from = i; if (ordered[i] == dst) to = i; }
+	if (from < 0 || to < 0 || from == to) return;
+	if (from < to) memmove(&ordered[from], &ordered[from + 1], (to - from) * sizeof(*ordered));
+	else memmove(&ordered[to + 1], &ordered[to], (from - to) * sizeof(*ordered));
+	ordered[to] = it;
+}
 static int nhid(void) { return t.n - shown; }
 static struct item *nth(bool vis, int k) {
 	if (k < 0 || k >= (vis ? shown : nhid())) return NULL;
@@ -691,8 +711,8 @@ static void place(void) {
 	if (far < 0) far = 0;
 	zwlr_layer_surface_v1_set_size(t.ls, t.w, t.h);
 	popup_anchor(t.ls, true);
-	if (bar_vertical) zwlr_layer_surface_v1_set_margin(t.ls, 12, 12, far, 12);
-	else zwlr_layer_surface_v1_set_margin(t.ls, 12, far, 12, 12);
+	if (bar_vertical) bar_margin(t.ls, 12, 12, far, 12);
+	else bar_margin(t.ls, 12, far, 12, 12);
 	t.configured = false;
 	t.hover = -1;
 	wl_surface_commit(t.surf);
@@ -805,6 +825,19 @@ void tray_click(int k, int button, int cx) {
 	open_surface();
 }
 
+/* drag on the bar: onto another icon reorders (and pins it), onto the
+ * chevron or off the bar into the screen hides it behind the chevron */
+void tray_drop(int from, int to) {
+	struct item *it = slot_item(from);
+	if (!it) return;
+	struct item *dst = to >= 0 ? slot_item(to) : NULL;
+	if (dst == it) return;
+	if (dst) { move_to(it, dst); it->policy = 2; }
+	else it->policy = 1;
+	save_all();
+	refresh_items();
+}
+
 void tray_scroll(int k, double delta) {
 	struct item *it = slot_item(k);
 	if (it)
@@ -847,6 +880,19 @@ void tray_button(bool pressed, int button, uint32_t time) {
 	if (pressed) { t.press = h; return; }
 	if (t.mode == 1) {
 		if (h == 1000 && t.press == 1000) { tray_menu_close(); panel_toggle(ICONS); return; }
+		if (t.press >= 0 && t.press < 1000 && h != t.press) {
+			/* drag in the flyout: onto another hidden icon reorders, out of
+			 * the flyout (onto the taskbar) shows it on the bar */
+			struct item *it = nth(false, t.press);
+			bool out = t.mx < 0 || t.my < 0 || t.mx >= t.w || t.my >= t.h;
+			if (it && h >= 0 && h < 1000) move_to(it, nth(false, h));
+			else if (it && out) it->policy = 2;
+			else return;
+			save_all();
+			if (out) tray_menu_close();
+			refresh_items();
+			return;
+		}
 		if (h >= 0 && h < 1000 && h == t.press) {
 			struct item *it = nth(false, h);
 			int cx = t.anchor_x;

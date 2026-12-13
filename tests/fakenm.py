@@ -50,3 +50,43 @@ elif cmd == "vpn-add":
     }, signature="sa{sv}")
     st = bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager/Settings")
     print(dbus.Interface(st, "org.freedesktop.NetworkManager.Settings").AddConnection(s))
+elif cmd == "wifi-up":
+    # Wi-Fi on the saved "Vizinho" profile: active, primary, AP + IPv4 on the card
+    dev = sys.argv[2]
+    W = "org.freedesktop.NetworkManager.Device.Wireless"
+    dprops = dbus.Interface(bus.get_object("org.freedesktop.NetworkManager", dev), "org.freedesktop.DBus.Properties")
+    ap = [p for p in dprops.Get(W, "AccessPoints") if bytes(dbus.Interface(bus.get_object(
+        "org.freedesktop.NetworkManager", p), "org.freedesktop.DBus.Properties").Get(
+        "org.freedesktop.NetworkManager.AccessPoint", "Ssid")) == b"Vizinho"][0]
+    conn = "/org/freedesktop/NetworkManager/Settings/savedviz"
+    act = mock.AddActiveConnection([dev], conn, ap, "wifi", 2)
+    try:
+        mock.AddProperty("org.freedesktop.NetworkManager", "PrimaryConnection", dbus.ObjectPath(act))
+    except dbus.exceptions.DBusException:
+        mock.UpdateProperties("org.freedesktop.NetworkManager", {"PrimaryConnection": dbus.ObjectPath(act)})
+    ip4 = "/org/freedesktop/NetworkManager/IP4Config/9"
+    mock.AddObject(ip4, "org.freedesktop.NetworkManager.IP4Config", {
+        "AddressData": dbus.Array([dbus.Dictionary({"address": "192.168.1.77", "prefix": dbus.UInt32(24)}, signature="sv")], signature="a{sv}"),
+        "Gateway": "192.168.1.1",
+        "NameserverData": dbus.Array([dbus.Dictionary({"address": "192.168.1.1"}, signature="sv")], signature="a{sv}"),
+    }, [])
+    dm = dbus.Interface(bus.get_object("org.freedesktop.NetworkManager", dev), "org.freedesktop.DBus.Mock")
+    for i, k, v in ((W, "ActiveAccessPoint", dbus.ObjectPath(ap)), (W, "Bitrate", dbus.UInt32(866000)),
+                    ("org.freedesktop.NetworkManager.Device", "Ip4Config", dbus.ObjectPath(ip4)),
+                    ("org.freedesktop.NetworkManager.Device", "State", dbus.UInt32(100))):
+        try:
+            dm.UpdateProperties(i, {k: v})
+        except dbus.exceptions.DBusException:
+            dm.AddProperty(i, k, v)
+    print(act)
+elif cmd == "settings":
+    # every profile: id type autoconnect ipv4 method/addresses ipv6 method
+    st = dbus.Interface(bus.get_object("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager/Settings"),
+                        "org.freedesktop.NetworkManager.Settings")
+    for p in st.ListConnections():
+        s = dbus.Interface(bus.get_object("org.freedesktop.NetworkManager", p),
+                           "org.freedesktop.NetworkManager.Settings.Connection").GetSettings()
+        c = s["connection"]; v4 = s.get("ipv4", {}); v6 = s.get("ipv6", {})
+        print("|".join([str(c["id"]), str(c["type"]), str(bool(c.get("autoconnect", True))), str(v4.get("method")),
+                        ",".join("%s/%d" % (a["address"], a["prefix"]) for a in v4.get("address-data", [])),
+                        str(v4.get("gateway", "")), str(v6.get("method"))]))
