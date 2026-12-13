@@ -49,7 +49,7 @@ case $FAM in
   arch) q pacman -Syu --noconfirm --needed grim libarchive procps-ng util-linux gcc pam ;;
   deb)  export DEBIAN_FRONTEND=noninteractive; q apt-get update; q apt-get install -y --no-install-recommends grim pamtester procps apt-file passwd ;;
   dnf)  q dnf -y install grim pamtester procps-ng shadow-utils util-linux findutils ;;
-  zypp) q zypper -n --gpg-auto-import-keys ref; q zypper -n in grim procps shadow util-linux findutils gcc pam-devel ;;
+  zypp) q zypper -n --gpg-auto-import-keys ref; q zypper -n in grim procps shadow util-linux findutils gcc pam-devel systemd pam-config   # systemd + pam-config: on every real install, missing only in the container image ;;
 esac
 snap(){ find /usr /etc /var/lib/xplora-de /var/cache/xde-greeter -xdev 2>/dev/null | grep -vE '^/etc/(ld\.so\.cache|pacman\.d/gnupg)|^/usr/share/(info/dir|mime)|^/usr/lib/sysimage/rpm|^/var/lib/(dpkg|apt|rpm)' | sort; }
 # ---- 1. conflicts with anything in the distro's repositories
@@ -137,6 +137,7 @@ esac
 miss=$(for f in /tmp/squashfs-root/usr/bin/xde* /tmp/squashfs-root/usr/lib/xde-* /tmp/squashfs-root/usr/lib/xplora-de/lib/*; do ldd "$f" 2>/dev/null | grep 'not found'; done | sort -u)
 check "AppImage finds all its libraries ${miss:+[$miss]}" "[ -z \"\$miss\" ]"
 R=$(su tester -s /bin/bash -c "/tmp/run.sh /tmp/squashfs-root/AppRun appimage" 2>&1)
+echo "$R" > /o/$D-appimage-run.txt
 check "AppImage starts compositor + taskbar" "grep -q XDE_UP <<<\"\$R\" && grep -q BAR_UP <<<\"\$R\""
 check "AppImage desktop is drawn" "grep -q SHOT_OK <<<\"\$R\" && [ \$(stat -c %s /tmp/shot-appimage.png) -gt 5000 ]"
 cp /tmp/shot-appimage.png /o/$D-appimage.png 2>/dev/null; cp /tmp/sess-tester.log /o/$D-appimage-sess.log 2>/dev/null

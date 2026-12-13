@@ -84,21 +84,47 @@ forces another renderer. The history of every measurement is in [`bench/results.
 
 ## Install
 
-For now there are packages for **Arch Linux** only. Other distributions can build from source if
-they ship wlroots 0.20.
+Packages for every big family. Each one is tested on clean containers of the distros below
+(install, session start, lock screen password, removal) by [`tests/packages.sh`](tests/packages.sh).
 
 | You want | Command |
 |---|---|
-| Install the latest release (Arch) | `sudo pacman -U https://github.com/Kxinha/XploraDE/releases/download/v0.7.0/xplora-de-0.7.0-1-x86_64.pkg.tar.zst` |
-| Same, from the GitLab mirror | download the package from the [GitLab release](https://gitlab.com/kxinha/XploraDE/-/releases), then `sudo pacman -U xplora-de-0.7.0-1-x86_64.pkg.tar.zst` |
-| Build the Arch package yourself | `git clone https://github.com/Kxinha/XploraDE && cd XploraDE/packaging && makepkg -si` |
-| Build from source (any distro with wlroots 0.20) | `meson setup build && ninja -C build && sudo ninja -C build install` |
-| Remove it | `sudo pacman -R xplora-de` |
+| Debian 13, Ubuntu 24.04 / 26.04, Mint 22, Pop!_OS 24.04 | `wget https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de_0.7.1-1_amd64.deb && sudo apt install ./xplora-de_0.7.1-1_amd64.deb` |
+| Fedora 44 / 45 | `sudo dnf install https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de-0.7.1-1.x86_64.rpm` |
+| openSUSE Tumbleweed / Slowroll | `wget https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de-0.7.1-1.x86_64.rpm && sudo zypper install --allow-unsigned-rpm ./xplora-de-0.7.1-1.x86_64.rpm` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `sudo pacman -U https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de-0.7.1-1-x86_64.pkg.tar.zst` |
+| Try it without installing (any distro, glibc 2.38+) | `wget https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/Xplora-DE-0.7.1-x86_64.AppImage && chmod +x Xplora-DE-0.7.1-x86_64.AppImage && ./Xplora-DE-0.7.1-x86_64.AppImage` |
+| Put the AppImage on the login screen | `./Xplora-DE-0.7.1-x86_64.AppImage --install-session` (undo with `--remove-session`) |
+| Same files from the GitLab mirror | [GitLab release](https://gitlab.com/kxinha/XploraDE/-/releases) |
+| Check the download | `sha256sum -c SHA256SUMS --ignore-missing` |
+| Remove it (Debian/Ubuntu) | `sudo apt purge xplora-de` |
+| Remove it (Fedora / openSUSE) | `sudo dnf remove xplora-de` / `sudo zypper rm xplora-de` |
+| Remove it (Arch) | `sudo pacman -R xplora-de` |
+| Build every package yourself (needs podman) | `git clone https://github.com/Kxinha/XploraDE && cd XploraDE && packaging/build.sh` |
+| Build from source (distro with wlroots 0.20) | `meson setup build && ninja -C build && sudo ninja -C build install` |
 
-Needed: `wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
+The AppImage opened inside KDE, GNOME or Sway runs Xplora DE in a window to try it. Started from a
+text console (Ctrl+Alt+F3) it becomes the whole desktop. Its lock screen uses the system's `login`
+PAM rules, and screenshot/screen share portals need the installed package.
+
+### Safe next to what you already have
+
+* Only new files, all named `xde*` or `xplora-de*`. The tests check every file against every package
+  in the Debian, Ubuntu, Fedora, openSUSE and Arch repositories: none is shared.
+* Debian, Ubuntu, Fedora and openSUSE ship wlroots 0.20 and fcft too old or not at all. The .deb and
+  .rpm carry their own copies in `/usr/lib/xplora-de/lib`, reached only through Xplora DE's own
+  programs (RUNPATH). Nothing goes into the system library path, no distro library is replaced, and
+  apps you open from the desktop use the system's libraries as always.
+* Everything else comes from your distro's official repositories as normal dependencies.
+* Your display manager, current desktop, portals and settings are not touched. The portal backend
+  and the settings app only apply inside an `XploraDE` session.
+* Removing the package removes everything it added (`apt purge` also removes the per user photo
+  folder `/var/lib/xplora-de`).
+
+Arch package needs: `wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
 systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme`.
-Recommended: `xorg-xwayland` (Steam, games), `foot` (terminal), `networkmanager`, `bluez`,
-`xdg-desktop-portal`, `wl-clipboard`, `xdg-utils`, `greetd` (login screen).
+Recommended everywhere: Xwayland (Steam, games), `foot` (terminal), NetworkManager, BlueZ,
+`xdg-desktop-portal`, `wl-clipboard`, `greetd` (login screen), Papirus icons.
 
 After installing, **Xplora DE** shows up in the session list of SDDM or any display manager.
 Nothing of your current desktop is changed.
@@ -107,7 +133,7 @@ Nothing of your current desktop is changed.
 
 | You want | Command |
 |---|---|
-| Use the Xplora DE login screen | `sudo pacman -S greetd && sudo cp /usr/share/xplora-de/greetd/config.toml /etc/greetd/config.toml && sudo chown greeter: /var/cache/xde-greeter && sudo systemctl disable sddm && sudo systemctl enable greetd` |
+| Use the Xplora DE login screen (Arch example, use your package manager) | `sudo pacman -S greetd && sudo cp /usr/share/xplora-de/greetd/config.toml /etc/greetd/config.toml && sudo chown greeter: /var/cache/xde-greeter && sudo systemctl disable sddm && sudo systemctl enable greetd` |
 | Go back to SDDM | `sudo systemctl disable greetd && sudo systemctl enable sddm` |
 
 It takes effect on the next boot. Click or press a key to open the sign in card, Up/Down or a click
@@ -127,7 +153,7 @@ Logs: `~/.local/state/xplora-de/xde.log` (session) and `/var/cache/xde-greeter/g
 
 ## Known issues
 
-Xplora DE is in beta. Things already known in 0.7.0:
+Xplora DE is in beta. Things already known in 0.7.1:
 
 - Games can open on a secondary monitor instead of the main one.
 - Steam's own minimize button does not minimize it.
