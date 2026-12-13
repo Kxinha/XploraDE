@@ -7,7 +7,7 @@ arch=(x86_64)
 license=(MIT)
 depends=(wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
          systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme)
-makedepends=(meson ninja wayland-protocols)
+makedepends=(meson ninja wayland-protocols tllist)
 optdepends=('xdg-desktop-portal: screenshots and screen sharing'
             'foot: default terminal'
             'bluez: Bluetooth panel'
