@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+	# photos and lock pictures each user shares with the login screen (sticky, like /tmp)
+	mkdir -p /var/lib/xplora-de/users && chmod 1777 /var/lib/xplora-de/users
+	if id greeter >/dev/null 2>&1; then chown greeter:greeter /var/cache/xde-greeter 2>/dev/null || true; fi
+fi
+exit 0

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+	rm -f /var/cache/xde-greeter/state /var/lib/xplora-de/users/*.face /var/lib/xplora-de/users/*.lock
+fi
+exit 0
