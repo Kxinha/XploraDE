@@ -8,11 +8,20 @@
 #include <errno.h>
 #include <poll.h>
 #include <pwd.h>
+#include <signal.h>
+#ifndef XDE_GREETER
 #include <security/pam_appl.h>
+#else
+#include <dirent.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -58,14 +67,28 @@ static struct {
 	/* ui */
 	bool signin;      /* sign in card instead of the big clock */
 	bool checking, wrong;
+	bool reveal;          /* eye held down: show the typed text */
+	long caret_t0;        /* caret blink phase starts at the last key */
+	long shake_t0;        /* wrong password shake start, 0 = none */
+	int afd;              /* animation timer (caret blink, shake) */
 	char pw[PWMAX];
 	int pwlen;
 	char user[64], display[128];
 	struct xde_theme theme;
 	struct fcft_font *f_clock, *f_date, *f_name, *f_txt;
 	int tfd;
+	int px, py;           /* pointer on the current surface */
+	struct out *pout;
+#ifdef XDE_GREETER
+	struct { char name[64], display[128]; } users[16];
+	int nusers, cur;
+	struct { char name[96], exec[256], id[96]; } sess[16];
+	int nsess, scur;
+	char msg[160];        /* error from greetd that is not a wrong password */
+#endif
 } L;
 
+#ifndef XDE_GREETER
 /* ---------- PAM ---------- */
 static int conv(int n, const struct pam_message **msg, struct pam_response **resp, void *data) {
 	struct pam_response *r = calloc(n, sizeof(*r));
@@ -90,11 +113,404 @@ static bool check_password(void) {
 	pam_end(h, rc);
 	return rc == PAM_SUCCESS;
 }
+#else
+/* ---------- greeter: users, sessions, greetd IPC ---------- */
+static const char *state_path(void) {
+	const char *p = getenv("XDE_GREETER_STATE");
+	if (p && *p) return p;
+	/* packaged dir, handed to the greeter user by the package install script */
+	if (access("/var/cache/xde-greeter", W_OK) == 0) return "/var/cache/xde-greeter/state";
+	/* the greeter user's own cache: nothing outside its home to clean up on removal */
+	static char path[512];
+	const char *home = getenv("HOME");
+	if (!home || !*home) { struct passwd *pw = getpwuid(getuid()); home = pw ? pw->pw_dir : "/tmp"; }
+	snprintf(path, sizeof(path), "%s/.cache", home);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/.cache/xde-greeter-state", home);
+	return path;
+}
+
+static void pick_user(int i) {
+	if (i < 0 || i >= L.nusers) return;
+	L.cur = i;
+	snprintf(L.user, sizeof(L.user), "%s", L.users[i].name);
+	snprintf(L.display, sizeof(L.display), "%s", L.users[i].display);
+}
+
+static void load_users(void) {
+	struct passwd *pw;
+	setpwent();
+	while ((pw = getpwent()) && L.nusers < 16) {
+		if (pw->pw_uid < 1000 || pw->pw_uid >= 60000) continue;
+		const char *sh = pw->pw_shell ? pw->pw_shell : "";
+		if (strstr(sh, "nologin") || strstr(sh, "/false")) continue;
+		int n = L.nusers++;
+		snprintf(L.users[n].name, sizeof(L.users[n].name), "%s", pw->pw_name);
+		snprintf(L.users[n].display, sizeof(L.users[n].display), "%s",
+			pw->pw_gecos && *pw->pw_gecos ? pw->pw_gecos : pw->pw_name);
+		char *c = strchr(L.users[n].display, ',');
+		if (c) *c = 0;
+		if (!*L.users[n].display) snprintf(L.users[n].display, sizeof(L.users[n].display), "%s", pw->pw_name);
+	}
+	endpwent();
+}
+
+static void load_sessions(void) {
+	const char *dir = getenv("XDE_SESSIONS_DIR");
+	if (!dir || !*dir) dir = "/usr/share/wayland-sessions";
+	DIR *d = opendir(dir);
+	if (!d) return;
+	struct dirent *e;
+	while ((e = readdir(d)) && L.nsess < 16) {
+		size_t n = strlen(e->d_name);
+		if (n < 9 || strcmp(e->d_name + n - 8, ".desktop")) continue;
+		char path[512], line[512];
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		FILE *f = fopen(path, "r");
+		if (!f) continue;
+		int k = L.nsess;
+		memset(&L.sess[k], 0, sizeof(L.sess[k]));
+		bool hidden = false, in = false;
+		while (fgets(line, sizeof(line), f)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (line[0] == '[') { in = !strcmp(line, "[Desktop Entry]"); continue; }
+			if (!in) continue;
+			if (!strncmp(line, "Name=", 5)) snprintf(L.sess[k].name, sizeof(L.sess[k].name), "%s", line + 5);
+			else if (!strncmp(line, "Exec=", 5)) snprintf(L.sess[k].exec, sizeof(L.sess[k].exec), "%s", line + 5);
+			else if (!strcmp(line, "Hidden=true") || !strcmp(line, "NoDisplay=true")) hidden = true;
+		}
+		fclose(f);
+		if (hidden || !*L.sess[k].exec) continue;
+		if (!*L.sess[k].name) snprintf(L.sess[k].name, sizeof(L.sess[k].name), "%.*s", (int)(n - 8), e->d_name);
+		snprintf(L.sess[k].id, sizeof(L.sess[k].id), "%s", e->d_name);
+		L.nsess++;
+	}
+	closedir(d);
+	/* stable order: by name, Xplora DE first */
+	for (int i = 0; i < L.nsess; i++)
+		for (int j = i + 1; j < L.nsess; j++) {
+			bool ix = !strcmp(L.sess[i].id, "xplora-de.desktop"), jx = !strcmp(L.sess[j].id, "xplora-de.desktop");
+			if (jx || (!ix && strcmp(L.sess[j].name, L.sess[i].name) < 0)) {
+				__typeof__(L.sess[0]) t = L.sess[i]; L.sess[i] = L.sess[j]; L.sess[j] = t;
+			}
+		}
+}
+
+static void load_state(void) {
+	char u[64] = "", sid[96] = "";
+	FILE *f = fopen(state_path(), "r");
+	if (f) {
+		if (fgets(u, sizeof(u), f)) u[strcspn(u, "\n")] = 0;
+		if (fgets(sid, sizeof(sid), f)) sid[strcspn(sid, "\n")] = 0;
+		fclose(f);
+	}
+	pick_user(0);
+	for (int i = 0; i < L.nusers; i++) if (!strcmp(L.users[i].name, u)) pick_user(i);
+	for (int i = 0; i < L.nsess; i++) if (!strcmp(L.sess[i].id, sid)) L.scur = i;
+}
+
+static void save_state(void) {
+	FILE *f = fopen(state_path(), "w");
+	if (!f) return;
+	fprintf(f, "%s\n%s\n", L.user, L.nsess ? L.sess[L.scur].id : "");
+	fclose(f);
+}
+
+/* JSON string with escapes; returns bytes written or -1 when it does not fit */
+static int jstr(char *o, size_t cap, const char *s) {
+	size_t n = 0;
+	if (n + 1 >= cap) return -1;
+	o[n++] = '"';
+	for (; *s; s++) {
+		unsigned char c = *s;
+		if (n + 7 >= cap) return -1;
+		if (c == '"' || c == '\\') { o[n++] = '\\'; o[n++] = c; }
+		else if (c < 0x20) n += snprintf(o + n, cap - n, "\\u%04x", c);
+		else o[n++] = c;
+	}
+	o[n++] = '"';
+	o[n] = 0;
+	return (int)n;
+}
+
+static int g_fd = -1;
+static bool g_send(const char *json) {
+	uint32_t len = strlen(json);
+	if (write(g_fd, &len, 4) != 4) return false;
+	return write(g_fd, json, len) == (ssize_t)len;
+}
+static bool g_recv(char *buf, size_t cap) {
+	uint32_t len;
+	if (read(g_fd, &len, 4) != 4 || len >= cap) return false;
+	size_t got = 0;
+	while (got < len) {
+		ssize_t r = read(g_fd, buf + got, len - got);
+		if (r <= 0) return false;
+		got += r;
+	}
+	buf[len] = 0;
+	return true;
+}
+static bool has(const char *buf, const char *key, const char *val) {
+	char pat[96];
+	snprintf(pat, sizeof(pat), "\"%s\":\"%s\"", key, val);
+	if (strstr(buf, pat)) return true;
+	snprintf(pat, sizeof(pat), "\"%s\": \"%s\"", key, val);
+	return strstr(buf, pat) != NULL;
+}
+
+/* Exec line to a JSON array of words (no shell, like greetd wants) */
+static void exec_json(char *o, size_t cap, const char *exec) {
+	size_t n = 0;
+	o[n++] = '[';
+	char word[256];
+	const char *p = exec;
+	bool first = true;
+	while (*p) {
+		while (*p == ' ') p++;
+		if (!*p) break;
+		size_t w = 0;
+		while (*p && *p != ' ' && w < sizeof(word) - 1) word[w++] = *p++;
+		word[w] = 0;
+		if (word[0] == '%') continue; /* field codes */
+		if (!first) o[n++] = ',';
+		first = false;
+		int k = jstr(o + n, cap - n - 2, word);
+		if (k < 0) break;
+		n += k;
+	}
+	o[n++] = ']';
+	o[n] = 0;
+}
+
+/* 1 = logged in, 0 = wrong password, -1 = other failure (L.msg says why) */
+static int check_password(void) {
+	const char *sock = getenv("GREETD_SOCK");
+	L.msg[0] = 0;
+	if (!sock || !*sock) { snprintf(L.msg, sizeof(L.msg), "greetd is not running"); return -1; }
+	g_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof(a.sun_path), "%s", sock);
+	if (g_fd < 0 || connect(g_fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+		if (g_fd >= 0) close(g_fd);
+		g_fd = -1;
+		snprintf(L.msg, sizeof(L.msg), "No connection to greetd");
+		return -1;
+	}
+	char buf[4096], req[PWMAX * 6 + 128], tmp[PWMAX * 6 + 8];
+	int ret = -1;
+	bool sent_pw = false;
+	jstr(tmp, sizeof(tmp), L.user);
+	snprintf(req, sizeof(req), "{\"type\":\"create_session\",\"username\":%s}", tmp);
+	if (!g_send(req)) goto out;
+	for (int step = 0; step < 16; step++) {
+		if (!g_recv(buf, sizeof(buf))) goto out;
+		if (has(buf, "type", "auth_message")) {
+			bool secret = has(buf, "auth_message_type", "secret") || has(buf, "auth_message_type", "visible");
+			if (secret && sent_pw) { ret = 0; break; } /* asked again: wrong */
+			if (secret) {
+				if (jstr(tmp, sizeof(tmp), L.pw) < 0) goto out;
+				snprintf(req, sizeof(req), "{\"type\":\"post_auth_message_response\",\"response\":%s}", tmp);
+				sent_pw = true;
+			} else snprintf(req, sizeof(req), "{\"type\":\"post_auth_message_response\"}");
+			bool ok = g_send(req);
+			explicit_bzero(req, sizeof(req));
+			explicit_bzero(tmp, sizeof(tmp));
+			if (!ok) goto out;
+		} else if (has(buf, "type", "success")) {
+			char cmd[1024] = "[\"xplora-de-session\"]";
+			if (L.nsess) exec_json(cmd, sizeof(cmd), L.sess[L.scur].exec);
+			snprintf(req, sizeof(req), "{\"type\":\"start_session\",\"cmd\":%s,\"env\":[]}", cmd);
+			if (!g_send(req) || !g_recv(buf, sizeof(buf))) goto out;
+			if (has(buf, "type", "success")) { ret = 1; save_state(); goto done; }
+			snprintf(L.msg, sizeof(L.msg), "Couldn't start the session");
+			break;
+		} else if (has(buf, "type", "error")) {
+			if (has(buf, "error_type", "auth_error")) ret = 0;
+			else snprintf(L.msg, sizeof(L.msg), "Couldn't sign in");
+			break;
+		} else goto out;
+	}
+	g_send("{\"type\":\"cancel_session\"}");
+	if (g_recv(buf, sizeof(buf))) {}
+	goto done;
+out:
+	if (!L.msg[0]) snprintf(L.msg, sizeof(L.msg), "greetd communication error");
+	ret = -1;
+done:
+	explicit_bzero(req, sizeof(req));
+	explicit_bzero(tmp, sizeof(tmp));
+	close(g_fd);
+	g_fd = -1;
+	return ret;
+}
+
+static void power(const char *what) {
+	const char *cmd = getenv("XDE_POWER_CMD"); /* tests: a command that gets the action as $1 */
+	if (fork() == 0) {
+		if (cmd && *cmd) execl("/bin/sh", "/bin/sh", "-c", cmd, "sh", what, (void *)NULL);
+		else execlp("systemctl", "systemctl", what, (void *)NULL);
+		_exit(127);
+	}
+}
+#endif
+
+/* ---------- layout shared by drawing and clicks ---------- */
+struct box { int x, y, w, h; };
+static inline bool inside(struct box b, int x, int y) { return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h; }
+#ifdef XDE_GREETER
+static struct box user_box(struct out *o, int i) { return (struct box){ 24, o->h - 24 - (L.nusers - i) * 56, 260, 52 }; }
+static struct box sess_box(struct out *o) { return (struct box){ o->w - 24 - 2 * 48 - 16 - 200, o->h - 64, 200, 40 }; }
+static struct box pow_box(struct out *o, int i) { return (struct box){ o->w - 24 - 40 - (1 - i) * 48, o->h - 64, 40, 40 }; }
+#endif
 
 /* ---------- drawing ---------- */
 static void text_c(struct canvas *c, struct fcft_font *f, const char *s, int cx, int base, uint32_t col) {
 	int w = paint_text_width(f, s);
 	paint_text(c, f, s, cx - w / 2, base, c->w, col);
+}
+
+static long now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000L + ts.tv_nsec / 1000000;
+}
+#define BLINK_MS 530
+#define SHAKE_MS 420
+
+/* background: deep vertical gradient from the accent, like the Win11 bloom */
+static void paint_bg(struct canvas *c, int x0, int y0, int x1, int y1) {
+	uint32_t a = L.theme.accent;
+	float ar = ((a >> 16) & 0xff) / 255.0f, ag = ((a >> 8) & 0xff) / 255.0f, ab = (a & 0xff) / 255.0f;
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > c->w) x1 = c->w;
+	if (y1 > c->h) y1 = c->h;
+	for (int y = y0; y < y1; y++) {
+		float k = 0.30f - 0.24f * y / (float)c->h;
+		uint32_t px = 0xff000000 | (uint32_t)(ar * k * 255 + 6) << 16 |
+			(uint32_t)(ag * k * 255 + 8) << 8 | (uint32_t)(ab * k * 255 + 14);
+		uint32_t *row = c->px + (size_t)y * c->w;
+		for (int x = x0; x < x1; x++) row[x] = px;
+	}
+}
+
+/* password field position (without the shake offset) */
+static struct box field_box(struct out *o) { return (struct box){ o->w / 2 - 150, o->h / 2 - 40 + 92, 300, 36 }; }
+/* everything the field can touch: shake room + the message line below */
+static struct box field_area(struct out *o) {
+	struct box f = field_box(o);
+	return (struct box){ o->w / 2 - 230, f.y - 2, 460, f.h + 46 };
+}
+static struct box eye_box(struct out *o) { struct box f = field_box(o); return (struct box){ f.x + f.w - 66, f.y + 4, 28, f.h - 8 }; }
+static bool caps_on(void) {
+	return L.xs && xkb_state_mod_name_is_active(L.xs, XKB_MOD_NAME_CAPS, XKB_STATE_MODS_LOCKED) > 0;
+}
+static bool caret_visible(void) {
+	if (!L.signin || L.checking) return false;
+	return ((now_ms() - L.caret_t0) / BLINK_MS) % 2 == 0;
+}
+static int shake_dx(void) {
+	if (!L.shake_t0) return 0;
+	long t = now_ms() - L.shake_t0;
+	if (t >= SHAKE_MS) return 0;
+	float k = 1.0f - (float)t / SHAKE_MS;
+	return (int)lroundf(sinf(t / 1000.0f * 2 * 3.14159f * 9) * 12 * k);
+}
+
+static void draw_field(struct canvas *c, struct out *o) {
+	uint32_t a = L.theme.accent;
+	struct box f = field_box(o);
+	int bw = f.w, bh = f.h, bx = f.x + shake_dx(), by = f.y, w = c->w;
+	/* Win11 field: brighter edge and accent underline while focused */
+	paint_rrect(c, bx - 1, by - 1, bw + 2, bh + 2, 5, premul(0x80ffffff, 1));
+	paint_rrect(c, bx, by, bw, bh, 4, premul(0xe0202430, 1));
+	paint_fill(c, bx + 2, by + bh - 2, bw - 4, 2, premul(a, 1));
+	int tx = bx + 12, maxx = bx + bw - 72;
+	int caret_x = tx;
+	if (L.checking) {
+		text_c(c, L.f_txt, "Checking…", bx + bw / 2, by + 23, 0xd0ffffff);
+	} else if (L.pwlen == 0) {
+		paint_text(c, L.f_txt, "Password", tx + 4, by + 23, maxx, 0x90ffffff);
+	} else if (L.reveal) {
+		int tw = paint_text_width(L.f_txt, L.pw);
+		paint_text(c, L.f_txt, L.pw, tx, by + 23, maxx, 0xffffffff);
+		caret_x = tx + (tw < maxx - tx ? tw : maxx - tx) + 1;
+	} else {
+		/* one dot per character, the newest ones stay at the end like Windows */
+		int n = 0;
+		for (int i = 0; i < L.pwlen; i++) if (((unsigned char)L.pw[i] & 0xc0) != 0x80) n++;
+		int fit = (maxx - tx) / 11;
+		int show = n < fit ? n : fit;
+		for (int i = 0; i < show; i++) {
+			int dx = tx + 4 + i * 11, dy = by + bh / 2;
+			for (int y = -3; y <= 3; y++)
+				for (int x = -3; x <= 3; x++) {
+					float d = 3.4f - sqrtf((float)(x * x + y * y));
+					if (d <= -1) continue;
+					uint32_t *p = &c->px[(size_t)(dy + y) * w + dx + x];
+					*p = over(premul(0xffffffff, d >= 0 ? 1 : 1 + d), *p);
+				}
+		}
+		caret_x = tx + 4 + show * 11 - 3;
+	}
+	if (caret_visible()) paint_fill(c, caret_x, by + 9, 1, bh - 18, 0xffffffff);
+	/* eye: hold to see the password */
+	if (L.pwlen && !L.checking) {
+		struct box e = eye_box(o);
+		e.x += shake_dx();
+		bool hov = L.pout == o && inside(e, L.px, L.py);
+		if (hov || L.reveal) paint_rrect(c, e.x, e.y, e.w, e.h, 4, premul(L.reveal ? 0x50ffffff : 0x28ffffff, 1));
+		float ex = e.x + e.w / 2.0f, ey = e.y + e.h / 2.0f;
+		for (int k = 0; k < 12; k++) {
+			float t0 = -1 + k / 6.0f, t1 = t0 + 1 / 6.0f;
+			paint_line(c, ex + t0 * 8, ey - (1 - t0 * t0) * 5, ex + t1 * 8, ey - (1 - t1 * t1) * 5, 1.2f, 0xffffffff);
+			paint_line(c, ex + t0 * 8, ey + (1 - t0 * t0) * 5, ex + t1 * 8, ey + (1 - t1 * t1) * 5, 1.2f, 0xffffffff);
+		}
+		paint_rrect(c, (int)ex - 2, (int)ey - 2, 5, 5, 2, premul(0xffffffff, 1));
+	}
+	/* the arrow button inside the box */
+	paint_rrect(c, bx + bw - 34, by + 4, 30, bh - 8, 4, premul(a, 1));
+	paint_line(c, bx + bw - 26, by + bh / 2.0f, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
+	paint_line(c, bx + bw - 17, by + bh / 2.0f - 5, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
+	paint_line(c, bx + bw - 17, by + bh / 2.0f + 5, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
+	const char *msg = NULL;
+	if (L.wrong) msg = "The password is incorrect. Try again.";
+#ifdef XDE_GREETER
+	if (!msg && L.msg[0]) msg = L.msg;
+#endif
+	if (msg) text_c(c, L.f_txt, msg, o->w / 2, by + bh + 30, 0xffffffff);
+	else if (caps_on()) text_c(c, L.f_txt, "Caps Lock is on", o->w / 2, by + bh + 30, 0xe0ffd27a);
+}
+
+/* repaint just the field (caret blink, typing, shake): tiny damage, no full redraw */
+static void draw_field_only(struct out *o) {
+	if (!o->ls || !o->w || !o->buf || !L.signin) return;
+	struct canvas c = { o->px, o->w, o->h };
+	struct box ar = field_area(o);
+	paint_bg(&c, ar.x, ar.y, ar.x + ar.w, ar.y + ar.h);
+	draw_field(&c, o);
+	wl_surface_attach(o->surf, o->buf, 0, 0);
+	wl_surface_damage_buffer(o->surf, ar.x, ar.y, ar.w, ar.h);
+	wl_surface_commit(o->surf);
+}
+static void draw_fields(void) {
+	for (int i = 0; i < L.nout; i++) draw_field_only(&L.outs[i]);
+}
+
+/* caret blinks only while the card is up; the shake runs at ~60 fps for 0.4 s */
+static void anim_arm(void) {
+	struct itimerspec its = { 0 };
+	long t = now_ms();
+	if (L.shake_t0 && t - L.shake_t0 < SHAKE_MS) {
+		its.it_value.tv_nsec = 16 * 1000000L;
+	} else if (L.signin && !L.checking) {
+		L.shake_t0 = 0;
+		long left = BLINK_MS - (t - L.caret_t0) % BLINK_MS;
+		its.it_value.tv_sec = left / 1000;
+		its.it_value.tv_nsec = (left % 1000) * 1000000L + 1000000L;
+	} else L.shake_t0 = 0;
+	timerfd_settime(L.afd, 0, &its, NULL);
 }
 
 static void draw(struct out *o) {
@@ -113,31 +529,21 @@ static void draw(struct out *o) {
 		o->size = size;
 	}
 	struct canvas c = { o->px, w, h };
-	struct xde_theme *t = &L.theme;
-	/* background: deep vertical gradient from the accent, like the Win11 bloom */
-	uint32_t a = t->accent;
-	float ar = ((a >> 16) & 0xff) / 255.0f, ag = ((a >> 8) & 0xff) / 255.0f, ab = (a & 0xff) / 255.0f;
-	for (int y = 0; y < h; y++) {
-		float k = 0.30f - 0.24f * y / (float)h;
-		uint32_t px = 0xff000000 | (uint32_t)(ar * k * 255 + 6) << 16 |
-			(uint32_t)(ag * k * 255 + 8) << 8 | (uint32_t)(ab * k * 255 + 14);
-		uint32_t *row = c.px + (size_t)y * w;
-		for (int x = 0; x < w; x++) row[x] = px;
-	}
+	paint_bg(&c, 0, 0, w, h);
 	time_t now = time(NULL);
 	struct tm tm;
 	localtime_r(&now, &tm);
 	char hm[16], date[96];
 	strftime(hm, sizeof(hm), "%H:%M", &tm);
-	static const char *dias[] = { "domingo", "segunda-feira", "terça-feira", "quarta-feira",
-		"quinta-feira", "sexta-feira", "sábado" };
-	static const char *meses[] = { "janeiro", "fevereiro", "março", "abril", "maio", "junho",
-		"julho", "agosto", "setembro", "outubro", "novembro", "dezembro" };
-	snprintf(date, sizeof(date), "%s, %d de %s", dias[tm.tm_wday], tm.tm_mday, meses[tm.tm_mon]);
+	static const char *days[] = { "Sunday", "Monday", "Tuesday", "Wednesday",
+		"Thursday", "Friday", "Saturday" };
+	static const char *months[] = { "January", "February", "March", "April", "May", "June",
+		"July", "August", "September", "October", "November", "December" };
+	snprintf(date, sizeof(date), "%s, %s %d", days[tm.tm_wday], months[tm.tm_mon], tm.tm_mday);
 	if (!L.signin) {
 		text_c(&c, L.f_clock, hm, w / 2, h / 4 + 64, 0xffffffff);
 		text_c(&c, L.f_date, date, w / 2, h / 4 + 112, 0xf0ffffff);
-		text_c(&c, L.f_txt, "Pressione qualquer tecla ou clique para entrar", w / 2, h - 56, 0xb0ffffff);
+		text_c(&c, L.f_txt, "Press any key or click to sign in", w / 2, h - 56, 0xb0ffffff);
 	} else {
 		int cy = h / 2 - 40;
 		/* avatar: a circle with the user's initial */
@@ -153,35 +559,65 @@ static void draw(struct out *o) {
 		char ini[8] = { (char)((L.display[0] >= 'a' && L.display[0] <= 'z') ? L.display[0] - 32 : L.display[0]), 0 };
 		text_c(&c, L.f_clock, ini, w / 2, cy - 40 + 32, 0xff3a4250);
 		text_c(&c, L.f_name, L.display, w / 2, cy + 64, 0xffffffff);
-		/* password box: Win11 field with the accent underline when focused */
-		int bw = 300, bh = 36, bx = w / 2 - bw / 2, by = cy + 92;
-		paint_rrect(&c, bx - 1, by - 1, bw + 2, bh + 2, 5, premul(0x60ffffff, 1));
-		paint_rrect(&c, bx, by, bw, bh, 4, premul(0xe0202430, 1));
-		paint_fill(&c, bx + 2, by + bh - 2, bw - 4, 2, premul(a, 1));
-		if (L.checking) {
-			text_c(&c, L.f_txt, "Verificando…", w / 2, by + 23, 0xd0ffffff);
-		} else if (L.pwlen == 0) {
-			paint_text(&c, L.f_txt, "Senha", bx + 12, by + 23, bx + bw - 44, 0x90ffffff);
-		} else {
-			/* one dot per character */
-			int n = 0;
-			for (int i = 0; i < L.pwlen; i++) if (((unsigned char)L.pw[i] & 0xc0) != 0x80) n++;
-			for (int i = 0; i < n && 12 + i * 12 < bw - 48; i++) {
-				int dx = bx + 16 + i * 12, dy = by + bh / 2;
-				for (int y = -3; y <= 3; y++)
-					for (int x = -3; x <= 3; x++)
-						if (x * x + y * y <= 10) c.px[(size_t)(dy + y) * w + dx + x] = 0xffffffff;
-			}
-		}
-		/* the arrow button inside the box */
-		paint_rrect(&c, bx + bw - 34, by + 4, 30, bh - 8, 4, premul(a, 1));
-		paint_line(&c, bx + bw - 26, by + bh / 2.0f, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
-		paint_line(&c, bx + bw - 17, by + bh / 2.0f - 5, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
-		paint_line(&c, bx + bw - 17, by + bh / 2.0f + 5, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
-		if (L.wrong) text_c(&c, L.f_txt, "A senha está incorreta. Tente novamente.", w / 2, by + bh + 30, 0xffffffff);
+		draw_field(&c, o);
+		struct box fb = field_box(o);
+		int by = fb.y, bh = fb.h;
+		(void)by; (void)bh;
+#ifndef XDE_GREETER
 		/* clock stays small at the bottom left, like Windows */
 		paint_text(&c, L.f_date, hm, 40, h - 64, w, 0xe0ffffff);
 		paint_text(&c, L.f_txt, date, 40, h - 36, w, 0xc0ffffff);
+#else
+		/* other users at the bottom left, like the Win11 sign in screen */
+		for (int i = 0; L.nusers > 1 && i < L.nusers; i++) {
+			struct box b = user_box(o, i);
+			bool hov = L.pout == o && inside(b, L.px, L.py);
+			if (i == L.cur || hov) paint_rrect(&c, b.x, b.y, b.w, b.h, 6, premul(i == L.cur ? 0x40ffffff : 0x24ffffff, 1));
+			int acx = b.x + 26, acy = b.y + b.h / 2;
+			for (int y = -18; y <= 18; y++)
+				for (int x = -18; x <= 18; x++) {
+					float d = 18 - sqrtf((float)(x * x + y * y));
+					if (d <= -1) continue;
+					uint32_t *p = &c.px[(size_t)(acy + y) * w + acx + x];
+					*p = over(premul(0xffd0d4dc, d >= 0 ? 1 : 1 + d), *p);
+				}
+			char ui[2] = { L.users[i].display[0] >= 'a' && L.users[i].display[0] <= 'z' ? L.users[i].display[0] - 32 : L.users[i].display[0], 0 };
+			text_c(&c, L.f_txt, ui, acx, acy + 5, 0xff3a4250);
+			paint_text(&c, L.f_txt, L.users[i].display, b.x + 54, acy + 5, b.x + b.w - 8, 0xffffffff);
+		}
+		/* session picker and power buttons at the bottom right */
+		if (L.nsess) {
+			struct box b = sess_box(o);
+			bool hov = L.pout == o && inside(b, L.px, L.py);
+			paint_rrect(&c, b.x, b.y, b.w, b.h, 6, premul(hov ? 0x40ffffff : 0x24ffffff, 1));
+			paint_text(&c, L.f_txt, L.sess[L.scur].name, b.x + 12, b.y + 25, b.x + b.w - 28, 0xffffffff);
+			if (L.nsess > 1) {
+				float mx = b.x + b.w - 16, my = b.y + b.h / 2.0f;
+				paint_line(&c, mx - 4, my - 2, mx, my + 2, 1.4f, 0xffffffff);
+				paint_line(&c, mx, my + 2, mx + 4, my - 2, 1.4f, 0xffffffff);
+			}
+		}
+		for (int i = 0; i < 2; i++) {
+			struct box b = pow_box(o, i);
+			bool hov = L.pout == o && inside(b, L.px, L.py);
+			paint_rrect(&c, b.x, b.y, b.w, b.h, 6, premul(hov ? 0x40ffffff : 0x24ffffff, 1));
+			float cx = b.x + 20, cy2 = b.y + 20;
+			if (i == 0) { /* restart: open circle with an arrow head */
+				for (int k = 0; k < 20; k++) {
+					float a0 = 0.6f + k * 0.26f, a1 = a0 + 0.26f;
+					paint_line(&c, cx + 8 * cosf(a0), cy2 + 8 * sinf(a0), cx + 8 * cosf(a1), cy2 + 8 * sinf(a1), 1.4f, 0xffffffff);
+				}
+				paint_line(&c, cx + 6, cy2 - 9, cx + 7, cy2 - 4, 1.4f, 0xffffffff);
+				paint_line(&c, cx + 7, cy2 - 4, cx + 2, cy2 - 4, 1.4f, 0xffffffff);
+			} else { /* shutdown: circle open at the top with a bar */
+				for (int k = 0; k < 18; k++) {
+					float a0 = -1.0f + k * 0.29f, a1 = a0 + 0.29f;
+					paint_line(&c, cx + 8 * sinf(a0 + 3.1416f), cy2 - 8 * cosf(a0 + 3.1416f) * -1, cx + 8 * sinf(a1 + 3.1416f), cy2 - 8 * cosf(a1 + 3.1416f) * -1, 1.4f, 0xffffffff);
+				}
+				paint_line(&c, cx, cy2 - 10, cx, cy2 - 1, 1.4f, 0xffffffff);
+			}
+		}
+#endif
 	}
 	wl_surface_attach(o->surf, o->buf, 0, 0);
 	wl_surface_damage_buffer(o->surf, 0, 0, w, h);
@@ -223,7 +659,20 @@ static void submit(void) {
 	L.wrong = false;
 	draw_all();
 	wl_display_roundtrip(L.dpy);
+#ifndef XDE_GREETER
 	bool ok = check_password();
+#else
+	int r = check_password();
+	bool ok = r == 1;
+	if (r < 0) { /* not a password problem: keep the card, show why */
+		explicit_bzero(L.pw, sizeof(L.pw));
+		L.pwlen = 0;
+		L.checking = false;
+		draw_all();
+		anim_arm();
+		return;
+	}
+#endif
 	explicit_bzero(L.pw, sizeof(L.pw));
 	L.pwlen = 0;
 	L.checking = false;
@@ -235,7 +684,10 @@ static void submit(void) {
 		return;
 	}
 	L.wrong = true;
+	L.shake_t0 = now_ms();
+	L.caret_t0 = L.shake_t0;
 	draw_all();
+	anim_arm();
 }
 
 static void k_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int fd, uint32_t size) {
@@ -253,18 +705,34 @@ static void k_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surfac
 static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t key, uint32_t state) {
 	if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !L.xs || L.checking) return;
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(L.xs, key + 8);
+	bool was_signin = L.signin;
 	if (!L.signin) {
 		L.signin = true;
 		L.wrong = false;
+		L.caret_t0 = now_ms();
 		/* a printable first key already starts the password, like Windows */
-		if (sym == XKB_KEY_Return || sym == XKB_KEY_Escape || sym == XKB_KEY_space) { draw_all(); return; }
+		if (sym == XKB_KEY_Return || sym == XKB_KEY_Escape || sym == XKB_KEY_space) { draw_all(); anim_arm(); return; }
 	}
 	if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) { submit(); return; }
+#ifdef XDE_GREETER
+	if (sym == XKB_KEY_Up || sym == XKB_KEY_Down || sym == XKB_KEY_F2) {
+		if (sym == XKB_KEY_F2) { if (L.nsess) L.scur = (L.scur + 1) % L.nsess; }
+		else if (L.nusers) pick_user((L.cur + (sym == XKB_KEY_Down ? 1 : L.nusers - 1)) % L.nusers);
+		L.wrong = false; L.msg[0] = 0;
+		draw_all();
+		return;
+	}
+#endif
+	L.caret_t0 = now_ms(); /* caret stays solid while typing */
 	if (sym == XKB_KEY_Escape) {
 		explicit_bzero(L.pw, sizeof(L.pw));
 		L.pwlen = 0;
 		L.signin = false;
 		L.wrong = false;
+		L.reveal = false;
+		draw_all();
+		anim_arm();
+		return;
 	} else if (sym == XKB_KEY_BackSpace) {
 		while (L.pwlen > 0 && ((unsigned char)L.pw[--L.pwlen] & 0xc0) == 0x80) {}
 		L.pw[L.pwlen] = 0;
@@ -278,21 +746,66 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, u
 		}
 		explicit_bzero(u, sizeof(u));
 	}
-	draw_all();
+	if (L.wrong && L.pwlen) L.wrong = false;
+	if (was_signin) draw_fields(); else draw_all();
+	anim_arm();
 }
 static void k_mods(void *d, struct wl_keyboard *k, uint32_t s, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {
-	if (L.xs) xkb_state_update_mask(L.xs, dep, lat, lock, 0, 0, grp);
+	if (!L.xs) return;
+	bool caps = caps_on();
+	xkb_state_update_mask(L.xs, dep, lat, lock, 0, 0, grp);
+	if (caps != caps_on()) draw_fields(); /* Caps Lock warning */
 }
 static void k_repeat(void *d, struct wl_keyboard *k, int32_t r, int32_t de) {}
 static const struct wl_keyboard_listener kbd_l = {
 	.keymap = k_keymap, .enter = k_enter, .leave = k_leave, .key = k_key, .modifiers = k_mods, .repeat_info = k_repeat,
 };
 
-static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su, wl_fixed_t x, wl_fixed_t y) {}
-static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su) {}
-static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {}
+static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su, wl_fixed_t x, wl_fixed_t y) {
+	L.pout = NULL;
+	for (int i = 0; i < L.nout; i++) if (L.outs[i].surf == su) L.pout = &L.outs[i];
+	L.px = wl_fixed_to_int(x); L.py = wl_fixed_to_int(y);
+}
+static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su) { L.pout = NULL; }
+static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+	L.px = wl_fixed_to_int(x); L.py = wl_fixed_to_int(y);
+#ifdef XDE_GREETER
+	/* redraw only when the hovered item changes */
+	static int last = -2;
+	int now = -1;
+	if (L.pout && L.signin) {
+		for (int i = 0; i < L.nusers && L.nusers > 1; i++) if (inside(user_box(L.pout, i), L.px, L.py)) now = i;
+		if (inside(sess_box(L.pout), L.px, L.py)) now = 100;
+		for (int i = 0; i < 2; i++) if (inside(pow_box(L.pout, i), L.px, L.py)) now = 200 + i;
+	}
+	if (now != last) { last = now; if (L.pout) draw(L.pout); }
+#endif
+}
 static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t st) {
-	if (st == WL_POINTER_BUTTON_STATE_PRESSED && !L.signin) { L.signin = true; draw_all(); }
+	if (st != WL_POINTER_BUTTON_STATE_PRESSED) {
+		if (L.reveal) { L.reveal = false; draw_fields(); }
+		return;
+	}
+	if (L.checking) return;
+	if (!L.signin) { L.signin = true; L.caret_t0 = now_ms(); draw_all(); anim_arm(); return; }
+	if (L.pout && L.pwlen && inside(eye_box(L.pout), L.px, L.py)) { L.reveal = true; draw_fields(); return; }
+	if (L.pout) {
+		struct box f = field_box(L.pout);
+		if (inside((struct box){ f.x + f.w - 34, f.y, 34, f.h }, L.px, L.py)) { submit(); return; }
+	}
+#ifdef XDE_GREETER
+	if (!L.pout) return;
+	for (int i = 0; i < L.nusers && L.nusers > 1; i++)
+		if (inside(user_box(L.pout, i), L.px, L.py) && i != L.cur) {
+			pick_user(i);
+			explicit_bzero(L.pw, sizeof(L.pw)); L.pwlen = 0; L.wrong = false; L.msg[0] = 0;
+			draw_all();
+			return;
+		}
+	if (L.nsess > 1 && inside(sess_box(L.pout), L.px, L.py)) { L.scur = (L.scur + 1) % L.nsess; draw_all(); return; }
+	if (inside(pow_box(L.pout, 0), L.px, L.py)) power("reboot");
+	if (inside(pow_box(L.pout, 1), L.px, L.py)) power("poweroff");
+#endif
 }
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {}
 static void p_frame(void *d, struct wl_pointer *p) {}
@@ -350,6 +863,14 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
 static const struct wl_registry_listener reg_l = { .global = reg_global, .global_remove = reg_remove };
 
 int main(void) {
+#ifdef XDE_GREETER
+	signal(SIGCHLD, SIG_IGN); /* power commands */
+	load_users();
+	load_sessions();
+	load_state();
+	if (!L.nusers) { snprintf(L.user, sizeof(L.user), "root"); snprintf(L.display, sizeof(L.display), "Administrator"); }
+	if (0) {
+#endif
 	struct passwd *pw = getpwuid(getuid());
 	if (!pw) { fprintf(stderr, "xde-lock: who am I?\n"); return 1; }
 	snprintf(L.user, sizeof(L.user), "%s", pw->pw_name);
@@ -358,6 +879,9 @@ int main(void) {
 	char *comma = strchr(L.display, ',');
 	if (comma) *comma = 0;
 	if (!*L.display) snprintf(L.display, sizeof(L.display), "%s", L.user);
+#ifdef XDE_GREETER
+	}
+#endif
 
 	const char *dd = getenv("XDE_DATA_DIR");
 	if (!dd) dd = XDE_DATADIR;
@@ -388,10 +912,13 @@ int main(void) {
 	its.it_value.tv_sec = (time(NULL) / 60 + 1) * 60;
 	timerfd_settime(L.tfd, TFD_TIMER_ABSTIME, &its, NULL);
 
+	L.afd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+
 	while (!L.done) {
 		wl_display_flush(L.dpy);
-		struct pollfd fds[2] = { { wl_display_get_fd(L.dpy), POLLIN, 0 }, { L.tfd, POLLIN, 0 } };
-		if (poll(fds, 2, -1) < 0 && errno != EINTR) break;
+		struct pollfd fds[3] = { { wl_display_get_fd(L.dpy), POLLIN, 0 }, { L.tfd, POLLIN, 0 }, { L.afd, POLLIN, 0 } };
+		if (poll(fds, 3, -1) < 0 && errno != EINTR) break;
+		if (fds[2].revents & POLLIN) { uint64_t n; (void)!read(L.afd, &n, sizeof(n)); draw_fields(); anim_arm(); }
 		if (fds[0].revents & POLLIN) { if (wl_display_dispatch(L.dpy) < 0) break; }
 		else if (fds[0].revents & (POLLERR | POLLHUP)) break;
 		if (fds[1].revents & POLLIN) { uint64_t n; (void)!read(L.tfd, &n, sizeof(n)); draw_all(); }

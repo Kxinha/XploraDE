@@ -1,4 +1,4 @@
-project('xplora-de', 'c', version: '0.1.0',
+project('xplora-de', 'c', version: '0.3.0',
   default_options: ['c_std=c11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
 add_project_arguments('-DWLR_USE_UNSTABLE', '-D_POSIX_C_SOURCE=200809L',
   '-Wno-unused-parameter', language: 'c')
@@ -22,6 +22,11 @@ foreach p : ['wlr-layer-shell-unstable-v1', 'wlr-foreign-toplevel-management-uns
   proto_cli += custom_target(p + '-protocol.c', input: x, output: p + '-protocol.c',
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
 endforeach
+vp_xml = wl_protocol_dir / 'stable/viewporter/viewporter.xml'
+proto_cli += [custom_target('viewporter-client.h', input: vp_xml, output: 'viewporter-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+  custom_target('viewporter.c', input: vp_xml, output: 'viewporter-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
 xo_xml = wl_protocol_dir / 'unstable/xdg-output/xdg-output-unstable-v1.xml'
 proto_portal = [custom_target('xdg-output-client.h', input: xo_xml, output: 'xdg-output-unstable-v1-client-protocol.h',
     command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
@@ -29,16 +34,18 @@ proto_portal = [custom_target('xdg-output-client.h', input: xo_xml, output: 'xdg
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
 datadir = get_option('prefix') / get_option('datadir') / 'xplora-de'
 add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
+add_project_arguments('-DXDE_LIBEXECDIR="@0@"'.format(get_option('prefix') / get_option('libexecdir')), language: 'c')
 cc = meson.get_compiler('c')
+nanosvg = [cc.find_library('nanosvg'), cc.find_library('nanosvgrast')]
 executable('xde',
   'src/compositor/xde.c', 'src/compositor/deco.c', 'src/compositor/theme.c',
-  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/compositor/outputs.c', 'src/compositor/game.c', 'src/compositor/wallpaper.c', 'src/common/image.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
-  dependencies: [wlroots, wayland_server, xkb, dependency('pixman-1'), dependency('fcft'),
+  'src/compositor/layers.c', 'src/compositor/lock.c', 'src/compositor/outputs.c', 'src/compositor/output_copy.c', 'src/compositor/game.c', 'src/compositor/xwl.c', 'src/compositor/wallpaper.c', 'src/common/image.c', 'src/common/paint.c', 'src/common/themefile.c', xdg_shell_h, proto_srv,
+  dependencies: [wlroots, wayland_server, xkb, dependency('xcb'), dependency('pixman-1'), dependency('fcft'),
     dependency('fontconfig'), dependency('libdrm'), dependency('libpng'), dependency('libjpeg'), cc.find_library('m')],
   install: true)
-executable('xde-bar', 'src/bar/bar.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/bar/audio.c', 'src/bar/qs.c', 'src/bar/tray.c', 'src/bar/net.c', 'src/bar/bt.c', 'src/common/paint.c', 'src/common/themefile.c', proto_cli,
+executable('xde-bar', 'src/bar/bar.c', 'src/bar/panel.c', 'src/bar/menu.c', 'src/bar/notify.c', 'src/bar/audio.c', 'src/bar/qs.c', 'src/bar/tray.c', 'src/bar/net.c', 'src/bar/bt.c', 'src/bar/desktop.c', 'src/common/paint.c', 'src/common/themefile.c', 'src/common/icons.c', proto_cli,
   dependencies: [dependency('wayland-client'), xkb, dependency('libsystemd'), dependency('libpipewire-0.3'), dependency('pixman-1'), dependency('fcft'),
-    dependency('fontconfig'), dependency('libpng'), cc.find_library('m')],
+    dependency('fontconfig'), dependency('libpng'), nanosvg, cc.find_library('m')],
   install: true)
 install_subdir('data/themes', install_dir: datadir)
 install_data('data/fonts/selawk.ttf', 'data/fonts/selawksb.ttf', 'data/fonts/OFL.txt',
@@ -53,7 +60,7 @@ configure_file(input: 'data/portal/org.freedesktop.impl.portal.desktop.xde.servi
   output: 'org.freedesktop.impl.portal.desktop.xde.service', configuration: conf_portal,
   install_dir: get_option('datadir') / 'dbus-1/services')
 install_data('data/portal/xde.portal', install_dir: get_option('datadir') / 'xdg-desktop-portal/portals')
-install_data('data/portal/xde-portals.conf', install_dir: get_option('datadir') / 'xdg-desktop-portal')
+install_data('data/portal/xplorade-portals.conf', install_dir: get_option('datadir') / 'xdg-desktop-portal')
 sl_xml = wl_protocol_dir / 'staging/ext-session-lock/ext-session-lock-v1.xml'
 proto_lock = [custom_target('ext-session-lock-client.h', input: sl_xml, output: 'ext-session-lock-v1-client-protocol.h',
     command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
@@ -61,6 +68,11 @@ proto_lock = [custom_target('ext-session-lock-client.h', input: sl_xml, output: 
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
 executable('xde-lock', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', proto_lock,
   dependencies: [dependency('wayland-client'), xkb, dependency('pam'), dependency('pixman-1'),
+    dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],
+  install: true)
+executable('xde-greeter', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', proto_lock,
+  c_args: ['-DXDE_GREETER'],
+  dependencies: [dependency('wayland-client'), xkb, dependency('pixman-1'),
     dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],
   install: true)
 install_data('data/pam/xde-lock', install_dir: get_option('sysconfdir') / 'pam.d')
@@ -89,3 +101,8 @@ executable('xde-gameclient', 'tests/tools/gameclient.c', proto_cli, proto_settin
   custom_target('tearing-client.c', input: tc_xml, output: 'tearing-control-v1-protocol.c',
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
   dependencies: [dependency('wayland-client')], install: false)
+install_data('data/session/xplora-de.desktop', install_dir: get_option('datadir') / 'wayland-sessions')
+install_data('data/session/xplora-de-session', install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
+install_data('data/greetd/config.toml', install_dir: datadir / 'greetd')
+install_emptydir(get_option('localstatedir') / 'cache/xde-greeter', install_mode: 'rwx------')
+install_data('data/xwayland/xde-xwayland-nogl', install_dir: get_option('libexecdir'), install_mode: 'rwxr-xr-x')

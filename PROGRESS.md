@@ -190,3 +190,79 @@ container.
 - Bench: xde 20823 / 20183 KB, 0 ticks, 2 threads, 29 ms. IceWM+Xorg 54887 / 53140 KB, 1 tick, 4 threads, 39 ms.
 - Limite: headless aceita tearing mas não VRR. Teste real na NVIDIA precisa do backend DRM numa TTY do host (fora do container), decisão do usuário.
 - FASE 3 COMPLETA no container. Pendências gerais: Mica, persistir monitor desligado, XWayland sob demanda, teste em hardware real.
+
+## FASE 4: instalável, removível, login próprio
+Meta do usuário (2026-12-12): operar 100% com tela de login própria estilo Win11, sem conflito com KDE, instalável/removível como pacote, e PESAR MENOS QUE IceWM (senão o projeto morre). Bench obrigatório a cada etapa.
+
+## 4.1 Sessão + pacote (feito 2026-12-12)
+- data/session/xplora-de.desktop em /usr/share/wayland-sessions (aparece no SDDM), DesktopNames=XploraDE.
+- /usr/bin/xplora-de-session: exporta XDG_CURRENT_DESKTOP/SESSION_DESKTOP=XploraDE, SESSION_TYPE=wayland, sobe dbus-run-session se for TTY pura, roda `xde -s dbus-update-activation-environment --systemd ...` e ao sair faz `systemctl --user unset-environment` pra próxima sessão Plasma ficar limpa.
+- Sem conflito com KDE: xde-settings.desktop OnlyShowIn=XploraDE; xde.portal UseIn=XploraDE; portals conf renomeado para xplorade-portals.conf (xdg-desktop-portal procura <desktop minúsculo>-portals.conf). Nada em /etc/xdg/autostart, nada global.
+- packaging/PKGBUILD (fonte = o repo, !debug, backup pam). t41-package.sh (rodar como root no container): 14/14, inclui pacman -U, sessão sobe xde+bar com env certo, pacman -R deixa /usr e /etc idênticos.
+- Próximo 4.2: greeter próprio estilo Win11. Plano: xde-greeter para greetd (roda dentro do próprio xde em modo kiosk), pacote separado opcional xplora-de-greeter; trocar SDDM→greetd é decisão do usuário (SDDM é do KDE). Sem isso o login fica pelo SDDM.
+
+## 4.2 Tela de login própria (feito 2026-12-12)
+- `xde -g`: modo greeter. Sem barra, nasce bloqueado (capa opaca + ext-session-lock), XDE_LOCKER = xde-greeter (XDE_GREETER sobrescreve), greeter que morre é relançado; quando o greeter destrava, o compositor sai e o greetd sobe a sessão escolhida.
+- xde-greeter = src/lock/lock.c compilado com -DXDE_GREETER (73 KB, mesmo visual Win11 do bloqueio). Relógio grande, clique/tecla abre o cartão. Usuários uid 1000..59999 sem nologin listados embaixo à esquerda (clique ou ↑/↓), sessões de /usr/share/wayland-sessions (Hidden/NoDisplay fora, Xplora DE primeiro) num botão embaixo à direita (clique ou F2), botões Reiniciar/Desligar (systemctl; XDE_POWER_CMD nos testes).
+- Autenticação via IPC do greetd (GREETD_SOCK, u32 nativo + JSON): create_session, resposta ao secret, start_session com Exec como argv (códigos % descartados), cancel_session no erro. Senha nunca logada, explicit_bzero nos buffers. Lembra último usuário+sessão em ~greeter/.cache/xde-greeter-state.
+- data/greetd/config.toml instalado em /usr/share/xplora-de/greetd/ (não mexe em /etc/greetd). greetd é optdepend. SDDM fica instalado: trocar é systemctl disable sddm + enable greetd + copiar o config, e volta fácil.
+- tests/fakegreetd.py + t42-greeter.sh (root no container): 10/10. t31 12/12, t41 14/14.
+- ATENÇÃO testes: t31 deixa xde/foot vivos, então `| grep` em dev.sh trava. Sempre redirecionar pra arquivo e grep depois.
+- Próximo 4.3: VM KVM Arch real (virtio-gpu, backend DRM, greetd de verdade): boot → greeter → login → sessão → logout → greeter. Depois bench do greeter e da sessão em DRM vs IceWM no mesmo VM.
+
+## 4.3 Boot real em VM KVM (feito 2026-12-12)
+- tests/vm-session.sh: imagem cloud oficial do Arch (sha256 conferido, cache ~/.cache/xde-vm), qemu KVM com virtio-vga (DRM real), greetd de verdade, PAM de verdade. Script na VM: tests/vm/root.sh (setup instala pacote + greetd + icewm, reboot; run faz o ciclo). Resultados em tests/out/vm/ (vm.log, PNGs). ~8 min.
+- 15/15: greetd sobe `xde -g` como greeter no DRM, senha errada fica, senha certa abre sessão XploraDE (logind), greeter sai, logout volta pro greeter, lembra usuário/sessão, IceWM também entra pelo nosso greeter, pacman -R remove tudo (inclusive /var/cache/xde-greeter).
+- ACHADO GRAVE corrigido: sem GPU de verdade o wlroots usa GL via llvmpipe e a sessão ia pra 120-127 MB (libLLVM 45 MB + heap 38 MB), PERDENDO do IceWM. Agora xde.c escolhe pixman sozinho quando o driver DRM não tem GL de hardware (lista i915/xe/amdgpu/radeon/nouveau/nvidia-drm/arm; virtio_gpu só com virgl via VIRTGPU_PARAM_3D_FEATURES). WLR_RENDERER do usuário sempre vence; não vaza pros clientes.
+- Números na MESMA VM (PSS, sessão parada 25 s): Xplora DE 17.4 MB (greeter 20.5 MB, só antes do login) vs IceWM+Xorg 89.6 MB (Xorg com glamor/llvmpipe, padrão do Arch). GL forçado: 127 MB.
+- Greeter guarda estado em /var/cache/xde-greeter (do pacote, chown greeter no post_install, state apagado no pre_remove). O greeter do Arch tem home "/", por isso o ~/.cache falhava.
+- RISCO aberto: na NVIDIA real o caminho é GL (necessário pra jogos via dmabuf). Custo da NVIDIA (libnvidia-glcore etc.) ainda não medido; precisa teste em TTY no host (ok do usuário). Comparar com IceWM+Xorg NVIDIA na mesma máquina.
+- Próximo 4.4: bench IceWM justo também sem glamor (AccelMethod none) na VM, idle CPU/wakeups dos dois, README com instalar/remover/ativar greetd e voltar pro SDDM.
+
+## 4.4 Bench justo + README (feito 2026-12-12)
+- VM, mesma máquina, 60 s parado: Xplora DE 17.6 MB / 0 ticks. IceWM+Xorg padrão (glamor recusa llvmpipe mas o Mesa fica mapeado) 89.4 MB / 6 ticks. IceWM+Xorg AccelMethod none (melhor caso dele) 45.3 MB / 5 ticks. Xplora DE ganha até do melhor caso: 2.6x menos memória, 0 CPU parado.
+- Pegadinha no teste: o greeter lembra a última sessão, então o F2 do segundo login do IceWM voltava pro Xplora. Agora login 0.
+- README.md: instalar/remover, ativar greetd e voltar pro SDDM (tabela Você quer / Comando), números.
+- Próximo 4.5: XWayland sob demanda (Steam, Discord e muitos jogos precisam), sem custo enquanto nenhum app X11 roda.
+
+## 4.5 XWayland sob demanda (feito 2026-12-12)
+- src/compositor/xwl.c: wlr_xwayland lazy (Xwayland só nasce quando um app X conecta no DISPLAY, exportado pra sessão inteira). XDE_NO_XWAYLAND desliga.
+- Janelas X gerenciadas viram xde_toplevel normais (moldura Win11 quando decorations=ALL, barra de tarefas, maximizar, snap, tela cheia, fechar via WM_DELETE). Override redirect (menus, dicas) em árvore própria acima das janelas e abaixo do bloqueio.
+- Refator: chamadas xdg viraram tl_* (tl_surface/title/app_id/geo/ready/move/set_size/activated/maximized/fullscreen/tiled/send_close/schedule). tl_move manda configure pro X a cada movimento (menus X usam coordenada da raiz).
+- 2 bugs reais achados: (1) SIGCHLD em SIG_IGN era herdado pelo Xwayland, que então não conseguia esperar o xkbcomp e morria com "Failed to activate virtual core keyboard". Agora um handler com waitpid (não herdado no exec). (2) Sem teclado físico o seat não tinha keymap: teclado padrão xkb criado no início.
+- wtype não chega em apps X (keymap virtual). ctl ganhou `key CODE` (evdev, caminho de teclado físico).
+- t45-xwayland 9/9; suíte inteira verde (t11..t34). xde PSS com app X aberto 15 MB (Xwayland é processo à parte e só existe com app X aberto).
+- Próximo 4.6: VM de novo com app X real (xterm) na sessão DRM, medir Xwayland, e rever pendências (Mica, monitor desligado persistir).
+
+## 4.6 XWayland na VM (feito 2026-12-12)
+- VM 18/18: sem Xwayland antes de app X; xterm abre na sessão DRM via Xwayland lazy; Xwayland some ~10 s depois do último app X fechar (-terminate 10 do wlroots).
+- Xwayland em VM sem GPU custava 35 MB (glamor/llvmpipe). Agora, quando o compositor está em pixman, WLR_XWAYLAND aponta pro wrapper /usr/lib/xde-xwayland-nogl (`Xwayland -glamor off`, flag conferida no -help): 28 MB. Com GPU de verdade o glamor fica (jogos).
+- Com app X aberto: xde+bar 17.7 + Xwayland 28.4 = 46 MB; IceWM padrão 89 MB, IceWM sem aceleração 45 MB. Sem app X: 17.7 vs 45-89.
+- Próximo: ver o que sobra nos 28 MB do Xwayland (top maps já no root.sh), Mica/monitor desligado.
+- Xwayland 28 MB: 18.5 MB é libLLVM puxado pela extensão GLX (provedor DRISWRAST). GALLIUM_DRIVER=softpipe não tira (libgallium linka LLVM). Só some com `-extension GLX`, mas aí Steam e jogos X sem GPU quebram. Decisão: manter GLX (compatibilidade). O Xorg do IceWM carrega o mesmo LLVM.
+
+## 4.7 Monitor desligado persiste
+outputs.conf ganhou o campo ON (linhas antigas de 7 campos continuam valendo). Monitor salvo como desligado volta desligado, menos quando seria a unica tela. t33 21/21.
+
+## 4.8 Host (2026-12-12)
+Instalado no host com OK do usuario: xplora-de, wlroots0.20, fcft, greetd, foot, icewm (para o bench). plasmalogin desativado, greetd ativo (config original em /etc/greetd/config.toml.orig). Reverter: ~/.local/bin/xde-voltar-login. Bench: ~/.local/bin/xde-bench.
+NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VENDOR_LIBRARY_FILENAMES no json da NVIDIA so durante a criacao do renderer. Nested no KWin: 78 MB para 47,9 MB, 0 ticks. Falta a medida real em TTY contra IceWM+Xorg nvidia.
+
+### 5.1 Polish round from user feedback (2026-12-12)
+- Whole UI in English (bar, menu, lock, greeter, portal, settings, .desktop files). Settings CLI pages: display, bluetooth, network, personalization, sound, identify.
+- Lock + greeter: password field with AA dots, blinking caret (530 ms, timerfd), shake on wrong password, hold-eye reveal, arrow submit, Caps Lock warning; only the field area repaints while typing.
+- Real icons: src/common/icons.c (freedesktop theme lookup, icon_theme in xde.conf > KDE kdeglobals > Papirus/breeze/Adwaita, hicolor, PNG + SVG via nanosvg, LRU cache). Used by taskbar, start menu, notifications, tray, desktop.
+- Desktop (src/bar/desktop.c, inside xde-bar): icons of ~/Desktop (XDG_DESKTOP_DIR), select/rubber band/double click open, rename in place, Delete to freedesktop trash, right click menu (New folder, New text document, New shortcut via start menu pick, Refresh, Sort, Display settings, Personalize, Open in Terminal; Open/Rename/Copy as path/Delete on items). XDE_NO_DESKTOP=1 disables. Compositor gives keyboard to the desktop layer, window edges beat it for resize.
+- Display settings: make/model header, connector + mode subtitle, connector in diagram tiles, Identify button (big numbers on every monitor for 3 s, overlay layer surfaces).
+- HDMI errors on TTY: journal only had amdgpu "Failed to setup vendor infoframe on HDMI-A-1: -22" and an optc31 REG_WAIT timeout at greeter→session handoff; session stderr was lost. xde now logs to ~/.local/state/xplora-de/xde.log (greeter /var/cache/xde-greeter/greeter.log), repeats folded, 4 MB cap, TTY stays clean.
+- New dep: nanosvg (extra). Tests: t46-desktop 16/16, t47-identify 2/2, t31 caret check; t13/t14/t33 adjusted.
+- Installed on host as xplora-de 0.2.0 (+ nanosvg), 2026-12-12.
+
+### 5.2 Monitores e barra na versão 0.3.0 (2026-12-12)
+
+- O Chrome exibia duas molduras. O compositor respeita o pedido de decoração do cliente e usa a origem da geometria da janela uma única vez. O teste usa um cliente Wayland com sombra e geometria deslocada.
+- O log da sessão indicava falha ao escolher o formato de vídeo para HDMI-A-1 na segunda GPU. O compositor testa os formatos antes de recorrer à cópia linear das áreas alteradas, restrita à saída afetada. Saídas que falham ficam fora da área de trabalho. A reprodução em modo headless usa `XDE_HEADLESS_COPY=HEADLESS-3`. Falta conferir Chrome e as saídas físicas NVIDIA e AMD na próxima sessão com o pacote novo.
+- Display permite arrastar e girar telas individualmente. A barra e as janelas maximizadas acompanham o monitor. Taskbar permite reordenar e ocultar módulos e ícones. Rede e som têm controles próprios. O relógio abre o calendário e o sino mostra até 24 notificações em memória. O README descreve os controles.
+- Testes isolados em contêineres sem rede com limite de CPU e memória. Foram 252 verificações aprovadas em 17 roteiros ao longo da implementação (t13–15, t21–25, t27, t32–34, t41, t45, t47–49). O pacote passou na instalação, abertura e remoção. Apesar de uma mensagem de erro interno do libfakeroot durante a geração, `pacman -Qkk` confirmou os 41 arquivos íntegros e o t48 passou novamente com os binários instalados.
+- Com três telas virtuais Full HD e Pixman, a memória proporcional do compositor e da barra em repouso passou de 43,7 para 44,4 MiB. Com a cópia forçada na terceira tela, chegou a 52,1 MiB. Ambas as medições da versão nova registraram uma thread por processo e zero ticks de CPU em 60 s. O custo sob movimento depende das GPUs.
+- Comparativo separado com `bench/in.sh`, uma tela virtual de 1280 × 720 e 10 s de repouso na última rodada isolada. Xplora DE usou 20.748 KiB de PSS e IceWM com Xorg usou 53.422 KiB. Ambos registraram zero ticks. A sessão do host permaneceu na versão 0.2.0.

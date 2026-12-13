@@ -15,12 +15,16 @@ grim $OUT/t31-clock.png
 wtype 'vazou'; sleep 0.3
 check "typing while locked never reaches the window" "! grep -q vazou /tmp/typed"
 grim $OUT/t31-signin.png
+sleep 0.6; grim /tmp/blinkA.png; sleep 0.53; grim /tmp/blinkB.png
+check "caret blinks in the password field" "! cmp -s /tmp/blinkA.png /tmp/blinkB.png"
+wtype -k Caps_Lock; sleep 0.3; grim $OUT/t31-caps.png; wtype -k Caps_Lock; sleep 0.2
 ctl cursor 400 300; ctl press 0; ctl release 0
 check "a click does not focus or raise the window" "[ \"$(lk)\" = '1 1' ]"
 for i in 1 2 3 4 5; do wtype -k BackSpace; done
 wtype 'errada'; wtype -k Return; sleep 3
 check "wrong password: still locked" "[ \"$(lk)\" = '1 1' ]"
 grim $OUT/t31-wrong.png
+sleep 0.05
 LP=$(pgrep -x xde-lock)
 kill -9 $LP; sleep 0.15
 check "locker killed: session STAYS locked" "[ \"$(lk | cut -d' ' -f1)\" = 1 ]"

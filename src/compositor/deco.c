@@ -60,7 +60,7 @@ void deco_init(struct xde_server *server) {
 /* frame coords: x from the left edge of the content, y from the top of the title */
 int deco_button_at(struct xde_toplevel *t, double fx, double fy) {
 	if (!xde_has_title(t) || fy < 0 || fy >= XDE_TITLE_H) return -2;
-	int w = t->xdg_toplevel->base->geometry.width;
+	int w = tl_geo(t)->width;
 	if (fx < 0 || fx >= w) return -2;
 	int from_right = (int)((w - fx) / XDE_BTN_W);
 	if (from_right == 0) return XDE_BTN_CLOSE;
@@ -117,7 +117,7 @@ static void draw_title(struct xde_toplevel *t, int w) {
 	if (s->font) {
 		int baseline = b + (XDE_TITLE_H - (s->font->ascent + s->font->descent)) / 2
 			+ s->font->ascent;
-		paint_text(&c, s->font, t->xdg_toplevel->title, b + 12, baseline,
+		paint_text(&c, s->font, tl_title(t), b + 12, baseline,
 			b + w - 3 * XDE_BTN_W - 8, fg);
 	}
 
@@ -142,11 +142,11 @@ static void draw_title(struct xde_toplevel *t, int w) {
 }
 
 void deco_update(struct xde_toplevel *t) {
-	struct wlr_xdg_surface *base = t->xdg_toplevel->base;
-	if (!base->initialized) return;
-	struct wlr_box *g = &base->geometry;
+	if (!tl_ready(t) || !t->xdg_tree) return;
+	struct wlr_box *g = tl_geo(t);
 	int th = xde_has_title(t) ? XDE_TITLE_H : 0;
-	wlr_scene_node_set_position(&t->xdg_tree->node, -g->x, th - g->y);
+	/* wlr_scene_xdg_surface_create already removes the client shadow offset. */
+	wlr_scene_node_set_position(&t->xdg_tree->node, 0, th);
 
 	bool show = xde_has_title(t);
 	if (!t->title) {
@@ -179,7 +179,7 @@ void deco_update(struct xde_toplevel *t) {
 	}
 	if (!show) return;
 
-	const char *title = t->xdg_toplevel->title ? t->xdg_toplevel->title : "";
+	const char *title = tl_title(t) ? tl_title(t) : "";
 	bool same_title = t->title_text && strcmp(t->title_text, title) == 0;
 	if (t->title_w == g->width && t->title_active == active && same_title &&
 			t->drawn_hover == t->hover_btn && t->drawn_press == t->press_btn &&
@@ -243,8 +243,8 @@ void switcher_draw(struct xde_server *server, struct wlr_box *on) {
 			paint_rrect(&c, x, y, SW_CW, SW_CH, 6, premul(th->menu_bg, 1));
 		}
 		paint_rrect(&c, x + 2, y + 2, SW_CW - 4, SW_CH - 4, 5, premul(sel ? th->menu_sel : th->menu_field, 1));
-		const char *app = t->xdg_toplevel->app_id ? t->xdg_toplevel->app_id : "";
-		const char *title = t->xdg_toplevel->title ? t->xdg_toplevel->title : app;
+		const char *app = tl_app_id(t) ? tl_app_id(t) : "";
+		const char *title = tl_title(t) ? tl_title(t) : app;
 		/* app tile with its initial, like the taskbar */
 		int ts = 56, tx = x + (SW_CW - ts) / 2, ty = y + 18;
 		char letter[8] = "?";

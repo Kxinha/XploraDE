@@ -1,0 +1,29 @@
+# Local build: makepkg -si inside packaging/ (source is the repo itself)
+pkgname=xplora-de
+pkgver=0.3.0
+pkgrel=1
+pkgdesc='Lightweight Wayland desktop in the style of Windows 11'
+arch=(x86_64)
+license=(MIT)
+depends=(wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
+         systemd-libs libpipewire pam dbus nanosvg)
+makedepends=(meson ninja wayland-protocols)
+optdepends=('xdg-desktop-portal: screenshots and screen sharing'
+            'foot: default terminal'
+            'bluez: Bluetooth panel'
+            'networkmanager: network panel'
+            'greetd: Win11 style login screen (xde-greeter)'
+            'xorg-xwayland: X11 apps (Steam, Discord, games)'
+            'papirus-icon-theme: Windows like colorful icons (breeze or Adwaita also work)'
+            'wl-clipboard: Copy as path on desktop icons'
+            'xdg-utils: open desktop files and folders')
+backup=(etc/pam.d/xde-lock)
+install=xplora-de.install
+build() {
+  arch-meson "$startdir/.." build
+  meson compile -C build
+}
+package() {
+  meson install -C build --destdir "$pkgdir"
+}
+options=(!debug)

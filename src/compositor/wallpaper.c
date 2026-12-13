@@ -54,7 +54,8 @@ void wallpaper_update(struct xde_server *server, bool reload) {
 		wlr_output_layout_get_box(server->output_layout, xo->wlr_output, &box);
 		if (wlr_box_empty(&box)) continue;
 		/* pixel size of the output (HiDPI gets a sharp wallpaper) */
-		int ow = xo->wlr_output->width, oh = xo->wlr_output->height;
+		int ow, oh;
+		wlr_output_transformed_resolution(xo->wlr_output, &ow, &oh);
 		if (ow <= 0 || oh <= 0) { ow = box.width; oh = box.height; }
 		struct membuf *m = calloc(1, sizeof(*m));
 		m->stride = (size_t)ow * 4;

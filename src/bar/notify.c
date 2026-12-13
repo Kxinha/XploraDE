@@ -180,7 +180,7 @@ static void draw(void) {
 		if (hk == HIT_BODY && ht == t && t->has_default)
 			paint_rrect(&c, 1, ty + 1, TW - 2, t->h - 2, 7, th->menu_sel);
 		int y = ty + TPAD;
-		draw_letter_tile(&c, TPAD, y + 1, 16, t->app && *t->app ? t->app : "?");
+		draw_app_icon(&c, TPAD, y + 1, 16, t->app && *t->app ? t->app : "?", NULL);
 		paint_text(&c, b.font, t->app, TPAD + 24, y + 9 + asc12 / 2, TW - 48, th->bar_fg2);
 		if (ht == t && hk == HIT_CLOSE) paint_rrect(&c, TW - 40, ty + 8, 32, 32, 4, th->menu_sel);
 		/* close is always drawn; Win11 shows it on hover but touch users need it */
@@ -256,7 +256,7 @@ static void destroy_surface(void) {
 
 /* Recreate/resize the surface to the stack height (or drop it when empty). */
 static void relayout(void) {
-	int h = stack_h();
+	int h = panel_current() == HISTORY ? 0 : stack_h();
 	if (h == 0) { destroy_surface(); return; }
 	if (!n.surf) {
 		n.surf = wl_compositor_create_surface(b.comp);
@@ -313,6 +313,7 @@ static void close_toast(uint32_t id, uint32_t reason) {
 		if ((*pp)->id != id) continue;
 		struct toast *t = *pp;
 		*pp = t->next;
+		if (reason != 1) panel_forget(id);
 		free_toast(t);
 		/* the id is invalid before the signal goes out (spec) */
 		sd_bus_emit_signal(n.bus, "/org/freedesktop/Notifications",
@@ -321,6 +322,16 @@ static void close_toast(uint32_t id, uint32_t reason) {
 		arm_timer();
 		return;
 	}
+}
+
+void notify_center(bool showing) {
+	if (showing) destroy_surface();
+	else relayout();
+}
+
+void notify_dismiss(uint32_t id) {
+	if (find(id)) close_toast(id, 2);
+	else panel_forget(id);
 }
 
 /* ---------- D-Bus methods ---------- */
@@ -412,6 +423,7 @@ static int m_notify(sd_bus_message *m, void *ud, sd_bus_error *e) {
 		t->next = n.list;
 		n.list = t;
 	}
+	panel_record(t->id, app, summary, body);
 	relayout();
 	arm_timer();
 	return sd_bus_reply_method_return(m, "u", t->id);

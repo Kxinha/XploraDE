@@ -1,0 +1,20 @@
+#!/bin/sh
+# Session entry used by display managers (SDDM, GDM, greetd, xde-greeter).
+# Only sets what this session needs; nothing here touches KDE config.
+export XDG_CURRENT_DESKTOP=XploraDE
+export XDG_SESSION_DESKTOP=XploraDE
+export XDG_SESSION_TYPE=wayland
+export MOZ_ENABLE_WAYLAND=1 QT_QPA_PLATFORM="wayland;xcb" SDL_VIDEODRIVER="wayland,x11"
+export _JAVA_AWT_WM_NONREPARENTING=1
+# Without a session bus (plain TTY) start one.
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null; then
+	exec dbus-run-session -- "$0" "$@"
+fi
+# Hand WAYLAND_DISPLAY etc. to systemd/D-Bus activated services (portals, notifications)
+# once the socket exists; xde runs this as its startup command.
+IMPORT='dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE 2>/dev/null'
+xde -s "$IMPORT"
+rc=$?
+# Forget our variables in the user manager so a later Plasma login is clean.
+systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP 2>/dev/null
+exit $rc

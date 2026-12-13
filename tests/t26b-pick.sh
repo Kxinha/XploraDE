@@ -4,8 +4,8 @@ source /proj/tests/lib.sh
 export HOME=/tmp/home; mkdir -p $HOME
 eval $(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SESSION_BUS_ADDRESS=/')
 pipewire >/tmp/pw.log 2>&1 & sleep 0.5; wireplumber >/tmp/wp.log 2>&1 & sleep 1
-export XDG_CURRENT_DESKTOP=XDE XDG_DESKTOP_PORTAL_DIR=/proj/data/portal XDE_HEADLESS_OUTPUTS=2
-mkdir -p $XDG_CONFIG_HOME/xdg-desktop-portal && cp /proj/data/portal/xde-portals.conf $XDG_CONFIG_HOME/xdg-desktop-portal/
+export XDG_CURRENT_DESKTOP=XploraDE XDG_DESKTOP_PORTAL_DIR=/proj/data/portal XDE_HEADLESS_OUTPUTS=2
+mkdir -p $XDG_CONFIG_HOME/xdg-desktop-portal && cp /proj/data/portal/xplorade-portals.conf $XDG_CONFIG_HOME/xdg-desktop-portal/
 xde_start
 for i in $(seq 50); do dump | grep -q "^layer.xde-bar" && break; sleep 0.1; done
 dump | grep ^output

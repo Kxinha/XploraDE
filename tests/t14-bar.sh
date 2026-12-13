@@ -2,7 +2,7 @@
 source /proj/tests/lib.sh
 xde_start
 for i in $(seq 50); do dump | grep -q "^layer.xde-bar" && break; sleep 0.1; done
-IFS=$'\t' read _ NS L X Y W H M <<<"$(dump | grep '^layer')"
+IFS=$'\t' read _ NS L X Y W H M <<<"$(dump | grep "^layer.xde-bar")"
 check "bar mapped at bottom ($X,$Y ${W}x$H)" "[ '$NS' = xde-bar ] && [ $Y = 672 ] && [ $W = 1280 ] && [ $H = 48 ] && [ $M = 1 ]"
 IFS=$'\t' read _ _ UX UY UW UH <<<"$(dump | grep '^usable')"
 check "usable area excludes bar (${UW}x$UH)" "[ $UW = 1280 ] && [ $UH = 672 ]"

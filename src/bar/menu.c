@@ -30,6 +30,7 @@
 
 struct app {
 	char *id, *name, *exec, *icon, *hay; /* hay = lowercase name + generic + keywords + exec */
+	char *path;
 	bool terminal;
 };
 
@@ -50,6 +51,7 @@ static struct {
 	struct xkb_context *xkb;
 	struct xkb_keymap *keymap;
 	struct xkb_state *state;
+	void (*pick)(const char *path, const char *name); /* pick mode: "New shortcut" */
 } m = { .sel = -1, .hover = -1, .press = -1 };
 
 /* ---------- .desktop parsing ---------- */
@@ -164,6 +166,7 @@ static void parse_desktop(const char *path, const char *id) {
 		if (m.napps % 64 == 0) m.apps = realloc(m.apps, (m.napps + 64) * sizeof(struct app));
 		struct app *a = &m.apps[m.napps++];
 		a->id = strdup(id);
+		a->path = strdup(path);
 		a->name = strdup(show);
 		a->exec = exec; exec = NULL;
 		a->icon = icon; icon = NULL;
@@ -260,7 +263,7 @@ static void load_apps(void) {
 static void free_apps(void) {
 	for (int i = 0; i < m.napps; i++) {
 		free(m.apps[i].id); free(m.apps[i].name); free(m.apps[i].exec);
-		free(m.apps[i].icon); free(m.apps[i].hay);
+		free(m.apps[i].icon); free(m.apps[i].hay); free(m.apps[i].path);
 	}
 	free(m.apps);
 	m.apps = NULL;
@@ -333,6 +336,14 @@ static void launch(struct app *a) {
 	}
 	if (pid > 0) waitpid(pid, NULL, 0);
 	free(cmd);
+}
+
+static void activate(struct app *a) {
+	void (*pick)(const char *, const char *) = m.pick;
+	m.pick = NULL;
+	if (pick) { if (a->path) pick(a->path, a->name); }
+	else launch(a);
+	menu_close();
 }
 
 /* ---------- geometry ---------- */
@@ -420,12 +431,12 @@ static void draw(void) {
 		paint_fill(&c, fx + 41 + tw, fy + 9, 1, fh - 18, premul(t->bar_fg, 1));
 	} else {
 		paint_fill(&c, fx + 40, fy + 9, 1, fh - 18, premul(t->bar_fg, 1));
-		paint_text(&c, m.f14, "Pesquise aplicativos", fx + 44, base, fx + fw - 16, t->bar_fg2);
+		paint_text(&c, m.f14, "Search for apps", fx + 44, base, fx + fw - 16, t->bar_fg2);
 	}
 
 	int hasc = m.f14b ? m.f14b->ascent : 12;
 	if (!m.query[0]) {
-		paint_text(&c, m.f14b, "Fixado", PAD + 12, 92 + hasc, MW, t->bar_fg);
+		paint_text(&c, m.f14b, m.pick ? "New shortcut: pick an app or search" : "Pinned", PAD + 12, 92 + hasc, MW, t->bar_fg);
 		for (int i = 0; i < m.npinned; i++) {
 			struct app *a = &m.apps[m.pinned[i]];
 			int cx = grid_x(i), cy = grid_y(i), cw = cell_w();
@@ -433,11 +444,11 @@ static void draw(void) {
 				paint_rrect(&c, cx, cy, cw, CELL_H - 4, 4,
 					i == m.press && i == m.hover ? t->bar_press : t->menu_sel);
 			}
-			draw_letter_tile(&c, cx + (cw - 32) / 2, cy + 12, 32, a->name);
+			draw_app_icon(&c, cx + (cw - 32) / 2, cy + 12, 32, a->name, a->icon);
 			text_ellipsized(&c, b.font, a->name, cx + cw / 2, cy + 64, cw - 8, t->bar_fg, true);
 		}
 	} else if (m.nres) {
-		paint_text(&c, m.f14b, "Melhor correspondência", PAD + 12, 92 + hasc, MW, t->bar_fg);
+		paint_text(&c, m.f14b, "Best match", PAD + 12, 92 + hasc, MW, t->bar_fg);
 		for (int i = 0; i < m.nres; i++) {
 			struct app *a = &m.apps[m.res[i]];
 			int ry = 120 + i * ROW_H;
@@ -446,13 +457,13 @@ static void draw(void) {
 					i == m.press && i == m.hover ? t->bar_press : t->menu_sel);
 				if (i == m.sel) paint_rrect(&c, PAD - 8, ry + 11, 3, ROW_H - 26, 1.5f, t->accent);
 			}
-			draw_letter_tile(&c, PAD + 4, ry + 6, 28, a->name);
+			draw_app_icon(&c, PAD + 4, ry + 6, 28, a->name, a->icon);
 			text_ellipsized(&c, m.f14, a->name, PAD + 44, ry + 20 + asc / 2 - 1,
 				MW - 2 * PAD - 60, t->bar_fg, false);
 		}
 	} else {
 		char msg[300];
-		snprintf(msg, sizeof(msg), "Nenhum resultado para \"%s\"", m.query);
+		snprintf(msg, sizeof(msg), "No results for \"%s\"", m.query);
 		text_ellipsized(&c, m.f14, msg, MW / 2, 160, MW - 2 * PAD, t->bar_fg2, true);
 	}
 
@@ -530,6 +541,7 @@ static void menu_open(void) {
 }
 
 void menu_close(void) {
+	m.pick = NULL;
 	if (!m.open) return;
 	if (b.ptr_surf == m.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(m.ls);
@@ -545,8 +557,15 @@ void menu_close(void) {
 }
 
 void menu_toggle(void) {
+	m.pick = NULL;
 	if (m.open) menu_close();
 	else menu_open();
+}
+
+void menu_pick(void (*cb)(const char *desktop_path, const char *name)) {
+	if (m.open) menu_close();
+	menu_open();
+	m.pick = cb;
 }
 
 /* ---------- pointer ---------- */
@@ -570,8 +589,7 @@ void menu_button(bool pressed) {
 	struct app *a = (h >= 0 && h == m.press) ? app_at(h) : NULL;
 	m.press = -1;
 	if (a) {
-		launch(a);
-		menu_close();
+		activate(a);
 	} else {
 		draw();
 	}
@@ -595,12 +613,20 @@ static void k_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd, u
 	m.state = xkb_state_new(km);
 }
 static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s,
-		struct wl_array *keys) {}
+		struct wl_array *keys) {
+	b.kb_surf = s;
+	desktop_kb_enter(s);
+}
+bool kb_ctrl(void) { return m.state && xkb_state_mod_name_is_active(m.state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0; }
+bool kb_shift(void) { return m.state && xkb_state_mod_name_is_active(m.state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0; }
 static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
+	if (b.kb_surf == s) b.kb_surf = NULL;
+	desktop_kb_leave(s);
 	/* Win11: the menu closes when something else takes focus. */
 	if (menu_owns(s)) menu_close();
 	if (qs_owns(s)) qs_close();
 	if (tray_owns(s)) tray_menu_close();
+	if (panel_owns(s)) panel_close();
 }
 
 static void move_sel(int dx, int dy) {
@@ -620,6 +646,12 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 		uint32_t state) {
 	if (!m.state || state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(m.state, key + 8);
+	if (b.kb_surf && desktop_kb_owns(b.kb_surf)) {
+		char du[16] = "";
+		xkb_state_key_get_utf8(m.state, key + 8, du, sizeof(du));
+		desktop_key(sym, du, kb_ctrl());
+		return;
+	}
 	if (qs_is_open()) {
 		/* the Wi-Fi password box gets the keys while it is open */
 		char qu[16] = "";
@@ -627,6 +659,7 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 		if (qs_key(sym, qu)) return;
 		if (sym == XKB_KEY_Escape) { qs_close(); return; }
 	}
+	if (panel_current() && sym == XKB_KEY_Escape) { panel_close(); return; }
 	if (tray_menu_open() && sym == XKB_KEY_Escape) { tray_menu_close(); return; }
 	if (!m.open) return;
 	switch (sym) {
@@ -636,7 +669,7 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time
 		return;
 	case XKB_KEY_Return: case XKB_KEY_KP_Enter: {
 		struct app *a = app_at(m.sel);
-		if (a) { launch(a); menu_close(); }
+		if (a) activate(a);
 		return;
 	}
 	case XKB_KEY_Up: move_sel(0, -1); draw(); return;

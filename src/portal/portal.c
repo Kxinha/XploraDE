@@ -249,9 +249,9 @@ static bool write_png(struct shot *s, char *path, size_t len) {
 	localtime_r(&t, &tm);
 	char stamp[64];
 	strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &tm);
-	snprintf(path, len, "%s/Captura de tela %s.png", dir, stamp);
+	snprintf(path, len, "%s/Screenshot %s.png", dir, stamp);
 	for (int k = 2; access(path, F_OK) == 0 && k < 100; k++)
-		snprintf(path, len, "%s/Captura de tela %s (%d).png", dir, stamp, k);
+		snprintf(path, len, "%s/Screenshot %s (%d).png", dir, stamp, k);
 	FILE *f = fopen(path, "wb");
 	bool ok = false;
 	if (f) {
@@ -332,8 +332,8 @@ static int m_access(sd_bus_message *m, void *ud, sd_bus_error *e) {
 	if (P.asking || P.choosing || !P.nout) return reply_empty(m, 2);
 	snprintf(P.ask_title, sizeof(P.ask_title), "%s", title);
 	snprintf(P.ask_body, sizeof(P.ask_body), "%s", *sub ? sub : body);
-	snprintf(P.ask_grant, sizeof(P.ask_grant), "Permitir");
-	snprintf(P.ask_deny, sizeof(P.ask_deny), "Negar");
+	snprintf(P.ask_grant, sizeof(P.ask_grant), "Allow");
+	snprintf(P.ask_deny, sizeof(P.ask_deny), "Deny");
 	if (sd_bus_message_enter_container(m, 'a', "{sv}") > 0) {
 		while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
 			const char *k, *v;
@@ -652,10 +652,10 @@ static void draw_chooser(struct out *o) {
 	int cw = 360, ch = 112, cx = (w - cw) / 2, cy = (h - ch) / 2;
 	paint_rrect(&cv, cx - 1, cy - 1, cw + 2, ch + 2, 9, premul(t->menu_border, 1));
 	paint_rrect(&cv, cx, cy, cw, ch, 8, premul(t->menu_bg, 1));
-	const char *l1 = "Compartilhar esta tela";
+	const char *l1 = "Share this screen";
 	char l2[96];
 	snprintf(l2, sizeof(l2), "%s  ·  %dx%d", o->oname, o->w, o->h);
-	const char *l3 = "Clique para escolher, Esc cancela";
+	const char *l3 = "Click to choose, Esc cancels";
 	paint_text(&cv, P.font_big, l1, cx + (cw - paint_text_width(P.font_big, l1)) / 2, cy + 38, cx + cw, premul(t->bar_fg, 1));
 	paint_text(&cv, P.font, l2, cx + (cw - paint_text_width(P.font, l2)) / 2, cy + 64, cx + cw, premul(t->bar_fg2, 1));
 	paint_text(&cv, P.font, l3, cx + (cw - paint_text_width(P.font, l3)) / 2, cy + 90, cx + cw, premul(t->accent, 1));

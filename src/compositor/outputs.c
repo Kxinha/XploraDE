@@ -1,7 +1,8 @@
 /* Monitor setup over wlr-output-management-unstable-v1 (what Settings > Tela
  * and tools like wlr-randr/kanshi speak). Applied setups are saved to
  * $XDG_CONFIG_HOME/xplora-de/outputs.conf and restored when the output shows
- * up again: "NAME WIDTH HEIGHT REFRESH_MHZ SCALE X Y". */
+ * up again: "NAME WIDTH HEIGHT REFRESH_MHZ SCALE X Y ON TRANSFORM" (last two optional).
+ * A monitor saved as off stays off, unless it is the only screen there is. */
 #include "xde.h"
 
 static void conf_path(char *out, size_t n) {
@@ -56,26 +57,30 @@ static void save(struct xde_server *server) {
 		struct wlr_output *wo = xo->wlr_output;
 		struct wlr_box box;
 		wlr_output_layout_get_box(server->output_layout, wo, &box);
-		if (wlr_box_empty(&box)) continue;
-		fprintf(f, "%s %d %d %d %.3f %d %d\n", wo->name, wo->width, wo->height, wo->refresh,
-			wo->scale, box.x, box.y);
+		fprintf(f, "%s %d %d %d %.3f %d %d %d %d\n", wo->name, wo->width, wo->height, wo->refresh,
+			wo->scale, box.x, box.y, !wlr_box_empty(&box), wo->transform);
 	}
 	fclose(f);
 	rename(tmp, path);
 }
 
-void outputs_restore(struct xde_server *server, struct wlr_output *wo, struct wlr_output_state *st,
+bool outputs_restore(struct xde_server *server, struct wlr_output *wo, struct wlr_output_state *st,
 		int *x, int *y) {
 	*x = *y = INT32_MIN;
+	bool off = false;
 	char path[512], line[160], name[64];
 	conf_path(path, sizeof(path));
 	FILE *f = fopen(path, "r");
-	if (!f) return;
+	if (!f) return false;
 	while (fgets(line, sizeof(line), f)) {
-		int w, h, r, px, py;
+		int w, h, r, px, py, en = 1, tr = 0;
 		float sc;
-		if (sscanf(line, "%63s %d %d %d %f %d %d", name, &w, &h, &r, &sc, &px, &py) != 7 ||
-				strcmp(name, wo->name)) continue;
+		int n = sscanf(line, "%63s %d %d %d %f %d %d %d %d", name, &w, &h, &r, &sc, &px, &py, &en, &tr);
+		if (n < 7 || strcmp(name, wo->name)) continue;
+		off = !en;
+		if (off) continue;
+		if (tr >= 0 && tr <= WL_OUTPUT_TRANSFORM_FLIPPED_270)
+			wlr_output_state_set_transform(st, tr);
 		struct wlr_output_mode *m, *best = NULL;
 		wl_list_for_each(m, &wo->modes, link)
 			if (m->width == w && m->height == h &&
@@ -87,6 +92,7 @@ void outputs_restore(struct xde_server *server, struct wlr_output *wo, struct wl
 		*y = py;
 	}
 	fclose(f);
+	return off;
 }
 
 static bool apply(struct xde_server *server, struct wlr_output_configuration_v1 *cfg, bool test) {
@@ -94,25 +100,27 @@ static bool apply(struct xde_server *server, struct wlr_output_configuration_v1 
 	int on = 0;
 	wl_list_for_each(h, &cfg->heads, link) if (h->state.enabled) on++;
 	if (!on) return false; /* never leave the user with no screen at all */
+	if (!test && !apply(server, cfg, true)) return false;
 	bool ok = true;
 	if (!test) server->out_applying = true;
-	wl_list_for_each(h, &cfg->heads, link) {
-		struct wlr_output_state st;
-		wlr_output_state_init(&st);
-		wlr_output_head_v1_state_apply(&h->state, &st);
-		ok = ok && (test ? wlr_output_test_state(h->state.output, &st) :
-			wlr_output_commit_state(h->state.output, &st));
-		wlr_output_state_finish(&st);
+	/* Enable replacements before disabling any working screen. */
+	for (int pass = 0; pass < 2; pass++) {
+		wl_list_for_each(h, &cfg->heads, link) {
+			if (h->state.enabled != (pass == 0)) continue;
+			struct wlr_output_state st;
+			wlr_output_state_init(&st);
+			wlr_output_head_v1_state_apply(&h->state, &st);
+			struct xde_output *o = output_for(server, h->state.output);
+			ok = ok && o && output_modeset(o, &st, test);
+			wlr_output_state_finish(&st);
+		}
 	}
 	if (test) return ok;
-	if (!ok) { /* some committed, some not: settle on whatever is real now */
-		server->out_applying = false;
-		server->layout_change.notify(&server->layout_change, NULL);
-		return false;
-	}
 	wl_list_for_each(h, &cfg->heads, link) {
 		struct wlr_output *wo = h->state.output;
-		if (!h->state.enabled) { wlr_output_layout_remove(server->output_layout, wo); continue; }
+		if (ok) output_for(server, wo)->temporary = false;
+		if (!wo->enabled) { wlr_output_layout_remove(server->output_layout, wo); continue; }
+		if (!ok && !h->state.enabled) continue;
 		struct wlr_output_layout_output *lo = wlr_output_layout_get(server->output_layout, wo);
 		if (lo) { wlr_output_layout_add(server->output_layout, wo, h->state.x, h->state.y); continue; }
 		lo = wlr_output_layout_add(server->output_layout, wo, h->state.x, h->state.y);
@@ -122,8 +130,8 @@ static bool apply(struct xde_server *server, struct wlr_output_configuration_v1 
 	}
 	server->out_applying = false;
 	server->layout_change.notify(&server->layout_change, NULL); /* wallpaper, bars, windows */
-	save(server);
-	return true;
+	if (ok) save(server);
+	return ok;
 }
 
 static void handle(struct xde_server *server, struct wlr_output_configuration_v1 *cfg, bool test) {

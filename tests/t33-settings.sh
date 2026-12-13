@@ -30,13 +30,13 @@ rows = b''.join(b'\0' + bytes(v for x in range(w) for v in (int(255*x/w), int(25
 def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
 open(os.environ['HOME'] + '/Pictures/c.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 PY
-f(){ IFS=$'\t' read _ _ X Y W H _ <<<"$(win Configurações)"; }
+f(){ IFS=$'\t' read _ _ X Y W H _ <<<"$(win Settings)"; }
 click(){ ctl cursor $1 $2; ctl press 0; ctl release 0; sleep 0.4; }
 at(){ click $((X + $1)) $((Y + 32 + $2)); }   # content coords (title bar is 32 px)
 out(){ dump | awk -F'\t' -v n=$1 '$1=="output"&&$2==n'; }
 ctl cursor 400 300
-/proj/build/xde-settings personalizacao >/tmp/set.log 2>&1 & SP=$!
-check "Settings opens as a normal window" "wait_win Configurações"
+/proj/build/xde-settings personalization >/tmp/set.log 2>&1 & SP=$!
+check "Settings opens as a normal window" "wait_win Settings"
 sleep 0.6; f; echo "win $X $Y $W $H"
 grim -o HEADLESS-1 $OUT/t33-perso.png
 CW=$(( W - 340 < 980 ? W - 340 : 980 )); X0=300
@@ -52,22 +52,22 @@ at $(TX 1) $(TY 1); sleep 0.8
 check "a JPEG wallpaper too" "grep -q '^wallpaper = .*/a.jpg' $XDG_CONFIG_HOME/xplora-de/xde.conf && ! grep -q 'cannot read' $OUT/xde.log"
 grim -o HEADLESS-2 $OUT/t33-wall-jpg.png
 at $(TX 3) $(TY 3); sleep 0.6
-# Tela
+# Display
 at 150 $((124 + 0 * 40 + 20)); sleep 0.4
 grim -o HEADLESS-1 $OUT/t33-display.png
 SEL=$(dump | awk -F'\t' '$1=="output"{print $2}' | head -1)
-at $((X0 + CW - 20 - 320 + 2 * 64 + 30)) $((464 + 32))   # 150%
-at $((X0 + CW - 60)) $((544 + 16)); sleep 0.8               # Aplicar
+at $((X0 + CW - 20 - 320 + 2 * 64 + 30)) $((484 + 32))   # 150%
+at $((X0 + CW - 60)) $((564 + 16)); sleep 0.8               # Apply
 dump | grep '^output'
 SCALED=$(dump | awk -F'\t' '$1=="output"&&$5==853{print $2}')
 check "scale 150% applied to one monitor (logical width 853: $SCALED)" "[ -n \"$SCALED\" ]"
 check "setup saved to outputs.conf" "grep -q \"^$SCALED 1280 720 .* 1.500\" $XDG_CONFIG_HOME/xplora-de/outputs.conf"
 f; echo "win after scale $X $Y $W $H"; grim -o HEADLESS-1 $OUT/t33-display-150.png; grim -o HEADLESS-2 $OUT/t33-display-150b.png
-at $((X0 + CW - 40)) $((336 + 32)); grim -o HEADLESS-1 $OUT/t33-off-sel.png
-at $((X0 + CW - 60)) $((544 + 16)); sleep 0.8
+at $((X0 + CW - 40)) $((356 + 32)); grim -o HEADLESS-1 $OUT/t33-off-sel.png
+at $((X0 + CW - 60)) $((564 + 16)); sleep 0.8
 grim -o HEADLESS-1 $OUT/t33-off-applied.png; dump | grep "^output"
 check "turning one monitor off takes it out of the layout" "[ \$(dump | awk -F'\t' '\$1==\"output\"&&\$5>0' | wc -l) = 1 ]"
-f; at $((X0 + CW - 40)) $((336 + 32)); at $((X0 + CW - 60)) $((544 + 16)); sleep 0.8
+f; at $((X0 + CW - 40)) $((356 + 32)); at $((X0 + CW - 60)) $((564 + 16)); sleep 0.8
 check "and back on" "[ \$(dump | awk -F'\t' '\$1==\"output\"&&\$5>0' | wc -l) = 2 ]"
 cat $XDG_CONFIG_HOME/xplora-de/outputs.conf
 # Bluetooth
@@ -104,4 +104,15 @@ ctl quit; wait $XDE_PID
 xde_start; sleep 1.2
 dump | grep '^output'
 check "after restart the 150% monitor is restored" "dump | awk -F'\t' -v n=$SCALED '\$1==\"output\"&&\$2==n&&\$5==853' | grep -q ."
+# a monitor switched off stays off after a restart (the other one carries the session)
+OTHER=$(dump | awk -F'\t' -v n=$SCALED '$1=="output"&&$2!=n{print $2}')
+ctl quit; wait $XDE_PID
+sed -i "/^$OTHER /d" $XDG_CONFIG_HOME/xplora-de/outputs.conf; echo "$OTHER 0 0 0 1.000 0 0 0" >> $XDG_CONFIG_HOME/xplora-de/outputs.conf
+xde_start; sleep 1.2; dump | grep '^output'
+check "after restart the monitor saved as off ($OTHER) stays off" "[ \$(dump | awk -F'\t' '\$1==\"output\"&&\$5>0' | wc -l) = 1 ]"
+# but if it is the only screen, it comes on anyway
+ctl quit; wait $XDE_PID
+sed -i "s/^$SCALED .*/$SCALED 0 0 0 1.000 0 0 0/" $XDG_CONFIG_HOME/xplora-de/outputs.conf
+xde_start; sleep 1.2; dump | grep '^output'
+check "never zero screens: with both saved off, one still comes on" "[ \$(dump | awk -F'\t' '\$1==\"output\"&&\$5>0' | wc -l) -ge 1 ]"
 summary

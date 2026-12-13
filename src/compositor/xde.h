@@ -33,8 +33,11 @@
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/xwayland.h>
+#include <xcb/xproto.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -69,6 +72,10 @@ struct xde_server {
 
 	struct wlr_xdg_shell *xdg_shell;
 	struct wl_listener new_xdg_toplevel;
+	struct wlr_compositor *compositor;
+	struct wlr_xwayland *xwayland;   /* lazy: Xwayland starts on the first X client */
+	struct wl_listener new_xw_surface, xw_ready;
+	struct wlr_scene_tree *unmanaged; /* X menus/tooltips (override redirect) */
 	struct wl_listener new_xdg_popup;
 	struct wl_list toplevels;
 
@@ -119,6 +126,7 @@ struct xde_server {
 	struct wlr_layer_shell_v1 *layer_shell;
 	struct wl_listener new_layer_surface;
 	struct wlr_surface *layer_kb; /* layer surface holding keyboard focus (Start menu) */
+	struct wlr_surface *desktop_kb; /* desktop (bottom layer) clicked last: keyboard goes back here */
 	struct wlr_virtual_keyboard_manager_v1 *vkbd_mgr;
 	struct wl_listener new_vkbd;
 	struct wl_list layers;
@@ -146,6 +154,7 @@ struct xde_server {
 	/* session lock */
 	struct wlr_session_lock_manager_v1 *lock_mgr;
 	struct wlr_session_lock_v1 *lock; /* live locker, NULL if none */
+	bool greeter;                     /* -g: login screen mode, exit when the greeter unlocks */
 	bool locked;                      /* true until a locker unlocks, even if it died */
 	struct wl_listener new_lock, lock_new_surface, lock_unlock, lock_destroy;
 	struct wlr_scene_tree *lock_tree;
@@ -161,7 +170,9 @@ struct xde_output {
 	struct wl_listener frame;
 	struct wl_listener request_state;
 	struct wl_listener destroy;
-	struct wlr_box usable; /* output box minus layer-shell exclusive zones */
+	struct output_copy *copy;
+	bool temporary; /* saved off, used until another output works */
+	struct wlr_box usable, previous; /* output box minus layer-shell exclusive zones */
 	bool vrr_failed;        /* the backend refused adaptive sync, stop asking */
 	unsigned tear_frames, tear_rejected; /* tearing page flips done / refused */
 	bool tearing_now;       /* last frame was a tearing flip */
@@ -180,6 +191,9 @@ struct xde_toplevel {
 	struct wl_list all_link;
 	struct xde_server *server;
 	struct wlr_xdg_toplevel *xdg_toplevel;
+	struct wlr_xwayland_surface *xw;     /* X11 window instead of xdg (xdg_toplevel NULL) */
+	struct wlr_box xw_geo;
+	struct wl_listener xw_associate, xw_dissociate, xw_req_configure, xw_req_activate;
 	struct wlr_scene_tree *scene_tree;   /* frame root, node.data = this */
 	struct wlr_scene_tree *xdg_tree;     /* client surfaces */
 	struct wlr_scene_buffer *title;      /* server side title bar */
@@ -238,6 +252,38 @@ void game_config(struct xde_server *server);
 void game_output_frame(struct xde_output *output);
 void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out);
 struct xde_toplevel *game_fullscreen_on(struct xde_server *server, struct wlr_output *out);
+static inline struct wlr_surface *tl_surface(struct xde_toplevel *t) {
+	return t->xw ? t->xw->surface : t->xdg_toplevel->base->surface;
+}
+static inline bool tl_ready(struct xde_toplevel *t) { return t->xw ? t->xw->surface != NULL : t->xdg_toplevel->base->initialized; }
+static inline const char *tl_title(struct xde_toplevel *t) { return t->xw ? t->xw->title : t->xdg_toplevel->title; }
+static inline const char *tl_app_id(struct xde_toplevel *t) { return t->xw ? t->xw->class : t->xdg_toplevel->app_id; }
+static inline struct wlr_box *tl_geo(struct xde_toplevel *t) {
+	if (!t->xw) return &t->xdg_toplevel->base->geometry;
+	t->xw_geo = (struct wlr_box){ 0, 0, t->xw->width, t->xw->height };
+	return &t->xw_geo;
+}
+void tl_move(struct xde_toplevel *t, int x, int y);
+void tl_set_size(struct xde_toplevel *t, int w, int h);
+void tl_set_activated(struct xde_toplevel *t, bool on);
+void tl_set_maximized(struct xde_toplevel *t, bool on);
+void tl_set_fullscreen(struct xde_toplevel *t, bool on);
+void tl_set_tiled(struct xde_toplevel *t, uint32_t edges);
+void tl_send_close(struct xde_toplevel *t);
+void tl_schedule(struct xde_toplevel *t);
+void xwl_init(struct xde_server *server);
+void xwl_finish(struct xde_server *server);
+/* shared with xwl.c (defined in xde.c) */
+void xde_toplevel_map(struct wl_listener *listener, void *data);
+void xde_toplevel_unmap(struct wl_listener *listener, void *data);
+void xde_toplevel_destroy(struct wl_listener *listener, void *data);
+void xde_toplevel_request_move(struct wl_listener *listener, void *data);
+void xde_toplevel_request_maximize(struct wl_listener *listener, void *data);
+void xde_toplevel_request_fullscreen(struct wl_listener *listener, void *data);
+void xde_toplevel_set_title(struct wl_listener *listener, void *data);
+void xde_toplevel_set_app_id(struct wl_listener *listener, void *data);
+void xde_begin_resize(struct xde_toplevel *t, uint32_t edges);
+void xde_focus(struct xde_toplevel *t);
 static inline bool xde_has_title(const struct xde_toplevel *t) { return t->ssd && !t->fullscreen; }
 void deco_set_ssd(struct xde_toplevel *t, bool ssd);
 int deco_button_at(struct xde_toplevel *t, double fx, double fy);
@@ -251,6 +297,7 @@ void lock_init(struct xde_server *server);
 bool xde_lock_surface(struct wlr_surface *s);
 void xde_lock_pointer(struct xde_server *server, uint32_t time);
 void xde_lock_layout(struct xde_server *server);
+void xde_lock_greeter(struct xde_server *server);
 void xde_lock_now(struct xde_server *server);
 void xde_kb_enter(struct xde_server *server, struct wlr_surface *surface);
 void xde_kb_restore(struct xde_server *server);
@@ -261,7 +308,10 @@ void theme_watch(struct xde_server *server);
 /* outputs.c: wlr-output-management (Settings > Tela) + saved monitor setup */
 void outputs_init(struct xde_server *server);
 void outputs_publish(struct xde_server *server);
-void outputs_restore(struct xde_server *server, struct wlr_output *wo, struct wlr_output_state *st,
+bool output_modeset(struct xde_output *o, struct wlr_output_state *st, bool test);
+bool output_copy_frame(struct xde_output *o, struct wlr_scene_output *so, struct wlr_output_state *st);
+void output_copy_finish(struct xde_output *o);
+bool outputs_restore(struct xde_server *server, struct wlr_output *wo, struct wlr_output_state *st,
 	int *x, int *y);
 void outputs_finish(struct xde_server *server);
 /* wallpaper.c: decoded once per change, scaled once per output, never live */

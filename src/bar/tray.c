@@ -26,6 +26,8 @@ struct item {
 	char *svc, *path;
 	char *id, *title, *status, *icon_name, *theme_path, *menu;
 	bool is_menu, has_icon;
+	int policy, rank;
+	char key[32];
 	uint32_t icon[IC * IC]; /* premultiplied, ready to blit */
 	sd_bus_slot *get, *sig;
 };
@@ -119,17 +121,11 @@ static bool find_icon(const char *name, const char *theme_path, uint32_t *dst) {
 			if (ok) return true;
 		}
 	}
-	const char *themes[] = { "hicolor", "Adwaita", "breeze" };
-	for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); i++)
-		for (size_t j = 0; j < 3; j++) {
-			snprintf(pat, sizeof(pat), "/usr/share/icons/%s/%s/*/%s.png", themes[j], sizes[i], name);
-			glob_t g;
-			bool ok = !glob(pat, 0, NULL, &g) && load_png(g.gl_pathv[0], dst);
-			globfree(&g);
-			if (ok) return true;
-		}
-	snprintf(pat, sizeof(pat), "/usr/share/pixmaps/%s.png", name);
-	return load_png(pat, dst);
+	/* the desktop icon theme (PNG or SVG), pixmaps included */
+	const uint32_t *px = icon_get(name, IC);
+	if (!px) return false;
+	memcpy(dst, px, IC * IC * 4);
+	return true;
 }
 
 /* ---------- item properties ---------- */
@@ -166,6 +162,25 @@ static int read_pixmap(sd_bus_message *m, struct item *it) {
 	it->has_icon = true;
 	return 1;
 }
+
+/* Stable SNI Id, never a transient bus address or an unescaped config key. */
+static void item_preferences(struct item *it) {
+	const char *name = it->id && *it->id ? it->id : it->icon_name;
+	if (!name || !*name) name = it->title ? it->title : it->svc;
+	uint64_t hash = UINT64_C(14695981039346656037);
+	for (const unsigned char *s = (const unsigned char *)name; *s; s++)
+		hash = (hash ^ *s) * UINT64_C(1099511628211);
+	char key[32], value[48];
+	snprintf(key, sizeof(key), "tray_%016llx", (unsigned long long)hash);
+	if (!strcmp(key, it->key)) return;
+	strcpy(it->key, key);
+	themefile_conf_get(b.bar_conf, key, value, sizeof(value), "");
+	int policy, rank;
+	if (sscanf(value, "%d %d", &policy, &rank) == 2 && policy >= 0 && policy <= 2 &&
+			rank >= 0 && rank < MAXI) { it->policy = policy; it->rank = rank; }
+}
+
+static void refresh_items(void);
 
 static int got_props(sd_bus_message *m, void *ud, sd_bus_error *e) {
 	struct item *it = ud;
@@ -207,7 +222,8 @@ static int got_props(sd_bus_message *m, void *ud, sd_bus_error *e) {
 		memcpy(it->icon, tmp, sizeof(tmp));
 		it->has_icon = true;
 	} else if (!pix) it->has_icon = false;
-	draw_bar();
+	item_preferences(it);
+	refresh_items();
 	return 0;
 }
 
@@ -246,7 +262,7 @@ static void remove_at(int i) {
 	memmove(&t.it[i], &t.it[i + 1], (size_t)(t.n - i - 1) * sizeof(*t.it));
 	t.n--;
 	emit("StatusNotifierItemUnregistered", full);
-	draw_bar();
+	refresh_items();
 }
 
 static int m_reg_item(sd_bus_message *m, void *ud, sd_bus_error *e) {
@@ -262,9 +278,11 @@ static int m_reg_item(sd_bus_message *m, void *ud, sd_bus_error *e) {
 			return sd_bus_reply_method_return(m, "");
 	if (t.n == MAXI) return sd_bus_reply_method_return(m, "");
 	struct item *it = calloc(1, sizeof(*it));
+	it->rank = MAXI;
 	it->svc = strdup(svc);
 	it->path = strdup(path);
 	t.it[t.n++] = it;
+	refresh_items();
 	sd_bus_match_signal_async(t.bus, &it->sig, svc, path, SNI, NULL, on_item_signal, NULL, it);
 	fetch(it);
 	char full[512];
@@ -336,30 +354,88 @@ bool tray_init(sd_bus *bus) {
 
 /* ---------- taskbar part ---------- */
 
-static bool visible(const struct item *it) {
-	return !it->status || strcmp(it->status, "Passive");
+/* Keep registration indexes stable for D-Bus replies and menus. */
+static struct item *ordered[MAXI], *slots[MAXI];
+static int allowed = MAXI, shown;
+
+void tray_limit(int limit) {
+	if (limit < 1) limit = 1;
+	allowed = limit;
+	int n = 0;
+	for (int i = 0; i < t.n; i++) {
+		struct item *it = ordered[i];
+		if (it->policy == 2 || (!it->policy && (!it->status || strcmp(it->status, "Passive"))))
+			slots[n++] = it;
+	}
+	shown = t.n > limit ? (n < limit ? n : limit - 1) : n;
+	for (int i = 0; i < t.n; i++) {
+		struct item *it = ordered[i];
+		if (it->policy == 1 || (!it->policy && it->status && !strcmp(it->status, "Passive")))
+			slots[n++] = it;
+	}
 }
 
-static int nvis(void) {
-	int k = 0;
-	for (int i = 0; i < t.n; i++) k += visible(t.it[i]);
-	return k;
+static void place(void);
+static void layout_size(void);
+static void refresh_items(void) {
+	for (int i = 0; i < t.n; i++) {
+		int j = i;
+		while (j && ordered[j - 1]->rank > t.it[i]->rank) {
+			ordered[j] = ordered[j - 1];
+			j--;
+		}
+		ordered[j] = t.it[i];
+	}
+	tray_limit(allowed);
+	if (t.mode == 1 && t.surf) {
+		t.press = -1;
+		if (shown == t.n) tray_menu_close();
+		else {
+			int w = t.w, h = t.h;
+			layout_size();
+			if (t.w != w || t.h != h) place();
+			else tray_redraw();
+		}
+	}
+	if (panel_current() == ICONS) panel_redraw();
+	draw_bar();
 }
-static int nhid(void) { return t.n - nvis(); }
 
-/* Passive items go behind the Win11 "^" (show hidden icons) button */
+int tray_total(void) { return t.n; }
+const char *tray_label(int row) {
+	struct item *it = ordered[row];
+	return it->id && *it->id ? it->id : it->title ? it->title : it->svc;
+}
+const char *tray_policy(int row) {
+	const char *labels[] = { "Auto", "Hidden", "Pinned" };
+	return labels[ordered[row]->policy];
+}
+void tray_change(int row, int step) {
+	if (row < 0 || row >= t.n || row + step < 0 || row + step >= t.n) return;
+	struct item *it = ordered[row];
+	if (step) {
+		ordered[row] = ordered[row + step];
+		ordered[row + step] = it;
+	} else it->policy = (it->policy + 1) % 3;
+	for (int i = 0; i < t.n; i++) {
+		it = ordered[i];
+		if (!it->key[0] || (it->rank == i && i != row)) continue;
+		it->rank = i;
+		char v[32];
+		snprintf(v, sizeof(v), "%d %d", it->policy, i);
+		themefile_conf_set(b.bar_conf, it->key, v);
+	}
+	refresh_items();
+}
+static int nhid(void) { return t.n - shown; }
 static struct item *nth(bool vis, int k) {
-	for (int i = 0; i < t.n; i++)
-		if (visible(t.it[i]) == vis && k-- == 0) return t.it[i];
-	return NULL;
+	if (k < 0 || k >= (vis ? shown : nhid())) return NULL;
+	return slots[(vis ? 0 : shown) + k];
 }
+int tray_count(void) { return shown + (nhid() > 0); }
 
-int tray_count(void) { return nvis() + (nhid() > 0); }
-
-/* slot 0 is the chevron when something is hidden */
 static struct item *slot_item(int k) {
-	if (nhid() > 0) { if (k == 0) return NULL; k--; }
-	return nth(true, k);
+	return nth(true, k - (nhid() > 0));
 }
 
 static void blit_icon(struct canvas *c, const struct item *it, int ox, int oy) {
@@ -690,6 +766,7 @@ static int index_of(struct item *it) {
 }
 
 static void item_click(struct item *it, int button, int cx) {
+	if (!it) return;
 	int idx = index_of(it);
 	if (t.owner == idx && t.surf) { tray_menu_close(); return; }
 	t.anchor_x = cx;
@@ -707,6 +784,7 @@ void tray_click(int k, int button, int cx) {
 	if (it) { item_click(it, button, cx); return; }
 	if (t.surf && t.mode == 1) { tray_menu_close(); return; }
 	tray_menu_close();
+	if (button == TRAY_RIGHT) { panel_toggle(ICONS); return; }
 	if (button != TRAY_LEFT) return;
 	t.mode = 1;
 	t.anchor_x = cx;
