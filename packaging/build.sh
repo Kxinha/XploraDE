@@ -70,7 +70,7 @@ gitpin https://github.com/memononen/nanosvg.git nanosvg 9da543e8329fdd81b64eb487
 msg "sources   verified"
 
 WORK=$(mktemp -d /tmp/xde-build.XXXXXX)
-trap 'rm -rf "$WORK"' EXIT
+trap 'podman unshare rm -rf "$WORK"' EXIT
 export SOURCE_DATE_EPOCH=$(git -C "$TOP" log -1 --format=%ct)
 rm -rf "$DIST"; mkdir -p "$DIST"
 SRCNAME="xplora-de-$VERSION"
