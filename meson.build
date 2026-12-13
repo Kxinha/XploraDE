@@ -1,4 +1,4 @@
-project('xplora-de', 'c', version: '0.5.0',
+project('xplora-de', 'c', version: '0.5.1',
   default_options: ['c_std=c11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
 add_project_arguments('-DWLR_USE_UNSTABLE', '-D_POSIX_C_SOURCE=200809L',
   '-Wno-unused-parameter', language: 'c')

@@ -408,7 +408,37 @@ static void activate(struct app *a) {
 /* ---------- geometry ---------- */
 
 enum { V_GRID, V_LIST };
-enum { H_ALL = 1000, H_CAT = 2000, H_CTX = 3000 };
+enum { H_ALL = 1000, H_CAT = 2000, H_CTX = 3000, H_PWR = 4000 };
+
+/* power menu: Lock / Sign out / Restart / Shut down. Each one can be overridden
+ * by an env var (tests, other init systems). */
+static const char *pwr_items[] = { "Lock", "Sign out", "Restart", "Shut down" };
+static int ctx_n(void);
+static void sh_run(const char *cmd) {
+	pid_t pid = fork();
+	if (pid == 0) {
+		setsid();
+		if (fork() == 0) {
+			sigset_t none;
+			sigemptyset(&none);
+			sigprocmask(SIG_SETMASK, &none, NULL);
+			execl("/bin/sh", "/bin/sh", "-c", cmd, (void *)NULL);
+			_exit(127);
+		}
+		_exit(0);
+	}
+	if (pid > 0) waitpid(pid, NULL, 0);
+}
+static void power_run(int k) {
+	static const char *envs[] = { "XDE_LOCK_CMD", "XDE_LOGOUT_CMD", "XDE_REBOOT_CMD", "XDE_POWEROFF_CMD" };
+	char def[64];
+	const char *pid = getenv("XDE_PID");
+	const char *dflt[] = { getenv("XDE_LOCKER") && *getenv("XDE_LOCKER") ? getenv("XDE_LOCKER") : "xde-lock",
+		def, "systemctl reboot", "systemctl poweroff" };
+	snprintf(def, sizeof(def), "kill -TERM %s", pid && *pid ? pid : "$PPID");
+	const char *c = getenv(envs[k]);
+	sh_run(c && *c ? c : dflt[k]);
+}
 #define SIDE_W 192
 #define CTX_W 200
 #define CTX_ROW 32
@@ -463,9 +493,10 @@ static void clamp_scroll(void) {
 static int hit(double x, double y) {
 	if (m.ctx >= 0) {
 		int k = (int)(y - m.ctx_y - 4) / CTX_ROW;
-		if (x >= m.ctx_x && x < m.ctx_x + CTX_W && y >= m.ctx_y + 4 && k >= 0 && k < 3) return H_CTX + k;
+		if (x >= m.ctx_x && x < m.ctx_x + CTX_W && y >= m.ctx_y + 4 && k >= 0 && k < ctx_n()) return H_CTX + k;
 		return -1;
 	}
+	if (x >= MW - PAD - 40 && x < MW - PAD && y >= MH - FOOT_H / 2 - 20 && y < MH - FOOT_H / 2 + 20) return H_PWR;
 	if (!m.query[0] && !m.kde && x >= MW - PAD - 112 && x < MW - PAD && y >= 84 && y < 112) return H_ALL;
 	if (m.kde && !m.query[0]) {
 		for (int i = 0; i < ncats; i++) {
@@ -645,6 +676,29 @@ static void draw(void) {
 	paint_text(&c, b.font, uname, ux + 44, uy + (b.font ? b.font->ascent : 12) / 2 - 1, MW,
 		t->bar_fg);
 
+	/* power button, Win11 style, right side of the footer */
+	{
+		int px = MW - PAD - 40, py = uy - 20;
+		if (m.hover == H_PWR || m.ctx == H_PWR) paint_rrect(&c, px, py, 40, 40, 4, t->menu_sel);
+		float cx = px + 20, cy = uy, rr = 7.5f;
+		for (int s = 0; s < 14; s++) { /* open ring, gap at the top */
+			float a0 = (float)(-M_PI / 2 + 0.6 + s * (2 * M_PI - 1.2) / 14);
+			float a1 = (float)(-M_PI / 2 + 0.6 + (s + 1) * (2 * M_PI - 1.2) / 14);
+			paint_line(&c, cx + rr * cosf(a0), cy + rr * sinf(a0), cx + rr * cosf(a1), cy + rr * sinf(a1), 1.4f, t->bar_fg);
+		}
+		paint_line(&c, cx, cy - 10, cx, cy - 1, 1.4f, t->bar_fg);
+	}
+	if (m.ctx == H_PWR) {
+		int h = 4 * CTX_ROW + 8;
+		paint_rrect(&c, m.ctx_x, m.ctx_y, CTX_W, h, 6, t->menu_border);
+		paint_rrect(&c, m.ctx_x + 1, m.ctx_y + 1, CTX_W - 2, h - 2, 5, t->menu_bg);
+		for (int k = 0; k < 4; k++) {
+			int ry = m.ctx_y + 4 + k * CTX_ROW;
+			if (m.hover == H_CTX + k) paint_rrect(&c, m.ctx_x + 4, ry, CTX_W - 8, CTX_ROW, 4, t->menu_sel);
+			paint_text(&c, m.f14, pwr_items[k], m.ctx_x + 16, ry + CTX_ROW / 2 + asc / 2 - 1,
+				m.ctx_x + CTX_W - 8, t->bar_fg);
+		}
+	}
 	struct app *ca = m.ctx >= 0 ? app_at(m.ctx) : NULL;
 	if (ca) {
 		const char *pin = pin_index((int)(ca - m.apps)) >= 0 ?
@@ -775,7 +829,15 @@ void menu_scroll(double delta) {
 	draw();
 }
 
+static int ctx_n(void) { return m.ctx == H_PWR ? 4 : 3; }
+
 static void ctx_run(int k) {
+	if (m.ctx == H_PWR) {
+		m.ctx = -1;
+		menu_close();
+		power_run(k);
+		return;
+	}
 	struct app *a = app_at(m.ctx);
 	m.ctx = -1;
 	if (!a) { draw(); return; }
@@ -815,6 +877,14 @@ void menu_button(uint32_t button, bool pressed) {
 	}
 	bool same = h == m.press;
 	m.press = -1;
+	if (same && h == H_PWR) {
+		m.ctx = H_PWR;
+		m.ctx_x = MW - PAD - CTX_W;
+		m.ctx_y = MH - FOOT_H - 4 * CTX_ROW - 8;
+		m.hover = hit(m.mx, m.my);
+		draw();
+		return;
+	}
 	if (same && h == H_ALL) {
 		m.view = m.view == V_GRID ? V_LIST : V_GRID;
 		m.scroll = 0; m.sel = -1;

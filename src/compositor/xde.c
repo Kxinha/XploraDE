@@ -1471,6 +1471,12 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data) {
 	wl_signal_add(&xdg_popup->events.destroy, &popup->destroy);
 }
 
+static int on_sigterm(int sig, void *data) {
+	(void)sig;
+	wl_display_terminate(data);
+	return 0;
+}
+
 /* ---- Test control: line commands on the fifo named by $XDE_CTL ---- */
 
 static struct xde_toplevel *find_toplevel(struct xde_server *server,
@@ -2011,6 +2017,11 @@ int main(int argc, char *argv[]) {
 	/* Set the WAYLAND_DISPLAY environment variable to our socket and run the
 	 * startup command if requested. */
 	setenv("WAYLAND_DISPLAY", socket, true);
+	/* "Sign out" in the Start menu sends SIGTERM to this pid */
+	char pidbuf[16];
+	snprintf(pidbuf, sizeof(pidbuf), "%d", (int)getpid());
+	setenv("XDE_PID", pidbuf, true);
+	wl_event_loop_add_signal(wl_display_get_event_loop(server.wl_display), SIGTERM, on_sigterm, server.wl_display);
 	/* Children are reaped automatically; the shell pieces are separate
 	 * processes so a crash there never takes the session down. */
 	/* Reap our children with a handler, not SIG_IGN: an ignored SIGCHLD is

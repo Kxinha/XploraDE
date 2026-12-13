@@ -1,0 +1,21 @@
+# 5.5 Start menu power button: Lock, Sign out, Restart, Shut down.
+source /proj/tests/lib.sh
+export XDE_REBOOT_CMD="touch /tmp/pw-reboot" XDE_POWEROFF_CMD="touch /tmp/pw-off" XDE_LOCK_CMD="touch /tmp/pw-lock"
+rm -f /tmp/pw-*
+xde_start
+for i in $(seq 50); do dump | grep -q "^layer.xde-bar" && break; sleep 0.1; done
+menu_up(){ dump | grep -q $'^layer\txde-start.*\t1$'; }
+start(){ ctl cursor $(( (1280-40)/2 + 20 )) 696; ctl press 0; ctl release 0; sleep 0.3; }
+pick(){ start; ctl cursor 908 628; ctl press 0; ctl release 0; sleep 0.3; [ "$1" = shot ] && grim $OUT/t53-power.png
+	ctl cursor 778 $((464 + $2*32 + 16)); ctl press 0; ctl release 0; sleep 0.5; }
+pick shot 2
+check "Restart runs the reboot command" "[ -e /tmp/pw-reboot ]"
+check "menu closed after a choice" "! menu_up"
+pick - 3
+check "Shut down runs the poweroff command" "[ -e /tmp/pw-off ]"
+pick - 0
+check "Lock runs the locker" "[ -e /tmp/pw-lock ]"
+pick - 1
+for i in $(seq 30); do kill -0 $XDE_PID 2>/dev/null || break; sleep 0.1; done
+check "Sign out ends the session" "! kill -0 $XDE_PID 2>/dev/null"
+summary
