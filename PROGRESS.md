@@ -279,3 +279,6 @@ NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VEND
 - Tray, Bluetooth, network, sound, clock and bell always sit at the far end of the bar; only Start and Windows lead (old bar.conf files with icons before start are fixed on load).
 - KDE-like tray chevron is always shown; the flyout says "No hidden icons" when empty and has a "Manage icons" row.
 - Papirus ships as a dependency (papirus-icon-theme, official extra); default icon theme falls back to Papirus-Dark, then Papirus. icon_theme in xde.conf and kdeglobals still win.
+
+## 5.5 0.5.1 (2026-12-13)
+- Start menu power button (footer right): Lock, Sign out, Restart, Shut down. Commands overridable via XDE_LOCK_CMD / XDE_LOGOUT_CMD / XDE_REBOOT_CMD / XDE_POWEROFF_CMD; compositor exports XDE_PID and quits cleanly on SIGTERM. Test t53-power.
