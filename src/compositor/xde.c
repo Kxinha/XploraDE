@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdarg.h>
 #include <sys/wait.h>
 #include <signal.h>

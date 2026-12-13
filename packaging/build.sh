@@ -62,6 +62,9 @@ fetch https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/0.3.0/d
   libdisplay-info-0.3.0.tar.xz 6ae77cd937f9cf7d1321d35c116062c4911e8447010a6a713ac4286f7a9d5987
 fetch https://codeberg.org/dnkl/tllist/archive/1.1.0.tar.gz \
   tllist-1.1.0.tar.gz 0e7b7094a02550dd80b7243bcffc3671550b0f1d8ba625e4dff52517827d5d23
+# Ubuntu 24.04's meson (1.3) is older than libxkbcommon needs: the official wheel from PyPI
+fetch https://files.pythonhosted.org/packages/py3/m/meson/meson-1.12.1-py3-none-any.whl \
+  meson-1.12.1-py3-none-any.whl 930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02
 gitpin https://gitlab.freedesktop.org/wlroots/wlroots.git wlroots d783533489e1f75d6886c2ab5c5960090ef268f8          # 0.20.2
 gitpin https://codeberg.org/dnkl/fcft.git fcft 38de2ae450df667ac71ba4811fe535aa1954a217                             # 3.3.3
 gitpin https://github.com/xkbcommon/libxkbcommon.git libxkbcommon 0d62b9dd1598fae61c7432501ee038446a4f9cf8         # 1.13.3
@@ -80,7 +83,7 @@ msg "source    $SRCNAME.tar.gz"
 # ---------------------------------------------------------------- compile (ubuntu 24.04)
 mkdir -p "$WORK/w/deps"
 git -C "$TOP" archive --format=tar.gz --prefix=src/ -o "$WORK/w/src.tar.gz" HEAD
-cp "$SRC"/*.tar.* "$WORK/w/deps/"
+cp "$SRC"/*.tar.* "$SRC"/*.whl "$WORK/w/deps/"
 for d in wlroots fcft libxkbcommon libliftoff nanosvg; do git -C "$SRC/$d" archive --prefix="$d/" HEAD | tar -x -C "$WORK/w/deps"; done
 podman run --rm -e SOURCE_DATE_EPOCH -v "$WORK/w:/w:Z" "$UBUNTU" \
   bash -c 'tar -xzf /w/src.tar.gz -C /tmp src/packaging/in-container.sh && bash /tmp/src/packaging/in-container.sh' \

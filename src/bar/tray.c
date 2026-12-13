@@ -5,6 +5,7 @@
  * Icons: IconPixmap (ARGB32 network order) or IconName looked up as PNG in
  * IconThemePath, hicolor and /usr/share/pixmaps; scaled once to 16 px. */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <arpa/inet.h>
 #include <glob.h>
 #include <png.h>
