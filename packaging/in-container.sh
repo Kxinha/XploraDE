@@ -33,7 +33,7 @@ ms() { # meson project: dir, options...
   ninja -C "/w/b-$(basename "$d")" install >/dev/null
 }
 mkdir -p /w/d && cd /w/d
-for t in /w/deps/*.tar.*; do tar -xf "$t"; done
+for t in /w/deps/*.tar.*; do tar --no-same-owner -xf "$t"; done
 cp -a /w/deps/fcft /w/deps/libxkbcommon /w/deps/wlroots /w/deps/libliftoff /w/deps/nanosvg .
 
 ms wayland-1.26.0 -Ddocumentation=false -Dtests=false -Ddtd_validation=false
