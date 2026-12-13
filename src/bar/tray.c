@@ -389,7 +389,7 @@ static void refresh_items(void) {
 	tray_limit(allowed);
 	if (t.mode == 1 && t.surf) {
 		t.press = -1;
-		if (shown == t.n) tray_menu_close();
+		if (!t.n) tray_menu_close();
 		else {
 			int w = t.w, h = t.h;
 			layout_size();
@@ -432,10 +432,12 @@ static struct item *nth(bool vis, int k) {
 	if (k < 0 || k >= (vis ? shown : nhid())) return NULL;
 	return slots[(vis ? 0 : shown) + k];
 }
-int tray_count(void) { return shown + (nhid() > 0); }
+/* KDE style: the arrow is always there while any icon exists */
+static bool arrow(void) { return t.n > 0; }
+int tray_count(void) { return shown + arrow(); }
 
 static struct item *slot_item(int k) {
-	return nth(true, k - (nhid() > 0));
+	return nth(true, k - arrow());
 }
 
 static void blit_icon(struct canvas *c, const struct item *it, int ox, int oy) {
@@ -555,8 +557,11 @@ static int read_node(sd_bus_message *m, struct mnode *n) {
 
 #define OCELL 40
 #define OCOLS 5
-static int ocols(void) { int h = nhid(); return h < OCOLS ? (h ? h : 1) : OCOLS; }
+#define OFOOT 36 /* "Manage icons" row under the hidden icons */
+static int ocols(void) { int h = nhid(); return h < 4 ? 4 : h < OCOLS ? h : OCOLS; }
+static int orows_h(void) { return nhid() ? ((nhid() + ocols() - 1) / ocols()) * OCELL : 28; }
 static int ohit(double x, double y) {
+	if (y >= 8 + orows_h() && y < 8 + orows_h() + OFOOT && x >= 4 && x < t.w - 4) return 1000;
 	int i = (int)(x - 8) / OCELL, j = (int)(y - 8) / OCELL;
 	if (x < 8 || y < 8 || i >= ocols()) return -1;
 	int k = j * ocols() + i;
@@ -568,7 +573,7 @@ static int row_h(const struct mnode *n) { return n->sep ? MSEP : MROW; }
 static void layout_size(void) {
 	if (t.mode == 1) {
 		t.w = ocols() * OCELL + 16;
-		t.h = ((nhid() + ocols() - 1) / ocols()) * OCELL + 16;
+		t.h = orows_h() + OFOOT + 12;
 		return;
 	}
 	int w = 200, h = 2 * MPAD;
@@ -612,12 +617,18 @@ static void mdraw(void) {
 	paint_rrect(&c, 1, 1, t.w - 2, t.h - 2, 7, th->menu_bg);
 	int asc = b.font ? b.font->ascent : 10, ry = MPAD, lx = 16;
 	for (int i = 0; t.mode == 0 && i < t.cur->nkids; i++) if (t.cur->kids[i].checkable) lx = 40;
-	if (t.mode == 1)
+	if (t.mode == 1) {
 		for (int k = 0; k < nhid(); k++) {
 			int cx = 8 + (k % ocols()) * OCELL, cy = 8 + (k / ocols()) * OCELL;
 			if (t.hover == k) paint_rrect(&c, cx + 2, cy + 2, OCELL - 4, OCELL - 4, 4, th->menu_sel);
 			blit_icon(&c, nth(false, k), cx + (OCELL - IC) / 2, cy + (OCELL - IC) / 2);
 		}
+		if (!nhid()) paint_text(&c, b.font, "No hidden icons", 16, 8 + 14 + asc / 2, t.w - 8, th->bar_fg2);
+		int fy = 8 + orows_h();
+		paint_fill(&c, 8, fy, t.w - 16, 1, premul(th->menu_border, 1));
+		if (t.hover == 1000) paint_rrect(&c, 4, fy + 3, t.w - 8, OFOOT - 4, 4, th->menu_sel);
+		paint_text(&c, b.font, "Manage icons", 16, fy + OFOOT / 2 + asc / 2, t.w - 8, th->bar_fg);
+	}
 	for (int i = 0; t.mode == 0 && i < t.cur->nkids; i++) {
 		struct mnode *k = &t.cur->kids[i];
 		if (k->sep) {
@@ -835,7 +846,8 @@ void tray_button(bool pressed, int button, uint32_t time) {
 	int h = mhit(t.mx, t.my);
 	if (pressed) { t.press = h; return; }
 	if (t.mode == 1) {
-		if (h >= 0 && h == t.press) {
+		if (h == 1000 && t.press == 1000) { tray_menu_close(); panel_toggle(ICONS); return; }
+		if (h >= 0 && h < 1000 && h == t.press) {
 			struct item *it = nth(false, h);
 			int cx = t.anchor_x;
 			tray_menu_close();
