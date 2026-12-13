@@ -312,7 +312,7 @@ static void load_apps(void) {
 
 	build_pins();
 	char style[16];
-	themefile_conf_get(b.conf, "menu_style", style, sizeof(style), "win11");
+	themefile_conf_get(b.conf, "menu_style", style, sizeof(style), "kde");
 	m.kde = !strcmp(style, "kde");
 }
 

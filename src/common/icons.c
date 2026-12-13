@@ -61,9 +61,11 @@ static void load_theme(const char *name, char inherits[][64], int *ninh) {
 	struct theme *t = &themes[nthemes++];
 	memset(t, 0, sizeof(*t));
 	snprintf(t->name, sizeof(t->name), "%s", name);
-	char line[8192], sect[256] = "";
+	/* hicolor's Directories= line is over 11 KB: read whole lines */
+	char *line = NULL, sect[256] = "";
+	size_t cap = 0;
 	struct idir *cur = NULL;
-	while (fgets(line, sizeof(line), f)) {
+	while (getline(&line, &cap, f) > 0) {
 		line[strcspn(line, "\r\n")] = 0;
 		if (line[0] == '[') {
 			char *e = strchr(line, ']');
@@ -100,6 +102,7 @@ static void load_theme(const char *name, char inherits[][64], int *ninh) {
 			else if (!strcmp(k, "Scale") && atoi(v) > 1) cur->size = -1; /* HiDPI copies: skip */
 		}
 	}
+	free(line);
 	fclose(f);
 	for (int i = 0; i < t->ndirs; i++) {
 		struct idir *d = &t->dirs[i];

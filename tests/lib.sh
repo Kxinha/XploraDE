@@ -4,6 +4,8 @@ export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export XDE_CTL=$XDG_RUNTIME_DIR/xde.ctl
 export XDE_BAR=${XDE_BAR:-/proj/build/xde-bar}
 export XDE_DATA_DIR=/proj/data XDG_CONFIG_HOME=/tmp/cfg; mkdir -p $XDG_CONFIG_HOME/xplora-de
+# most tests click the Win11 grid; the product default is the KDE menu
+[ -n "$XDE_KDE_MENU" ] || grep -qs "^menu_style" $XDG_CONFIG_HOME/xplora-de/xde.conf || echo "menu_style = win11" >> $XDG_CONFIG_HOME/xplora-de/xde.conf
 OUT=${OUT:-/proj/tests/out}; mkdir -p $OUT
 PASS=0; FAIL=0
 ok(){ echo "PASS $1"; PASS=$((PASS+1)); }

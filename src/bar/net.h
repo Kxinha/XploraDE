@@ -40,6 +40,29 @@ const struct net_vpn *net_vpn(int i);
 bool net_connect(int i, const char *psk);
 void net_disconnect(int i);
 void net_vpn_toggle(int i);
+/* Ethernet, like KDE's connection editor: profiles, live details, IPv4 */
+struct net_eth {
+	char id[64], path[128];
+	char active[128]; /* active connection, "" when off */
+};
+struct net_wired_info {
+	char iface[32], mac[32], ip4[48], gw4[48], dns[160], ip6[80];
+	unsigned speed;
+	bool up;
+};
+struct net_ipv4 {
+	bool manual, own_dns;
+	char addr[48], gw[48], dns[160]; /* dns: comma separated */
+	int prefix;
+};
+int net_neth(void);
+const struct net_eth *net_eth(int i);
+void net_eth_toggle(int i);
+/* reads the wired device (slow-ish sync calls: only the settings app uses it) */
+void net_wired_details(struct net_wired_info *out);
+bool net_eth_get_ipv4(int i, struct net_ipv4 *out);
+/* saves to disk and re-activates the profile; returns false on bad input */
+bool net_eth_set_ipv4(int i, const struct net_ipv4 *in);
 /* implemented by the UI (qs.c) */
 void net_changed(void);
 #endif

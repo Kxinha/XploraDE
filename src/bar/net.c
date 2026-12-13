@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <arpa/inet.h>
 #include <systemd/sd-bus.h>
 #include "net.h"
 
@@ -28,6 +30,9 @@ static struct {
 	int nvpn;
 	struct { char ssid[64], path[128]; } saved[MAXSAVED];
 	int nsaved;
+	struct net_eth eths[MAXVPN];
+	int neth;
+	char edev[128]; /* first ethernet device */
 } n;
 
 static int get_prop(const char *path, const char *iface, const char *prop, const char *sig,
@@ -149,7 +154,7 @@ static void refresh(void) {
 	sd_bus_message_unref(r);
 	n.wifi_on = prop_u(NMP, NM, "WirelessEnabled", "b");
 	/* saved connections: wifi ssids and vpns */
-	n.nsaved = n.nvpn = 0;
+	n.nsaved = n.nvpn = n.neth = 0;
 	r = NULL;
 	if (sd_bus_call_method(n.bus, NM, NMP "/Settings", NM ".Settings", "ListConnections", NULL, &r, "") >= 0) {
 		int k = read_paths(r, paths, MAXSAVED);
@@ -159,6 +164,11 @@ static void refresh(void) {
 			if (!strcmp(type, "802-11-wireless") && ssid[0] && n.nsaved < MAXSAVED) {
 				snprintf(n.saved[n.nsaved].ssid, 64, "%s", ssid);
 				snprintf(n.saved[n.nsaved++].path, 128, "%s", paths[i]);
+			} else if (!strcmp(type, "802-3-ethernet") && n.neth < MAXVPN) {
+				struct net_eth *e = &n.eths[n.neth++];
+				snprintf(e->id, sizeof(e->id), "%s", id[0] ? id : "Wired connection");
+				snprintf(e->path, sizeof(e->path), "%s", paths[i]);
+				e->active[0] = 0;
 			} else if ((!strcmp(type, "vpn") || !strcmp(type, "wireguard")) && n.nvpn < MAXVPN) {
 				struct net_vpn *v = &n.vpns[n.nvpn++];
 				snprintf(v->id, sizeof(v->id), "%s", id[0] ? id : type);
@@ -183,6 +193,8 @@ static void refresh(void) {
 		/* the AP an activated wifi connection uses, for when ActiveAccessPoint lags */
 		if (!wspec[0] && ty[0] && !strcmp(ty, "802-11-wireless"))
 			prop_obj(paths[i], NM ".Connection.Active", "SpecificObject", wspec, sizeof(wspec));
+		for (int v = 0; v < n.neth; v++)
+			if (!strcmp(n.eths[v].path, conn)) snprintf(n.eths[v].active, 128, "%s", paths[i]);
 		for (int v = 0; v < n.nvpn; v++)
 			if (!strcmp(n.vpns[v].path, conn)) snprintf(n.vpns[v].active, 128, "%s", paths[i]);
 	}
@@ -202,14 +214,14 @@ static void refresh(void) {
 			n.speed = prop_u(pdev[0], NM ".Device.Wired", "Speed", "u");
 	}
 	/* wifi device + access points (one entry per ssid, strongest wins) */
-	n.wdev[0] = 0;
+	n.wdev[0] = n.edev[0] = 0;
 	n.naps = 0;
 	n.strength = 0;
-	for (int d = 0; d < ndev; d++)
-		if (prop_u(devs[d], NM ".Device", "DeviceType", "u") == 2) {
-			snprintf(n.wdev, sizeof(n.wdev), "%s", devs[d]);
-			break;
-		}
+	for (int d = 0; d < ndev; d++) {
+		uint32_t ty = prop_u(devs[d], NM ".Device", "DeviceType", "u");
+		if (ty == 2 && !n.wdev[0]) snprintf(n.wdev, sizeof(n.wdev), "%s", devs[d]);
+		if (ty == 1 && !n.edev[0]) snprintf(n.edev, sizeof(n.edev), "%s", devs[d]);
+	}
 	if (n.wdev[0] && n.wifi_on) {
 		char act[128] = "";
 		if (!prop_obj(n.wdev, NM ".Device.Wireless", "ActiveAccessPoint", act, sizeof(act)) ||
@@ -366,4 +378,218 @@ void net_vpn_toggle(int i) {
 	else
 		sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "ActivateConnection", NULL, NULL,
 			"ooo", v->path, "/", "/");
+}
+
+/* ---------- Ethernet ---------- */
+
+int net_neth(void) { return n.neth; }
+const struct net_eth *net_eth(int i) { return i >= 0 && i < n.neth ? &n.eths[i] : NULL; }
+
+void net_eth_toggle(int i) {
+	const struct net_eth *e = net_eth(i);
+	if (!e) return;
+	if (e->active[0])
+		sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "DeactivateConnection", NULL, NULL, "o", e->active);
+	else
+		sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "ActivateConnection", NULL, NULL,
+			"ooo", e->path, n.edev[0] ? n.edev : "/", "/");
+}
+
+/* aa{sv} with an "address" string (+ "prefix" u) -> "a/p, b" */
+static void addr_list(const char *path, const char *iface, const char *prop, char *out, size_t sz,
+		bool skip_ll) {
+	out[0] = 0;
+	sd_bus_message *r = NULL;
+	if (get_prop(path, iface, prop, "aa{sv}", &r) <= 0) { sd_bus_message_unref(r); return; }
+	size_t used = 0;
+	if (sd_bus_message_enter_container(r, 'a', "a{sv}") > 0) {
+		while (sd_bus_message_enter_container(r, 'a', "{sv}") > 0) {
+			const char *a = NULL;
+			uint32_t pfx = 0;
+			while (sd_bus_message_enter_container(r, 'e', "sv") > 0) {
+				const char *k;
+				sd_bus_message_read(r, "s", &k);
+				if (!strcmp(k, "address") && sd_bus_message_enter_container(r, 'v', "s") > 0) {
+					sd_bus_message_read(r, "s", &a);
+					sd_bus_message_exit_container(r);
+				} else if (!strcmp(k, "prefix") && sd_bus_message_enter_container(r, 'v', "u") > 0) {
+					sd_bus_message_read(r, "u", &pfx);
+					sd_bus_message_exit_container(r);
+				} else sd_bus_message_skip(r, "v");
+				sd_bus_message_exit_container(r);
+			}
+			sd_bus_message_exit_container(r);
+			if (!a || (skip_ll && !strncasecmp(a, "fe80", 4)) || used + 4 >= sz) continue;
+			used += snprintf(out + used, sz - used, pfx ? "%s%s/%u" : "%s%s", used ? ", " : "", a, pfx);
+			if (used >= sz) used = sz - 1;
+		}
+	}
+	sd_bus_message_unref(r);
+}
+
+void net_wired_details(struct net_wired_info *o) {
+	memset(o, 0, sizeof(*o));
+	if (!n.ok || !n.edev[0]) return;
+	prop_str(n.edev, NM ".Device", "Interface", o->iface, sizeof(o->iface));
+	if (!prop_str(n.edev, NM ".Device", "HwAddress", o->mac, sizeof(o->mac)))
+		prop_str(n.edev, NM ".Device.Wired", "HwAddress", o->mac, sizeof(o->mac));
+	o->speed = prop_u(n.edev, NM ".Device.Wired", "Speed", "u");
+	o->up = prop_u(n.edev, NM ".Device", "State", "u") == 100;
+	char cfg[128];
+	if (prop_obj(n.edev, NM ".Device", "Ip4Config", cfg, sizeof(cfg)) && strcmp(cfg, "/")) {
+		addr_list(cfg, NM ".IP4Config", "AddressData", o->ip4, sizeof(o->ip4), false);
+		prop_str(cfg, NM ".IP4Config", "Gateway", o->gw4, sizeof(o->gw4));
+		addr_list(cfg, NM ".IP4Config", "NameserverData", o->dns, sizeof(o->dns), false);
+	}
+	if (prop_obj(n.edev, NM ".Device", "Ip6Config", cfg, sizeof(cfg)) && strcmp(cfg, "/"))
+		addr_list(cfg, NM ".IP6Config", "AddressData", o->ip6, sizeof(o->ip6), true);
+}
+
+bool net_eth_get_ipv4(int i, struct net_ipv4 *o) {
+	memset(o, 0, sizeof(*o));
+	o->prefix = 24;
+	const struct net_eth *e = net_eth(i);
+	sd_bus_message *r = NULL;
+	if (!e || sd_bus_call_method(n.bus, NM, e->path, NM ".Settings.Connection", "GetSettings", NULL, &r, "") < 0) {
+		sd_bus_message_unref(r);
+		return false;
+	}
+	if (sd_bus_message_enter_container(r, 'a', "{sa{sv}}") > 0)
+		while (sd_bus_message_enter_container(r, 'e', "sa{sv}") > 0) {
+			const char *grp;
+			sd_bus_message_read(r, "s", &grp);
+			if (strcmp(grp, "ipv4")) { sd_bus_message_skip(r, "a{sv}"); sd_bus_message_exit_container(r); continue; }
+			sd_bus_message_enter_container(r, 'a', "{sv}");
+			while (sd_bus_message_enter_container(r, 'e', "sv") > 0) {
+				const char *k, *s;
+				sd_bus_message_read(r, "s", &k);
+				if (!strcmp(k, "method") && sd_bus_message_enter_container(r, 'v', "s") > 0) {
+					sd_bus_message_read(r, "s", &s);
+					o->manual = !strcmp(s, "manual");
+					sd_bus_message_exit_container(r);
+				} else if (!strcmp(k, "gateway") && sd_bus_message_enter_container(r, 'v', "s") > 0) {
+					sd_bus_message_read(r, "s", &s);
+					snprintf(o->gw, sizeof(o->gw), "%s", s);
+					sd_bus_message_exit_container(r);
+				} else if (!strcmp(k, "address-data") && sd_bus_message_enter_container(r, 'v', "aa{sv}") > 0) {
+					sd_bus_message_enter_container(r, 'a', "a{sv}");
+					while (sd_bus_message_enter_container(r, 'a', "{sv}") > 0) {
+						while (sd_bus_message_enter_container(r, 'e', "sv") > 0) {
+							const char *kk;
+							sd_bus_message_read(r, "s", &kk);
+							uint32_t p;
+							if (!strcmp(kk, "address") && sd_bus_message_enter_container(r, 'v', "s") > 0) {
+								sd_bus_message_read(r, "s", &s);
+								if (!o->addr[0]) snprintf(o->addr, sizeof(o->addr), "%s", s);
+								sd_bus_message_exit_container(r);
+							} else if (!strcmp(kk, "prefix") && sd_bus_message_enter_container(r, 'v', "u") > 0) {
+								sd_bus_message_read(r, "u", &p);
+								o->prefix = (int)p;
+								sd_bus_message_exit_container(r);
+							} else sd_bus_message_skip(r, "v");
+							sd_bus_message_exit_container(r);
+						}
+						sd_bus_message_exit_container(r);
+					}
+					sd_bus_message_exit_container(r);
+					sd_bus_message_exit_container(r);
+				} else if (!strcmp(k, "dns") && sd_bus_message_enter_container(r, 'v', "au") > 0) {
+					const void *d;
+					size_t len;
+					if (sd_bus_message_read_array(r, 'u', &d, &len) >= 0) {
+						const uint32_t *u = d;
+						size_t used = 0;
+						for (size_t j = 0; j < len / 4 && used + 20 < sizeof(o->dns); j++) {
+							char b[INET_ADDRSTRLEN];
+							struct in_addr ia = { .s_addr = u[j] };
+							inet_ntop(AF_INET, &ia, b, sizeof(b));
+							used += snprintf(o->dns + used, sizeof(o->dns) - used, "%s%s", used ? ", " : "", b);
+						}
+						o->own_dns = len > 0;
+					}
+					sd_bus_message_exit_container(r);
+				} else sd_bus_message_skip(r, "v");
+				sd_bus_message_exit_container(r);
+			}
+			sd_bus_message_exit_container(r);
+			sd_bus_message_exit_container(r);
+		}
+	sd_bus_message_unref(r);
+	return true;
+}
+
+static bool ip4_ok(const char *s) { struct in_addr a; return inet_pton(AF_INET, s, &a) == 1; }
+
+/* GetSettings -> same dict with a new ipv4 group -> Update (saved to disk) ->
+ * activate again so the new addresses apply now */
+bool net_eth_set_ipv4(int i, const struct net_ipv4 *in) {
+	const struct net_eth *e = net_eth(i);
+	if (!e) return false;
+	uint32_t dns[8];
+	int ndns = 0;
+	char tmp[160];
+	snprintf(tmp, sizeof(tmp), "%s", in->dns);
+	for (char *t = strtok(tmp, ", ;"); t && ndns < 8; t = strtok(NULL, ", ;")) {
+		struct in_addr a;
+		if (inet_pton(AF_INET, t, &a) != 1) return false;
+		dns[ndns++] = a.s_addr; /* NM wants network byte order */
+	}
+	if (in->manual && (!ip4_ok(in->addr) || in->prefix < 1 || in->prefix > 32 ||
+			(in->gw[0] && !ip4_ok(in->gw)))) return false;
+	sd_bus_message *r = NULL, *m = NULL;
+	if (sd_bus_call_method(n.bus, NM, e->path, NM ".Settings.Connection", "GetSettings", NULL, &r, "") < 0 ||
+			sd_bus_message_new_method_call(n.bus, &m, NM, e->path, NM ".Settings.Connection", "Update") < 0) {
+		sd_bus_message_unref(r);
+		return false;
+	}
+	sd_bus_message_open_container(m, 'a', "{sa{sv}}");
+	if (sd_bus_message_enter_container(r, 'a', "{sa{sv}}") > 0)
+		while (sd_bus_message_enter_container(r, 'e', "sa{sv}") > 0) {
+			const char *grp;
+			sd_bus_message_read(r, "s", &grp);
+			if (!strcmp(grp, "ipv4")) sd_bus_message_skip(r, "a{sv}");
+			else {
+				sd_bus_message_open_container(m, 'e', "sa{sv}");
+				sd_bus_message_append(m, "s", grp);
+				sd_bus_message_copy(m, r, false);
+				sd_bus_message_close_container(m);
+			}
+			sd_bus_message_exit_container(r);
+		}
+	sd_bus_message_open_container(m, 'e', "sa{sv}");
+	sd_bus_message_append(m, "s", "ipv4");
+	sd_bus_message_open_container(m, 'a', "{sv}");
+	sd_bus_message_append(m, "{sv}", "method", "s", in->manual ? "manual" : "auto");
+	if (in->manual) {
+		sd_bus_message_open_container(m, 'e', "sv");
+		sd_bus_message_append(m, "s", "address-data");
+		sd_bus_message_open_container(m, 'v', "aa{sv}");
+		sd_bus_message_open_container(m, 'a', "a{sv}");
+		sd_bus_message_append(m, "a{sv}", 2, "address", "s", in->addr, "prefix", "u", (uint32_t)in->prefix);
+		sd_bus_message_close_container(m);
+		sd_bus_message_close_container(m);
+		sd_bus_message_close_container(m);
+		if (in->gw[0]) sd_bus_message_append(m, "{sv}", "gateway", "s", in->gw);
+	}
+	if (ndns) {
+		sd_bus_message_open_container(m, 'e', "sv");
+		sd_bus_message_append(m, "s", "dns");
+		sd_bus_message_open_container(m, 'v', "au");
+		sd_bus_message_append_array(m, 'u', dns, ndns * sizeof(uint32_t));
+		sd_bus_message_close_container(m);
+		sd_bus_message_close_container(m);
+		if (!in->manual) sd_bus_message_append(m, "{sv}", "ignore-auto-dns", "b", 1);
+	}
+	sd_bus_message_close_container(m);
+	sd_bus_message_close_container(m);
+	sd_bus_message_close_container(m);
+	sd_bus_message_unref(r);
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	int rc = sd_bus_call(n.bus, m, TMO, &err, NULL);
+	sd_bus_message_unref(m);
+	if (rc < 0) { fprintf(stderr, "xde: ipv4 update failed: %s\n", err.message ? err.message : "?"); sd_bus_error_free(&err); return false; }
+	sd_bus_call_method_async(n.bus, NULL, NM, NMP, NM, "ActivateConnection", NULL, NULL,
+		"ooo", e->path, n.edev[0] ? n.edev : "/", "/");
+	n.dirty = true;
+	return true;
 }

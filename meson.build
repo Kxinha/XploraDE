@@ -1,4 +1,4 @@
-project('xplora-de', 'c', version: '0.5.1',
+project('xplora-de', 'c', version: '0.6.0',
   default_options: ['c_std=c11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
 add_project_arguments('-DWLR_USE_UNSTABLE', '-D_POSIX_C_SOURCE=200809L',
   '-Wno-unused-parameter', language: 'c')
@@ -66,6 +66,10 @@ proto_lock = [custom_target('ext-session-lock-client.h', input: sl_xml, output: 
     command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
   custom_target('ext-session-lock.c', input: sl_xml, output: 'ext-session-lock-v1-protocol.c',
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
+executable('xde-shot', 'src/shot/shot.c', 'src/common/paint.c', proto_cli, proto_portal,
+  dependencies: [dependency('wayland-client'), dependency('wayland-cursor'), xkb, dependency('libsystemd'),
+    dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), dependency('libpng'), cc.find_library('m')],
+  install: true)
 executable('xde-lock', 'src/lock/lock.c', 'src/common/paint.c', 'src/common/themefile.c', proto_lock,
   dependencies: [dependency('wayland-client'), xkb, dependency('pam'), dependency('pixman-1'),
     dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],

@@ -321,6 +321,25 @@ static void keyboard_handle_key(
 	}
 
 	if (pressed) {
+		/* custom shortcuts first (Settings > Keyboard), then the built in ones */
+		uint32_t m4 = mods & (WLR_MODIFIER_LOGO | WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_SHIFT);
+		xkb_keysym_t raw = xkb_state_key_get_one_sym(keyboard->wlr_keyboard->xkb_state, keycode);
+		xkb_layout_index_t lay = xkb_state_key_get_layout(keyboard->wlr_keyboard->xkb_state, keycode);
+		const xkb_keysym_t *base;
+		/* level 0 sym: Shift+S must match "Shift+S", not "Shift+s" vs "S" games */
+		int nb = xkb_keymap_key_get_syms_by_level(keyboard->wlr_keyboard->keymap, keycode, lay, 0, &base);
+		xkb_keysym_t ks = xkb_keysym_to_lower(nb > 0 ? base[0] : raw);
+		for (int b = 0; b < server->nbinds && !handled; b++)
+			if (server->binds[b].mods == m4 && server->binds[b].sym == ks) { spawn(server->binds[b].cmd); handled = true; }
+		/* Print: Flameshot-style area capture; Shift+Print (or Ctrl+Print): every screen
+		 * at once; Super+Shift+S: area, like Windows */
+		if (!handled && (ks == XKB_KEY_Print || ks == XKB_KEY_Sys_Req)) {
+			spawn(m4 & (WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL) ? "${XDE_SHOT:-xde-shot} -f" : "${XDE_SHOT:-xde-shot}");
+			handled = true;
+		} else if (!handled && m4 == (WLR_MODIFIER_LOGO | WLR_MODIFIER_SHIFT) && ks == XKB_KEY_s) {
+			spawn("${XDE_SHOT:-xde-shot}");
+			handled = true;
+		}
 		for (int i = 0; i < nsyms && !handled; i++) {
 			xkb_keysym_t k = syms[i];
 			/* Volume keys go to the shell (xde-bar control fifo); it owns PipeWire. */
@@ -371,6 +390,98 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 	free(keyboard);
 }
 
+/* xde.conf repeat/layout -> one keyboard. Unset values follow KDE's
+ * kcminputrc so a KDE user keeps the same feel. */
+static void kb_apply(struct xde_server *server, struct xde_keyboard *kb) {
+	if (!kb->virt) {
+		struct xkb_rule_names names = { 0 };
+		if (server->kb_layout[0]) names.layout = server->kb_layout;
+		if (server->kb_variant[0]) names.variant = server->kb_variant;
+		struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+		struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+		if (!keymap) keymap = xkb_keymap_new_from_names(context, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
+		if (keymap) wlr_keyboard_set_keymap(kb->wlr_keyboard, keymap);
+		xkb_keymap_unref(keymap);
+		xkb_context_unref(context);
+	}
+	wlr_keyboard_set_repeat_info(kb->wlr_keyboard, server->repeat_rate, server->repeat_delay);
+}
+
+static int kde_input(const char *key, int def) {
+	const char *home = getenv("HOME"), *xc = getenv("XDG_CONFIG_HOME");
+	char p[600], line[256];
+	if (xc && *xc) snprintf(p, sizeof(p), "%s/kcminputrc", xc);
+	else snprintf(p, sizeof(p), "%s/.config/kcminputrc", home ? home : "");
+	FILE *f = fopen(p, "r");
+	if (!f) return def;
+	bool in = false;
+	size_t kl = strlen(key);
+	while (fgets(line, sizeof(line), f)) {
+		if (line[0] == '[') { in = !strncmp(line, "[Keyboard]", 10); continue; }
+		if (in && !strncmp(line, key, kl) && line[kl] == '=') { def = atoi(line + kl + 1); break; }
+	}
+	fclose(f);
+	return def;
+}
+
+/* "Super+Shift+S" -> mods + lowercase keysym; false if unknown */
+static bool parse_combo(const char *s, uint32_t *mods, uint32_t *sym) {
+	char buf[128];
+	snprintf(buf, sizeof(buf), "%s", s);
+	*mods = 0; *sym = 0;
+	char *save = NULL;
+	for (char *t = strtok_r(buf, "+", &save); t; t = strtok_r(NULL, "+", &save)) {
+		if (!strcasecmp(t, "Super") || !strcasecmp(t, "Meta") || !strcasecmp(t, "Win") || !strcasecmp(t, "Logo")) *mods |= WLR_MODIFIER_LOGO;
+		else if (!strcasecmp(t, "Ctrl") || !strcasecmp(t, "Control")) *mods |= WLR_MODIFIER_CTRL;
+		else if (!strcasecmp(t, "Alt")) *mods |= WLR_MODIFIER_ALT;
+		else if (!strcasecmp(t, "Shift")) *mods |= WLR_MODIFIER_SHIFT;
+		else {
+			xkb_keysym_t k = xkb_keysym_from_name(t, XKB_KEYSYM_CASE_INSENSITIVE);
+			if (k == XKB_KEY_NoSymbol) return false;
+			*sym = xkb_keysym_to_lower(k);
+		}
+	}
+	return *sym != 0;
+}
+
+void xde_input_load(struct xde_server *server) {
+	const char *c = server->config_path;
+	char v[320];
+	themefile_conf_get(c, "repeat_rate", v, sizeof(v), "");
+	server->repeat_rate = v[0] ? atoi(v) : kde_input("RepeatRate", 25);
+	themefile_conf_get(c, "repeat_delay", v, sizeof(v), "");
+	server->repeat_delay = v[0] ? atoi(v) : kde_input("RepeatDelay", 600);
+	if (server->repeat_rate < 0 || server->repeat_rate > 100) server->repeat_rate = 25;
+	if (server->repeat_delay < 100 || server->repeat_delay > 3000) server->repeat_delay = 600;
+	char lay[64], var[64];
+	themefile_conf_get(c, "kb_layout", lay, sizeof(lay), "");
+	themefile_conf_get(c, "kb_variant", var, sizeof(var), "");
+	bool keymap_changed = strcmp(lay, server->kb_layout) || strcmp(var, server->kb_variant);
+	snprintf(server->kb_layout, sizeof(server->kb_layout), "%s", lay);
+	snprintf(server->kb_variant, sizeof(server->kb_variant), "%s", var);
+	server->nbinds = 0;
+	for (int i = 1; i <= 16; i++) {
+		char key[24];
+		snprintf(key, sizeof(key), "shortcut%d", i);
+		themefile_conf_get(c, key, v, sizeof(v), "");
+		char *sp = strchr(v, ' ');
+		if (!sp) continue;
+		*sp = 0;
+		char *cmd = sp + 1;
+		while (*cmd == ' ') cmd++;
+		struct xde_bind *b = &server->binds[server->nbinds];
+		if (!*cmd || !parse_combo(v, &b->mods, &b->sym)) continue;
+		snprintf(b->cmd, sizeof(b->cmd), "%s", cmd);
+		server->nbinds++;
+	}
+	if (!server->seat) return; /* first call happens before the seat exists */
+	struct xde_keyboard *kb;
+	wl_list_for_each(kb, &server->keyboards, link) {
+		if (keymap_changed) kb_apply(server, kb);
+		else wlr_keyboard_set_repeat_info(kb->wlr_keyboard, server->repeat_rate, server->repeat_delay);
+	}
+}
+
 static void server_new_keyboard(struct xde_server *server,
 		struct wlr_input_device *device, bool own_keymap) {
 	struct wlr_keyboard *wlr_keyboard = wlr_keyboard_from_input_device(device);
@@ -379,16 +490,8 @@ static void server_new_keyboard(struct xde_server *server,
 	keyboard->server = server;
 	keyboard->wlr_keyboard = wlr_keyboard;
 
-	/* We need to prepare an XKB keymap and assign it to the keyboard. This
-	 * assumes the defaults (e.g. layout = "us"). */
-	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL,
-		XKB_KEYMAP_COMPILE_NO_FLAGS);
-
-	if (!own_keymap) wlr_keyboard_set_keymap(wlr_keyboard, keymap);
-	xkb_keymap_unref(keymap);
-	xkb_context_unref(context);
-	wlr_keyboard_set_repeat_info(wlr_keyboard, 25, 600);
+	keyboard->virt = own_keymap;
+	kb_apply(server, keyboard);
 
 	/* Here we set up listeners for keyboard events. */
 	keyboard->modifiers.notify = keyboard_handle_modifiers;

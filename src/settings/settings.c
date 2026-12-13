@@ -37,11 +37,11 @@
 #define XDE_DATADIR "/usr/share/xplora-de"
 #endif
 
-enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, NPAGES };
+enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, P_KEYBOARD, NPAGES };
 static const char *page_names[NPAGES] = {
-	"System", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar" };
+	"System", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar", "Keyboard" };
 static const char *page_titles[NPAGES] = {
-	"Display", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar" };
+	"Display", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar", "Keyboard" };
 
 #define NAV_W 288
 #define MAXHIT 256
@@ -63,7 +63,12 @@ enum {
 	H_BT_SWITCH = 500, H_BT_DEV = 510,   /* +i */
 	H_WIFI_SWITCH = 600, H_AP = 610 /* +i */, H_VPN = 650 /* +i */, H_PW = 670, H_PW_GO = 671,
 	H_SLIDER = 700, H_MUTE = 701, H_SINK = 710, /* +i */
+	H_FIELD = 900 /* +field */, H_ETH = 910 /* +i */, H_IP_EDIT = 930, H_IP_AUTO, H_IP_MAN, H_IP_SAVE, H_IP_CANCEL,
+	H_KB_DELAY_P = 940, H_KB_DELAY_N, H_KB_RATE_P, H_KB_RATE_N, H_KB_LAYOUT = 950 /* +k */,
+	H_SC_DEL = 960 /* +i */, H_SC_ADD = 980, H_SC_SAVE, H_SC_CANCEL,
 };
+/* one line text fields (network IPv4 editor, shortcut editor) */
+enum { F_ADDR, F_PREFIX, F_GW, F_DNS, F_SC_KEYS, F_SC_CMD, NFIELDS };
 
 struct buf { struct wl_buffer *wl; uint32_t *px; size_t size; int w, h; bool busy; };
 
@@ -138,7 +143,21 @@ static struct {
 	/* Rede: password field under one network */
 	int pw_ap;
 	char pw[128];
-} S = { .w = 1000, .h = 680, .hover = -1, .pw_ap = -1 };
+	/* text fields */
+	int field;
+	char fb[NFIELDS][160];
+	/* page scroll */
+	int scroll, content_h;
+	/* wired */
+	struct net_wired_info winfo;
+	struct net_ipv4 ipcur;
+	bool ipcur_ok;
+	bool ip_edit, ip_manual;
+	int ip_eth;
+	char msg[128];
+	/* keyboard */
+	bool sc_adding;
+} S = { .w = 1000, .h = 680, .hover = -1, .pw_ap = -1, .field = -1 };
 
 /* ---------- shm ---------- */
 
@@ -273,6 +292,12 @@ static void glyph(struct canvas *c, int page, float x, float y, uint32_t col) {
 			paint_line(c, x + 9 + 5 * cosf(a0), y + 8 + 5 * sinf(a0), x + 9 + 5 * cosf(a1),
 				y + 8 + 5 * sinf(a1), 1.2f, col);
 		}
+		break;
+	case P_KEYBOARD: /* keyboard: outline + key dots + space bar */
+		paint_rrect(c, x, y + 3, 16, 11, 2, col);
+		paint_rrect(c, x + 1.3f, y + 4.3f, 13.4f, 8.4f, 1.2f, S.theme.menu_bg);
+		for (int k = 0; k < 4; k++) paint_fill(c, (int)x + 3 + k * 3, (int)y + 6, 2, 1, premul(col, 1));
+		paint_fill(c, (int)x + 5, (int)y + 10, 6, 1, premul(col, 1));
 		break;
 	case P_TASKBAR: /* screen with a bar along the bottom */
 		paint_rrect(c, x, y + 1, 16, 13, 1.5f, col);
@@ -494,6 +519,9 @@ static void arrange_heads(int dragged) {
 }
 
 static int page_taskbar(struct canvas *c, int x0, int y, int cw);
+static int page_keyboard(struct canvas *c, int x0, int y, int cw);
+static int choice_row(struct canvas *c, int x0, int y, int cw, const char *label, const char *sub,
+	const char **opts, int n, int cur, int id0);
 static const double scales[] = { 1.0, 1.25, 1.5, 1.75, 2.0 };
 
 static int page_display(struct canvas *c, int x0, int y, int cw) {
@@ -849,6 +877,97 @@ static void wifi_glyph(struct canvas *c, float cx, float by, int strength, uint3
 	}
 }
 
+static void field(struct canvas *c, int x, int y, int w, int f, const char *ph) {
+	const struct xde_theme *t = &S.theme;
+	bool on = S.field == f;
+	paint_rrect(c, x, y, w, 32, 4, on ? t->accent : t->menu_field_border);
+	paint_rrect(c, x + 1, y + 1, w - 2, on ? 29 : 30, 3, t->menu_field);
+	const char *v = S.fb[f];
+	int ex = text(c, S.font, *v ? v : ph, x + 10, y + 16, x + w - 8, *v ? t->bar_fg : t->bar_fg2);
+	if (on) paint_fill(c, x + 10 + (*v ? ex : 0) + 1, y + 8, 1, 16, premul(t->bar_fg, 1));
+	hit(x, y, w, 32, H_FIELD + f);
+}
+static int kv_row(struct canvas *c, int x, int y, int w, const char *k, const char *v) {
+	const struct xde_theme *t = &S.theme;
+	text(c, S.font, k, x, y + 14, x + 150, t->bar_fg2);
+	text(c, S.font, v && *v ? v : "-", x + 150, y + 14, x + w, t->bar_fg);
+	return y + 30;
+}
+static int active_eth(void) {
+	for (int i = 0; i < net_neth(); i++) if (net_eth(i)->active[0]) return i;
+	return net_neth() ? 0 : -1;
+}
+/* Ethernet like KDE: live properties, IPv4 editor, every wired profile */
+static int page_wired(struct canvas *c, int x0, int y, int cw) {
+	const struct xde_theme *t = &S.theme;
+	struct net_wired_info *w = &S.winfo;
+	if (!w->iface[0] && !net_neth()) return y;
+	text(c, S.font_semi, "Ethernet", x0 + 4, y, x0 + cw, t->bar_fg);
+	y += 16;
+	/* properties, two columns */
+	card(c, x0, y, cw, 4 * 30 + 24);
+	char spd[32] = "";
+	if (w->speed) snprintf(spd, sizeof(spd), "%u Mb/s", w->speed);
+	int col = (cw - 40) / 2, ry = y + 12;
+	ry = kv_row(c, x0 + 20, ry, col, "IPv4 address", w->ip4);
+	ry = kv_row(c, x0 + 20, ry, col, "Gateway", w->gw4);
+	ry = kv_row(c, x0 + 20, ry, col, "DNS servers", w->dns);
+	kv_row(c, x0 + 20, ry, col, "IPv6 address", w->ip6);
+	ry = y + 12;
+	ry = kv_row(c, x0 + 20 + col, ry, col, "Interface", w->iface);
+	ry = kv_row(c, x0 + 20 + col, ry, col, "MAC address", w->mac);
+	ry = kv_row(c, x0 + 20 + col, ry, col, "Link speed", spd);
+	kv_row(c, x0 + 20 + col, ry, col, "State", w->up ? "Connected" : "Disconnected");
+	y += 4 * 30 + 24 + 12;
+	/* IP assignment */
+	int ei = S.ip_edit ? S.ip_eth : active_eth();
+	if (ei >= 0) {
+		int h = S.ip_edit ? (S.ip_manual ? 64 + 4 * 44 + 56 : 64 + 44 + 56) : 64;
+		card(c, x0, y, cw, h);
+		struct net_ipv4 cur = S.ipcur;
+		bool have = S.ipcur_ok;
+		char sub[200];
+		snprintf(sub, sizeof(sub), "%s: %s", net_eth(ei)->id, !have ? "unknown" : cur.manual ? "Manual" : "Automatic (DHCP)");
+		text(c, S.font, "IP assignment", x0 + 20, y + 24, x0 + 400, t->bar_fg);
+		text(c, S.font_small, sub, x0 + 20, y + 44, x0 + cw - 140, t->bar_fg2);
+		if (!S.ip_edit) button(c, x0 + cw - 20 - 96, y + 16, 96, "Edit", false, H_IP_EDIT);
+		else {
+			static const char *m[] = { "Automatic (DHCP)", "Manual" };
+			choice_row(c, x0, y, cw, "", NULL, m, 2, S.ip_manual, H_IP_AUTO);
+			int fy = y + 64, lx = x0 + 20, fx = x0 + 200, fw = cw - 220;
+			if (S.ip_manual) {
+				text(c, S.font, "IP address", lx, fy + 16, fx, t->bar_fg); field(c, fx, fy, fw, F_ADDR, "192.168.0.50"); fy += 44;
+				text(c, S.font, "Prefix length", lx, fy + 16, fx, t->bar_fg); field(c, fx, fy, 120, F_PREFIX, "24"); fy += 44;
+				text(c, S.font, "Gateway", lx, fy + 16, fx, t->bar_fg); field(c, fx, fy, fw, F_GW, "192.168.0.1"); fy += 44;
+			}
+			text(c, S.font, "DNS servers", lx, fy + 16, fx, t->bar_fg);
+			field(c, fx, fy, fw, F_DNS, S.ip_manual ? "1.1.1.1, 8.8.8.8" : "Automatic"); fy += 44;
+			button(c, x0 + cw - 20 - 96, fy + 8, 96, "Save", true, H_IP_SAVE);
+			button(c, x0 + cw - 20 - 96 - 8 - 96, fy + 8, 96, "Cancel", false, H_IP_CANCEL);
+			if (S.msg[0]) text(c, S.font_small, S.msg, lx, fy + 24, x0 + cw - 220, t->bar_fg2);
+		}
+		y += h + 24;
+	}
+	/* profiles */
+	if (net_neth()) {
+		text(c, S.font_semi, "Wired profiles", x0 + 4, y, x0 + cw, t->bar_fg);
+		y += 16;
+		int n = net_neth() < 8 ? net_neth() : 8;
+		card(c, x0, y, cw, n * 64);
+		for (int i = 0; i < n; i++) {
+			const struct net_eth *e = net_eth(i);
+			int cy = list_row(c, x0, y + i * 64, cw, H_ETH + i, i == 0);
+			text(c, S.font, e->id, x0 + 20, cy - 8, x0 + cw - 160, t->bar_fg);
+			text(c, S.font_small, e->active[0] ? "Connected" : "Not connected", x0 + 20, cy + 10, x0 + cw - 160, t->bar_fg2);
+			const char *act = e->active[0] ? "Disconnect" : "Connect";
+			int aw = paint_text_width(S.font, act);
+			text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->accent);
+		}
+		y += n * 64 + 24;
+	}
+	return y;
+}
+
 static int page_net(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
 	if (!net_ok()) {
@@ -857,7 +976,14 @@ static int page_net(struct canvas *c, int x0, int y, int cw) {
 		return y + 64;
 	}
 	card(c, x0, y, cw, 64);
-	glyph(c, P_NET, x0 + 20, y + 22, t->bar_fg);
+	if (net_has_wifi()) glyph(c, P_NET, x0 + 20, y + 22, t->bar_fg);
+	else { /* RJ45 plug, same drawing idea as the flyout */
+		float gx = x0 + 20, gy = y + 22;
+		paint_rrect(c, gx + 2, gy + 2, 12, 10, 1.5f, t->bar_fg);
+		paint_rrect(c, gx + 3.3f, gy + 3.3f, 9.4f, 7.4f, 1, t->menu_field);
+		for (int k = 0; k < 3; k++) paint_fill(c, (int)gx + 5 + k * 2, (int)gy + 5, 1, 3, premul(t->bar_fg, 1));
+		paint_fill(c, (int)gx + 7, (int)gy + 12, 2, 4, premul(t->bar_fg, 1));
+	}
 	text(c, S.font, net_has_wifi() ? "Wi-Fi" : "Ethernet", x0 + 52, y + 24, x0 + cw, t->bar_fg);
 	const char *st = net_kind() == NET_WIFI ? "Connected" : net_kind() == NET_WIRED ? "Connected by cable" :
 		net_has_wifi() && !net_wifi_enabled() ? "Off" : "Not connected";
@@ -904,6 +1030,7 @@ static int page_net(struct canvas *c, int x0, int y, int cw) {
 		}
 		y = ry + 24;
 	}
+	y = page_wired(c, x0, y, cw);
 	if (net_nvpn()) {
 		text(c, S.font_semi, "VPN", x0 + 4, y, x0 + cw, t->bar_fg);
 		y += 16;
@@ -995,16 +1122,21 @@ static void draw(void) {
 	/* content */
 	int x0 = NAV_W + 12, cw = S.w - x0 - 40;
 	if (cw > 980) cw = 980;
-	text(&c, S.font_title, page_titles[S.page], x0, 52, x0 + cw, t->bar_fg);
-	int y = 92;
+	int y = 92 - S.scroll;
 	switch (S.page) {
-	case P_PERSO: page_perso(&c, x0, y, cw); break;
-	case P_DISPLAY: page_display(&c, x0, y, cw); break;
-	case P_BT: page_bt(&c, x0, y, cw); break;
-	case P_NET: page_net(&c, x0, y, cw); break;
-	case P_SOUND: page_sound(&c, x0, y, cw); break;
-	case P_TASKBAR: page_taskbar(&c, x0, y, cw); break;
+	case P_PERSO: y = page_perso(&c, x0, y, cw); break;
+	case P_DISPLAY: y = page_display(&c, x0, y, cw); break;
+	case P_BT: y = page_bt(&c, x0, y, cw); break;
+	case P_NET: y = page_net(&c, x0, y, cw); break;
+	case P_SOUND: y = page_sound(&c, x0, y, cw); break;
+	case P_TASKBAR: y = page_taskbar(&c, x0, y, cw); break;
+	case P_KEYBOARD: y = page_keyboard(&c, x0, y, cw); break;
 	}
+	S.content_h = y + S.scroll;
+	/* the title stays put over scrolled content */
+	paint_fill(&c, NAV_W, 0, S.w - NAV_W, 84, premul(t->menu_bg | 0xff000000, 1));
+	text(&c, S.font_title, page_titles[S.page], x0, 52, x0 + cw, t->bar_fg);
+	hit(NAV_W, 0, S.w - NAV_W, 84, -1);
 	wl_surface_attach(S.surf, x->wl, 0, 0);
 	wl_surface_damage_buffer(S.surf, 0, 0, S.w, S.h);
 	struct wl_callback *cb = wl_surface_frame(S.surf);
@@ -1023,7 +1155,14 @@ static void redraw(void) { S.dirty = true; if (!S.frame_pending) draw(); }
 
 /* module callbacks */
 void audio_changed(void) { redraw(); }
-void net_changed(void) { if (S.pw_ap >= net_naps()) S.pw_ap = -1; redraw(); }
+void net_changed(void) {
+	if (S.pw_ap >= net_naps()) S.pw_ap = -1;
+	if (S.page == P_NET) { /* only while the page shows it */
+		net_wired_details(&S.winfo);
+		S.ipcur_ok = net_eth_get_ipv4(S.ip_edit ? S.ip_eth : active_eth(), &S.ipcur);
+	}
+	redraw();
+}
 void bt_changed(void) { redraw(); }
 void bt_request_ui(void) {}
 
@@ -1033,6 +1172,11 @@ static void set_page(int p) {
 	if (p == S.page) return;
 	if (S.page == P_BT) bt_scan(false);
 	S.page = p;
+	S.scroll = 0;
+	S.field = -1;
+	S.ip_edit = S.sc_adding = false;
+	S.msg[0] = 0;
+	if (p == P_NET) net_changed();
 	S.pw_ap = -1;
 	explicit_bzero(S.pw, sizeof(S.pw));
 	if (p == P_BT) bt_scan(true);
@@ -1234,7 +1378,7 @@ static int page_taskbar(struct canvas *c, int x0, int y, int cw) {
 	for (int k = 0; k < 3; k++) if (!strcmp(v, tb_align[k])) align = k;
 	bar_get("screens", v, sizeof(v), "all");
 	scr = !strcmp(v, "main");
-	themefile_conf_get(S.conf, "menu_style", v, sizeof(v), "win11");
+	themefile_conf_get(S.conf, "menu_style", v, sizeof(v), "kde");
 	style = !strcmp(v, "kde");
 	static const char *scr_l[] = { "All displays", "Main display only" };
 	static const char *style_l[] = { "Windows 11", "KDE (Favorites first)" };
@@ -1252,8 +1396,218 @@ static int page_taskbar(struct canvas *c, int x0, int y, int cw) {
 	return ry + 32;
 }
 
+/* ---------- Keyboard ---------- */
+static const char *kb_lay[] = { "", "us", "us", "br", "pt", "es", "de", "fr", "gb" };
+static const char *kb_var[] = { "", "", "intl", "", "", "", "", "", "" };
+static const char *kb_lay_l[] = { "System default", "English (US)", "English (US, intl.)", "Portuguese (Brazil)",
+	"Portuguese", "Spanish", "German", "French", "English (UK)" };
+#define NLAY 9
+static int conf_int(const char *k, int def) {
+	char v[32];
+	themefile_conf_get(S.conf, k, v, sizeof(v), "");
+	return v[0] ? atoi(v) : def;
+}
+static int kde_kb(const char *key, int def) { /* same fallback as the compositor */
+	const char *home = getenv("HOME");
+	char p[600], line[256];
+	snprintf(p, sizeof(p), "%s/kcminputrc", S.confdir[0] ? S.confdir : "");
+	const char *xc = getenv("XDG_CONFIG_HOME");
+	if (xc && *xc) snprintf(p, sizeof(p), "%s/kcminputrc", xc);
+	else snprintf(p, sizeof(p), "%s/.config/kcminputrc", home ? home : "");
+	FILE *f = fopen(p, "r");
+	if (!f) return def;
+	bool in = false;
+	size_t kl = strlen(key);
+	while (fgets(line, sizeof(line), f)) {
+		if (line[0] == '[') { in = !strncmp(line, "[Keyboard]", 10); continue; }
+		if (in && !strncmp(line, key, kl) && line[kl] == '=') { def = atoi(line + kl + 1); break; }
+	}
+	fclose(f);
+	return def;
+}
+static int kb_delay(void) { return conf_int("repeat_delay", kde_kb("RepeatDelay", 600)); }
+static int kb_rate(void) { return conf_int("repeat_rate", kde_kb("RepeatRate", 25)); }
+static int stepper(struct canvas *c, int x0, int y, int cw, const char *label, const char *sub, const char *val, int idp) {
+	const struct xde_theme *t = &S.theme;
+	text(c, S.font, label, x0 + 20, y + 26, x0 + 400, t->bar_fg);
+	text(c, S.font_small, sub, x0 + 20, y + 44, x0 + 400, t->bar_fg2);
+	button(c, x0 + cw - 20 - 40, y + 16, 40, "+", false, idp + 1);
+	int vw = 96;
+	int tw = paint_text_width(S.font_semi, val);
+	text(c, S.font_semi, val, x0 + cw - 20 - 40 - 8 - vw + (vw - tw) / 2, y + 32, x0 + cw, t->bar_fg);
+	button(c, x0 + cw - 20 - 40 - 8 - vw - 8 - 40, y + 16, 40, "-", false, idp);
+	return y + 64;
+}
+static const char *builtin_sc[][2] = {
+	{ "Super", "Open Start" }, { "Print", "Screenshot of an area (Flameshot style)" },
+	{ "Shift+Print", "Screenshot of every screen" }, { "Super+Shift+S", "Screenshot of an area" },
+	{ "Super+E", "File explorer" }, { "Super+D", "Show desktop" }, { "Super+L", "Lock" },
+	{ "Super+Arrows", "Snap, maximize, restore" }, { "Alt+Tab", "Switch windows" }, { "Alt+F4", "Close window" },
+};
+static int page_keyboard(struct canvas *c, int x0, int y, int cw) {
+	const struct xde_theme *t = &S.theme;
+	char v[64];
+	text(c, S.font_semi, "Typing", x0 + 4, y, x0 + cw, t->bar_fg);
+	y += 16;
+	card(c, x0, y, cw, 64 * 3);
+	snprintf(v, sizeof(v), "%d ms", kb_delay());
+	int ry = stepper(c, x0, y, cw, "Repeat delay", "Time a key is held before it repeats", v, H_KB_DELAY_P);
+	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
+	snprintf(v, sizeof(v), "%d /s", kb_rate());
+	ry = stepper(c, x0, ry, cw, "Repeat rate", "Characters per second while held (0 = off)", v, H_KB_RATE_P);
+	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
+	char lay[32], var[32];
+	themefile_conf_get(S.conf, "kb_layout", lay, sizeof(lay), "");
+	themefile_conf_get(S.conf, "kb_variant", var, sizeof(var), "");
+	int cur = 0;
+	for (int k = 0; k < NLAY; k++) if (!strcmp(lay, kb_lay[k]) && !strcmp(var, kb_var[k])) cur = k;
+	text(c, S.font, "Layout", x0 + 20, ry + 26, x0 + 400, t->bar_fg);
+	text(c, S.font_small, "Applies right away", x0 + 20, ry + 44, x0 + 400, t->bar_fg2);
+	button(c, x0 + cw - 20 - 240, ry + 16, 240, kb_lay_l[cur], false, H_KB_LAYOUT);
+	y += 64 * 3;
+	y += 24;
+	text(c, S.font_semi, "Custom shortcuts", x0 + 4, y, x0 + cw, t->bar_fg);
+	y += 16;
+	int n = 0;
+	char keys[16][320];
+	int idx[16];
+	for (int i = 1; i <= 16; i++) {
+		char k[24];
+		snprintf(k, sizeof(k), "shortcut%d", i);
+		themefile_conf_get(S.conf, k, keys[n], sizeof(keys[n]), "");
+		if (strchr(keys[n], ' ')) idx[n++] = i;
+	}
+	int h = n * 56 + (S.sc_adding ? 2 * 44 + 64 : 64);
+	card(c, x0, y, cw, h);
+	int ry2 = y;
+	for (int i = 0; i < n; i++) {
+		char *sp = strchr(keys[i], ' ');
+		*sp = 0;
+		paint_rrect(c, x0 + 20, ry2 + 12, paint_text_width(S.font_semi, keys[i]) + 20, 32, 4, t->menu_field_border);
+		text(c, S.font_semi, keys[i], x0 + 30, ry2 + 28, x0 + 300, t->bar_fg);
+		text(c, S.font, sp + 1, x0 + 260, ry2 + 28, x0 + cw - 130, t->bar_fg2);
+		button(c, x0 + cw - 20 - 96, ry2 + 12, 96, "Remove", false, H_SC_DEL + idx[i]);
+		ry2 += 56;
+		paint_fill(c, x0 + 1, ry2, cw - 2, 1, premul(t->menu_field_border, 1));
+	}
+	if (!S.sc_adding) button(c, x0 + 20, ry2 + 16, 160, "Add shortcut", true, H_SC_ADD);
+	else {
+		int fx = x0 + 200, fw = cw - 220;
+		text(c, S.font, "Keys", x0 + 20, ry2 + 28, fx, t->bar_fg);
+		field(c, fx, ry2 + 12, fw, F_SC_KEYS, "Super+Return   or   Ctrl+Alt+T");
+		text(c, S.font, "Command", x0 + 20, ry2 + 72, fx, t->bar_fg);
+		field(c, fx, ry2 + 56, fw, F_SC_CMD, "foot   or   firefox --private-window");
+		button(c, x0 + cw - 20 - 96, ry2 + 100, 96, "Save", true, H_SC_SAVE);
+		button(c, x0 + cw - 20 - 200, ry2 + 100, 96, "Cancel", false, H_SC_CANCEL);
+		if (S.msg[0]) text(c, S.font_small, S.msg, x0 + 20, ry2 + 116, x0 + cw - 220, t->bar_fg2);
+	}
+	y += h + 24;
+	text(c, S.font_semi, "Built in shortcuts", x0 + 4, y, x0 + cw, t->bar_fg);
+	y += 16;
+	int nb = (int)(sizeof(builtin_sc) / sizeof(builtin_sc[0]));
+	card(c, x0, y, cw, nb * 36 + 8);
+	for (int i = 0; i < nb; i++) {
+		text(c, S.font_semi, builtin_sc[i][0], x0 + 20, y + 22 + i * 36, x0 + 240, t->bar_fg);
+		text(c, S.font, builtin_sc[i][1], x0 + 260, y + 22 + i * 36, x0 + cw - 20, t->bar_fg2);
+	}
+	return y + nb * 36 + 8 + 24;
+}
+
+static bool valid_combo(const char *s) {
+	char b[128];
+	snprintf(b, sizeof(b), "%s", s);
+	bool key = false;
+	for (char *t = strtok(b, "+"); t; t = strtok(NULL, "+")) {
+		if (!strcasecmp(t, "Super") || !strcasecmp(t, "Meta") || !strcasecmp(t, "Win") || !strcasecmp(t, "Ctrl") ||
+				!strcasecmp(t, "Control") || !strcasecmp(t, "Alt") || !strcasecmp(t, "Shift")) continue;
+		if (key || xkb_keysym_from_name(t, XKB_KEYSYM_CASE_INSENSITIVE) == XKB_KEY_NoSymbol) return false;
+		key = true;
+	}
+	return key && !strchr(s, ' ');
+}
+static void sc_save(void) {
+	if (!valid_combo(S.fb[F_SC_KEYS])) { snprintf(S.msg, sizeof(S.msg), "Unknown keys. Example: Super+Shift+T"); return; }
+	if (!S.fb[F_SC_CMD][0]) { snprintf(S.msg, sizeof(S.msg), "Type the command to run"); return; }
+	for (int i = 1; i <= 16; i++) {
+		char k[24], v[320];
+		snprintf(k, sizeof(k), "shortcut%d", i);
+		themefile_conf_get(S.conf, k, v, sizeof(v), "");
+		if (strchr(v, ' ')) continue;
+		snprintf(v, sizeof(v), "%s %s", S.fb[F_SC_KEYS], S.fb[F_SC_CMD]);
+		themefile_conf_set(S.conf, k, v);
+		S.sc_adding = false; S.field = -1; S.msg[0] = 0;
+		S.fb[F_SC_KEYS][0] = S.fb[F_SC_CMD][0] = 0;
+		return;
+	}
+	snprintf(S.msg, sizeof(S.msg), "16 shortcuts at most");
+}
+static void ip_open(void) {
+	S.ip_eth = active_eth();
+	struct net_ipv4 cur;
+	if (S.ip_eth < 0 || !net_eth_get_ipv4(S.ip_eth, &cur)) return;
+	S.ip_edit = true;
+	S.ip_manual = cur.manual;
+	snprintf(S.fb[F_ADDR], 160, "%s", cur.addr);
+	snprintf(S.fb[F_PREFIX], 160, "%d", cur.prefix ? cur.prefix : 24);
+	snprintf(S.fb[F_GW], 160, "%s", cur.gw);
+	snprintf(S.fb[F_DNS], 160, "%s", cur.dns);
+	S.msg[0] = 0;
+	S.field = -1;
+}
+static void ip_save(void) {
+	struct net_ipv4 in = { .manual = S.ip_manual, .prefix = atoi(S.fb[F_PREFIX]) };
+	snprintf(in.addr, sizeof(in.addr), "%s", S.fb[F_ADDR]);
+	snprintf(in.gw, sizeof(in.gw), "%s", S.fb[F_GW]);
+	snprintf(in.dns, sizeof(in.dns), "%s", S.fb[F_DNS]);
+	if (!net_eth_set_ipv4(S.ip_eth, &in)) {
+		snprintf(S.msg, sizeof(S.msg), "Check the addresses (IPv4 like 192.168.0.10)");
+		return;
+	}
+	S.ip_edit = false; S.field = -1;
+	snprintf(S.msg, sizeof(S.msg), "Saved");
+}
+static void field_submit(void) {
+	if (S.field == F_SC_KEYS || S.field == F_SC_CMD) sc_save();
+	else if (S.field >= F_ADDR && S.field <= F_DNS) ip_save();
+}
+
 static void click(int id) {
+	if (id != -1 && (id < H_FIELD || id >= H_FIELD + NFIELDS)) S.field = -1;
 	if (id >= H_NAV && id < H_NAV + NPAGES) set_page(id - H_NAV);
+	else if (id >= H_FIELD && id < H_FIELD + NFIELDS) S.field = id - H_FIELD;
+	else if (id >= H_ETH && id < H_ETH + 8) net_eth_toggle(id - H_ETH);
+	else if (id == H_IP_EDIT) ip_open();
+	else if (id == H_IP_AUTO || id == H_IP_MAN) S.ip_manual = id == H_IP_MAN;
+	else if (id == H_IP_SAVE) ip_save();
+	else if (id == H_IP_CANCEL) { S.ip_edit = false; S.msg[0] = 0; }
+	else if (id >= H_KB_DELAY_P && id <= H_KB_RATE_N) {
+		char v[16];
+		if (id <= H_KB_DELAY_N) {
+			int d = kb_delay() + (id == H_KB_DELAY_N ? 50 : -50);
+			snprintf(v, sizeof(v), "%d", d < 150 ? 150 : d > 2000 ? 2000 : d);
+			themefile_conf_set(S.conf, "repeat_delay", v);
+		} else {
+			int r = kb_rate() + (id == H_KB_RATE_N ? 5 : -5);
+			snprintf(v, sizeof(v), "%d", r < 0 ? 0 : r > 100 ? 100 : r);
+			themefile_conf_set(S.conf, "repeat_rate", v);
+		}
+	} else if (id == H_KB_LAYOUT) {
+		char lay[32], var[32];
+		themefile_conf_get(S.conf, "kb_layout", lay, sizeof(lay), "");
+		themefile_conf_get(S.conf, "kb_variant", var, sizeof(var), "");
+		int cur = 0;
+		for (int k = 0; k < NLAY; k++) if (!strcmp(lay, kb_lay[k]) && !strcmp(var, kb_var[k])) cur = k;
+		cur = (cur + 1) % NLAY;
+		themefile_conf_set(S.conf, "kb_layout", kb_lay[cur]);
+		themefile_conf_set(S.conf, "kb_variant", kb_var[cur]);
+	} else if (id >= H_SC_DEL && id < H_SC_DEL + 17) {
+		char k[24];
+		snprintf(k, sizeof(k), "shortcut%d", id - H_SC_DEL);
+		themefile_conf_set(S.conf, k, "");
+	} else if (id == H_SC_ADD) { S.sc_adding = true; S.field = F_SC_KEYS; S.msg[0] = 0; }
+	else if (id == H_SC_SAVE) sc_save();
+	else if (id == H_SC_CANCEL) { S.sc_adding = false; S.msg[0] = 0; }
+	else if (id >= H_NAV && id < H_NAV + NPAGES) set_page(id - H_NAV);
 	else if (id >= H_THEME && id < H_THEME + 3) {
 		themefile_conf_set(S.conf, "theme", S.theme_names[id - H_THEME]);
 		load_look(); /* the compositor and bar follow through their inotify watch */
@@ -1340,7 +1694,15 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint
 	int h = hit_at(S.mx, S.my);
 	if (h >= 0) click(h);
 }
-static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {}
+static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
+	if (a != WL_POINTER_AXIS_VERTICAL_SCROLL || S.mx < NAV_W) return;
+	int max = S.content_h - S.h + 24;
+	S.scroll += (int)(wl_fixed_to_double(v) * 3);
+	if (S.scroll > max) S.scroll = max;
+	if (S.scroll < 0) S.scroll = 0;
+	S.hover = -1;
+	redraw();
+}
 static void p_frame(void *d, struct wl_pointer *p) {}
 static void p_src(void *d, struct wl_pointer *p, uint32_t s) {}
 static void p_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) {}
@@ -1365,6 +1727,27 @@ static void k_leave(void *d, struct wl_keyboard *k, uint32_t s, struct wl_surfac
 static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t key, uint32_t state) {
 	if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !S.xks) return;
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(S.xks, key + 8);
+	if (S.field >= 0) {
+		char *fbuf = S.fb[S.field];
+		if (sym == XKB_KEY_Escape) S.field = -1;
+		else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) field_submit();
+		else if (sym == XKB_KEY_Tab) {
+			int f = S.field + 1;
+			if (S.field <= F_DNS) { if (f > F_DNS) f = S.ip_manual ? F_ADDR : F_DNS; if (!S.ip_manual) f = F_DNS; }
+			else if (f > F_SC_CMD) f = F_SC_KEYS;
+			S.field = f;
+		} else if (sym == XKB_KEY_BackSpace) {
+			size_t n = strlen(fbuf);
+			if (n) { do n--; while (n > 0 && ((unsigned char)fbuf[n] & 0xc0) == 0x80); fbuf[n] = 0; }
+		} else {
+			char u[8];
+			int n = xkb_state_key_get_utf8(S.xks, key + 8, u, sizeof(u));
+			size_t l = strlen(fbuf);
+			if (n > 0 && (unsigned char)u[0] >= 0x20 && u[0] != 0x7f && l + n < 160) memcpy(fbuf + l, u, n + 1);
+		}
+		redraw();
+		return;
+	}
 	if (S.pw_ap < 0) {
 		/* Ctrl+W / Esc close like any Win11 app; Ctrl+Tab style page keys */
 		if (sym == XKB_KEY_Escape) S.closed = true;
@@ -1478,7 +1861,7 @@ int main(int argc, char **argv) {
 	bool want_identify = false;
 	for (int i = 1; i < argc; i++) { /* xde-settings [display|bluetooth|network|personalization|sound|identify] */
 		if (!strcmp(argv[i], "identify")) want_identify = true;
-		const char *k[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound", "taskbar" };
+		const char *k[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound", "taskbar", "keyboard" };
 		for (int p = 0; p < NPAGES; p++) if (!strcmp(argv[i], k[p])) S.page = p;
 	}
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);

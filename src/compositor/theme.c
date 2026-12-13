@@ -41,7 +41,7 @@ static int inotify_ready(int fd, uint32_t mask, void *data) {
 			p += sizeof(*ev) + ev->len;
 		}
 	}
-	if (hit) theme_load(server);
+	if (hit) { theme_load(server); xde_input_load(server); }
 	return 0;
 }
 
@@ -56,4 +56,5 @@ void theme_watch(struct xde_server *server) {
 			server->inotify_fd, WL_EVENT_READABLE, inotify_ready, server);
 	}
 	theme_load(server);
+	xde_input_load(server);
 }

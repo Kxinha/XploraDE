@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
@@ -141,6 +142,11 @@ struct xde_server {
 	bool cursor_placed;
 	struct xde_toplevel *btn_win; /* title bar button being pressed */
 	char config_path[512];
+	/* keyboard page of Settings (xde.conf): repeat, layout, custom shortcuts */
+	int repeat_rate, repeat_delay;
+	char kb_layout[64], kb_variant[64];
+	struct xde_bind { uint32_t mods; uint32_t sym; char cmd[256]; } binds[16];
+	int nbinds;
 	uint32_t last_title_click;
 	struct xde_toplevel *last_title_win;
 	char ctl_buf[4096];
@@ -238,6 +244,7 @@ struct xde_keyboard {
 	struct wl_list link;
 	struct xde_server *server;
 	struct wlr_keyboard *wlr_keyboard;
+	bool virt; /* virtual keyboards bring their own keymap */
 
 	struct wl_listener modifiers;
 	struct wl_listener key;
@@ -306,6 +313,7 @@ void xde_kb_restore(struct xde_server *server);
 /* theme.c */
 void theme_load(struct xde_server *server);
 void theme_watch(struct xde_server *server);
+void xde_input_load(struct xde_server *server);
 /* outputs.c: wlr-output-management (Settings > Tela) + saved monitor setup */
 void outputs_init(struct xde_server *server);
 void outputs_publish(struct xde_server *server);

@@ -437,7 +437,7 @@ static bool arrow(void) { return t.n > 0; }
 int tray_count(void) { return shown + arrow(); }
 
 static struct item *slot_item(int k) {
-	return nth(true, k - arrow());
+	return nth(true, k); /* k == shown is the arrow, after the icons like KDE */
 }
 
 static void blit_icon(struct canvas *c, const struct item *it, int ox, int oy) {
@@ -875,7 +875,7 @@ void tray_dump(FILE *f, int x0, int cy) {
 	fprintf(f, "tray\t%d\n", tray_count());
 	for (int k = 0; k < tray_count(); k++) {
 		struct item *it = slot_item(k);
-		if (!it) { fprintf(f, "ti\t%d\t%d\t%d\t^\thidden\t1\n", k, x0 + TRAY_W / 2, cy); continue; }
+		if (!it) { fprintf(f, "ti\t%d\t%d\t%d\t^\thidden\t1\n", k, x0 + k * TRAY_W + TRAY_W / 2, cy); continue; }
 		fprintf(f, "ti\t%d\t%d\t%d\t%s\t%s\t%d\n", k, x0 + k * TRAY_W + TRAY_W / 2, cy,
 			it->id ? it->id : "?", it->title ? it->title : "?", it->has_icon);
 	}
