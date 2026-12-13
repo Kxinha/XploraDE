@@ -19,7 +19,7 @@ Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-stage.tar
 ExclusiveArch:  x86_64
 Requires:       xkeyboard-config
-Requires:       dbus
+Requires:       (dbus or dbus-1)
 Requires:       fontconfig
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xwayland
