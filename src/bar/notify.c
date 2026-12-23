@@ -156,14 +156,16 @@ static void draw_close(struct canvas *c, int cx, int cy, uint32_t color) {
 	paint_line(c, cx - 4.5f, cy + 4.5f, cx + 4.5f, cy - 4.5f, 1.0f, color);
 }
 
+static void draw(void);
+static void rescale(void *d) { draw(); }
 static void draw(void) {
 	if (!n.surf || !n.configured) return;
 	if (n.frame_pending) { n.dirty = true; return; }
-	struct buf *x = shm_buf(n.bufs, n.w, n.h);
+	struct canvas c;
+	struct buf *x = surf_buf(n.surf, n.bufs, n.w, n.h, &c);
 	if (!x) { n.dirty = true; return; }
-	struct canvas c = { x->px, n.w, n.h };
 	const struct xde_theme *th = &b.theme;
-	memset(c.px, 0, (size_t)n.w * n.h * 4);
+	memset(x->px, 0, x->size);
 	struct toast *v[MAXSHOW];
 	int k = visible(v);
 	struct toast *ht = NULL;
@@ -208,8 +210,7 @@ static void draw(void) {
 			}
 		}
 	}
-	wl_surface_attach(n.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(n.surf, 0, 0, n.w, n.h);
+	hidpi_attach(n.surf, x->wl, n.w, n.h);
 	struct wl_callback *cb = wl_surface_frame(n.surf);
 	wl_callback_add_listener(cb, &nframe_listener, NULL);
 	n.frame_pending = true;
@@ -245,6 +246,7 @@ static void destroy_surface(void) {
 	if (!n.surf) return;
 	if (b.ptr_surf == n.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(n.ls);
+	hidpi_del(n.surf);
 	wl_surface_destroy(n.surf);
 	n.surf = NULL;
 	n.ls = NULL;
@@ -260,6 +262,7 @@ static void relayout(void) {
 	if (h == 0) { destroy_surface(); return; }
 	if (!n.surf) {
 		n.surf = wl_compositor_create_surface(b.comp);
+		hidpi_add(n.surf, rescale, NULL);
 		n.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, n.surf, NULL,
 			ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "xde-notifications");
 		zwlr_layer_surface_v1_add_listener(n.ls, &nls_listener, NULL);

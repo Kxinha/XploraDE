@@ -24,6 +24,7 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
 #include "shell.h"
+#include "../common/apps.h"
 #include "viewporter-client-protocol.h"
 
 #define CW 84            /* icon cell */
@@ -372,6 +373,7 @@ static void draw_item(struct canvas *c, int i, int ox, int oy) {
 	if (l2[0]) text_shadow_c(c, l2, x + CW / 2, ty + asc + lh, CW - 6);
 }
 
+static void irescale(void *d) { idraw(); }
 static void idraw(void) {
 	if (!D.main || !D.isurf || !D.main->configured) return;
 	if (D.iframe_pending) { D.idirty = true; return; }
@@ -382,13 +384,12 @@ static void idraw(void) {
 		D.idirty = false;
 		return;
 	}
-	struct buf *x = shm_buf(D.ibufs, w, h);
+	struct canvas c;
+	struct buf *x = surf_buf(D.isurf, D.ibufs, w, h, &c);
 	if (!x) { D.idirty = true; return; }
-	struct canvas c = { x->px, w, h };
-	memset(c.px, 0, (size_t)w * h * 4);
+	memset(x->px, 0, x->size);
 	for (int i = 0; i < D.n; i++) draw_item(&c, i, 0, 0);
-	wl_surface_attach(D.isurf, x->wl, 0, 0);
-	wl_surface_damage_buffer(D.isurf, 0, 0, w, h);
+	hidpi_attach(D.isurf, x->wl, w, h);
 	/* the input region stays the parent's: clicks between icons hit the desktop */
 	struct wl_region *empty = wl_compositor_create_region(b.comp);
 	wl_surface_set_input_region(D.isurf, empty);
@@ -445,26 +446,7 @@ static void item_path(int i, char *out, size_t n) { snprintf(out, n, "%s/%s", D.
 
 static void exec_desktop(struct ditem *it) {
 	if (it->url) { char *argv[] = { "xdg-open", it->url, NULL }; spawn(argv, NULL); return; }
-	/* field codes out (%f %u %i %c %k ...), %% -> % */
-	size_t n = strlen(it->exec);
-	char *cmd = malloc(n + 1), *o = cmd;
-	if (!cmd) return;
-	for (const char *p = it->exec; *p; p++) {
-		if (*p == '%' && p[1]) { if (p[1] == '%') *o++ = '%'; p++; continue; }
-		*o++ = *p;
-	}
-	*o = 0;
-	const char *home = getenv("HOME");
-	if (it->terminal) {
-		const char *term = getenv("TERMINAL");
-		if (!term) term = "foot";
-		char *argv[] = { (char *)term, "-e", "/bin/sh", "-c", cmd, NULL };
-		spawn(argv, home);
-	} else {
-		char *argv[] = { "/bin/sh", "-c", cmd, NULL };
-		spawn(argv, home);
-	}
-	free(cmd);
+	app_launch(&(struct app){ .exec = it->exec, .terminal = it->terminal }, NULL);
 }
 
 static void open_item(int i) {
@@ -664,14 +646,16 @@ static int mitem_at(double x, double y) {
 	return -1;
 }
 
+static void mdraw(void);
+static void rescale(void *d) { mdraw(); }
 static void mdraw(void) {
 	if (!D.msurf || !D.mconfigured) return;
 	if (mframe_pending) { mdirty = true; return; }
-	struct buf *x = shm_buf(D.mbufs, D.mw, D.mh);
+	struct canvas c;
+	struct buf *x = surf_buf(D.msurf, D.mbufs, D.mw, D.mh, &c);
 	if (!x) { mdirty = true; return; }
-	struct canvas c = { x->px, D.mw, D.mh };
 	const struct xde_theme *th = &b.theme;
-	memset(c.px, 0, (size_t)D.mw * D.mh * 4);
+	memset(x->px, 0, x->size);
 	paint_rrect(&c, 0, 0, D.mw, D.mh, 8, th->menu_border);
 	paint_rrect(&c, 1, 1, D.mw - 2, D.mh - 2, 7, th->menu_bg);
 	int asc = D.font ? D.font->ascent : 10;
@@ -685,8 +669,7 @@ static void mdraw(void) {
 		if (D.mi[i].icon) icon_draw_any(&c, 14, y + (MROW - 16) / 2, 16, D.mi[i].icon);
 		paint_text(&c, D.font, D.mi[i].label, 42, y + MROW / 2 + asc / 2 - 1, D.mw - 12, th->bar_fg);
 	}
-	wl_surface_attach(D.msurf, x->wl, 0, 0);
-	wl_surface_damage_buffer(D.msurf, 0, 0, D.mw, D.mh);
+	hidpi_attach(D.msurf, x->wl, D.mw, D.mh);
 	struct wl_callback *cb = wl_surface_frame(D.msurf);
 	wl_callback_add_listener(cb, &mframe_listener, NULL);
 	mframe_pending = true;
@@ -714,6 +697,7 @@ static void menu_close_ctx(void) {
 	if (b.ptr_surf == D.msurf) b.ptr_surf = NULL;
 	if (D.psurf == D.msurf) D.psurf = NULL;
 	zwlr_layer_surface_v1_destroy(D.mls);
+	hidpi_del(D.msurf);
 	wl_surface_destroy(D.msurf);
 	D.msurf = NULL;
 	D.mls = NULL;
@@ -762,6 +746,7 @@ static void menu_open_ctx(struct dout *o, double x, double y, bool on_item) {
 	D.mout = o;
 	D.mx = mx; D.my = my;
 	D.msurf = wl_compositor_create_surface(b.comp);
+	hidpi_add(D.msurf, rescale, NULL);
 	D.mls = zwlr_layer_shell_v1_get_layer_surface(b.ls, D.msurf, o->out, ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-desktop-menu");
 	zwlr_layer_surface_v1_add_listener(D.mls, &mls_listener, NULL);
 	zwlr_layer_surface_v1_set_size(D.mls, D.mw, D.mh);
@@ -793,10 +778,9 @@ static void run_menu(int id) {
 	case M_DISPLAY: settings("display"); break;
 	case M_PERSO: settings("personalization"); break;
 	case M_TERMINAL: {
-		const char *term = getenv("TERMINAL");
-		if (!term) term = "foot";
-		char *argv[] = { (char *)term, NULL };
-		spawn(argv, D.dir);
+		char term[256];
+		app_terminal(term, sizeof(term));
+		app_shell(term, false, D.dir);
 		break;
 	}
 	}
@@ -839,7 +823,7 @@ static struct wl_buffer *pixel_buffer(uint32_t argb) {
 static void pick_main(void) {
 	if (D.main && D.main->surf) return;
 	if (D.isub) { wl_subsurface_destroy(D.isub); D.isub = NULL; }
-	if (D.isurf) { wl_surface_destroy(D.isurf); D.isurf = NULL; }
+	if (D.isurf) { hidpi_del(D.isurf); wl_surface_destroy(D.isurf); D.isurf = NULL; }
 	if (D.bvp) { wp_viewport_destroy(D.bvp); D.bvp = NULL; }
 	if (D.bsub) { wl_subsurface_destroy(D.bsub); D.bsub = NULL; }
 	if (D.bsurf) { wl_surface_destroy(D.bsurf); D.bsurf = NULL; }
@@ -850,6 +834,7 @@ static void pick_main(void) {
 	for (int i = 0; i < D.nout; i++) if (D.outs[i].surf) { D.main = &D.outs[i]; break; }
 	if (!D.main || !b.subcomp) return;
 	D.isurf = wl_compositor_create_surface(b.comp);
+	hidpi_add(D.isurf, irescale, NULL);
 	D.isub = wl_subcompositor_get_subsurface(b.subcomp, D.isurf, D.main->surf);
 	wl_subsurface_set_position(D.isub, 0, 0);
 	wl_subsurface_set_desync(D.isub);
@@ -881,7 +866,7 @@ static void dout_destroy(struct dout *o) {
 	bool was_main = o == D.main;
 	if (was_main) {
 		if (D.isub) { wl_subsurface_destroy(D.isub); D.isub = NULL; }
-		if (D.isurf) { wl_surface_destroy(D.isurf); D.isurf = NULL; }
+		if (D.isurf) { hidpi_del(D.isurf); wl_surface_destroy(D.isurf); D.isurf = NULL; }
 		if (D.bvp) { wp_viewport_destroy(D.bvp); D.bvp = NULL; }
 		if (D.bsub) { wl_subsurface_destroy(D.bsub); D.bsub = NULL; }
 		if (D.bsurf) { wl_surface_destroy(D.bsurf); D.bsurf = NULL; }
@@ -894,7 +879,7 @@ static void dout_destroy(struct dout *o) {
 	if (o->vp) wp_viewport_destroy(o->vp);
 	zwlr_layer_surface_v1_destroy(o->ls);
 	wl_surface_destroy(o->surf);
-	if (o->out) wl_output_release(o->out);
+	if (o->out) { wins_forget_output(o->out); wl_output_release(o->out); }
 	memset(o, 0, sizeof(*o));
 	if (was_main) { D.main = NULL; pick_main(); }
 }

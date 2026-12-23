@@ -6,7 +6,7 @@
 
 #define WIDTH 352
 #define HEIGHT 368
-#define ROW 34
+#define ROW 30
 #define HISTORY_MAX 24
 #define PAGE 4
 
@@ -132,7 +132,7 @@ static void notifications(struct canvas *c) {
 }
 
 static void preferences(struct canvas *c) {
-	static const char *names[] = { "Start", "Windows", "System tray", "Bluetooth",
+	static const char *names[] = { "Start", "Windows", "Desktops", "System tray", "Bluetooth",
 		"Network", "Sound", "Date and time", "Notifications" };
 	bool icons = p.kind == ICONS;
 	label(c, icons ? "Tray icons" : "Taskbar", 18, 28, 190, true);
@@ -165,12 +165,13 @@ static void done(void *data, struct wl_callback *cb, uint32_t time) {
 }
 static const struct wl_callback_listener frame_listener = { .done = done };
 
+static void rescale(void *d) { panel_redraw(); }
 void panel_redraw(void) {
 	if (!p.ready) return;
 	if (p.frame) { p.dirty = true; return; }
-	struct buf *buf = shm_buf(p.bufs, WIDTH, HEIGHT);
+	struct canvas c;
+	struct buf *buf = surf_buf(p.surf, p.bufs, WIDTH, HEIGHT, &c);
 	if (!buf) return;
-	struct canvas c = { buf->px, WIDTH, HEIGHT };
 	memset(buf->px, 0, buf->size);
 	paint_rrect(&c, 0, 0, WIDTH, HEIGHT, 10, b.theme.menu_border);
 	paint_rrect(&c, 1, 1, WIDTH - 2, HEIGHT - 2, 9, b.theme.menu_bg);
@@ -178,8 +179,7 @@ void panel_redraw(void) {
 	if (p.kind == CALENDAR) calendar(&c);
 	else if (p.kind == HISTORY) notifications(&c);
 	else preferences(&c);
-	wl_surface_attach(p.surf, buf->wl, 0, 0);
-	wl_surface_damage_buffer(p.surf, 0, 0, WIDTH, HEIGHT);
+	hidpi_attach(p.surf, buf->wl, WIDTH, HEIGHT);
 	p.frame = wl_surface_frame(p.surf);
 	wl_callback_add_listener(p.frame, &frame_listener, NULL);
 	wl_surface_commit(p.surf);
@@ -202,6 +202,7 @@ void panel_close(void) {
 	if (b.kb_surf == p.surf) b.kb_surf = NULL;
 	if (p.frame) wl_callback_destroy(p.frame);
 	zwlr_layer_surface_v1_destroy(p.ls);
+	hidpi_del(p.surf);
 	wl_surface_destroy(p.surf);
 	shm_bufs_free(p.bufs);
 	memset(&p, 0, sizeof(p));
@@ -219,6 +220,7 @@ void panel_toggle(int kind) {
 	p.kind = kind;
 	if (kind == HISTORY) { unread = false; notify_center(true); }
 	p.surf = wl_compositor_create_surface(b.comp);
+	hidpi_add(p.surf, rescale, NULL);
 	const char *name = kind == CALENDAR ? "xde-calendar" : kind == HISTORY ? "xde-center" : "xde-customize";
 	p.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, p.surf, b.active_output,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, name);

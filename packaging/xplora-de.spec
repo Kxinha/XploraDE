@@ -26,6 +26,7 @@ Recommends:     xwayland
 Recommends:     papirus-icon-theme
 Recommends:     xdg-desktop-portal
 Recommends:     foot
+Recommends:     polkit
 Suggests:       greetd
 Suggests:       wl-clipboard
 Suggests:       NetworkManager
@@ -68,6 +69,7 @@ fi
 /usr/lib/xplora-de
 /usr/share/xplora-de
 /usr/share/applications/xde-settings.desktop
+/usr/share/applications/xplorade-mimeapps.list
 /usr/share/wayland-sessions/xplora-de.desktop
 /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.xde.service
 /usr/share/xdg-desktop-portal/portals/xde.portal

@@ -9,7 +9,16 @@
 #include <pixman.h>
 #include <fcft/fcft.h>
 
-struct canvas { uint32_t *px; int w, h; };
+/* w x h are the units everybody draws in. On a scaled screen s is the scale
+ * and pw x ph the real pixels behind px; s = 0 means 1:1 (pw, ph unused). */
+struct canvas { uint32_t *px; int w, h; float s; int pw, ph; };
+static inline float paint_s(const struct canvas *c) { return c->s > 0 ? c->s : 1; }
+static inline int paint_pw(const struct canvas *c) { return c->s > 0 ? c->pw : c->w; }
+static inline int paint_ph(const struct canvas *c) { return c->s > 0 ? c->ph : c->h; }
+/* units to real pixels */
+static inline int paint_at(const struct canvas *c, float v) {
+	return c->s > 0 ? (int)(v * c->s + (v < 0 ? -0.5f : 0.5f)) : (int)v;
+}
 
 static inline uint32_t premul(uint32_t c, float cov) {
 	float a = ((c >> 24) & 0xff) / 255.0f * cov;
@@ -38,6 +47,8 @@ static inline uint32_t scale(uint32_t p, float k) {
 }
 
 void paint_fill(struct canvas *c, int x, int y, int w, int h, uint32_t color);
+/* small filled disc, soft edge */
+void paint_dot(struct canvas *c, float cx, float cy, float r, uint32_t color);
 void paint_line(struct canvas *c, float x0, float y0, float x1, float y1,
 	float width, uint32_t color);
 float paint_rr_cov(int i, int j, float x0, float y0, float x1, float r);
@@ -48,6 +59,10 @@ uint32_t *paint_utf8_to_32(const char *s, size_t *len);
 int paint_text(struct canvas *c, struct fcft_font *font, const char *s,
 	int x, int baseline, int max_x, uint32_t color);
 int paint_text_width(struct fcft_font *font, const char *s);
+/* Premultiplied sw x sh picture into a w x h box, smooth when the size differs. */
+void paint_image(struct canvas *c, int x, int y, int w, int h, const uint32_t *src, int sw, int sh);
+/* pixelsize= in attrs is in units; scaled screens get their own size of it */
 struct fcft_font *paint_font(const char *datadir, const char *attrs);
+void paint_font_free(struct fcft_font *f);
 
 #endif

@@ -12,7 +12,9 @@ f(){ IFS=$'\t' read _ _ X Y W H _ _ MAX _ <<<"$(win $1)"; }
 ctl cursor 400 300; foot -T A -w 500x300 sleep 60 & wait_win A
 ctl cursor 1680 300; foot -T B -w 400x250 sleep 60 & wait_win B
 f A; check "A opens on monitor 1 ($X)" "[ $X -lt 1280 ]"
-f B; check "B opens on monitor 2 under the cursor ($X)" "[ $X -ge 1280 ]"
+f B; check "B opens on the main monitor even with the mouse on the other ($X)" "[ $X -lt 1280 ]"
+carry B 1880 300
+f B; check "B dragged to monitor 2 ($X)" "[ $X -ge 1280 ]"
 BP=$(pgrep -x xde-bar)
 check "one bar process for both monitors" "[ $(pgrep -cx xde-bar) = 1 ]"
 # maximize B on monitor 2

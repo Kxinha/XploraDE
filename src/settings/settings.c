@@ -31,8 +31,10 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include <sys/timerfd.h>
 #include "../common/paint.h"
+#include "../common/hidpi.h"
 #include "../common/themefile.h"
 #include "../common/image.h"
+#include "ui.h"
 #include "../bar/audio.h"
 #include "../bar/net.h"
 #include "../bar/bt.h"
@@ -41,18 +43,18 @@
 #define XDE_DATADIR "/usr/share/xplora-de"
 #endif
 
-enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, P_KEYBOARD, P_MOUSE, P_CLIP, P_ACCOUNT, NPAGES };
+enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, P_KEYBOARD, P_MOUSE, P_CLIP, P_DEFAULTS, P_STARTUP, P_POWER, P_ACCOUNT, NPAGES };
 static const char *page_names[NPAGES] = {
 	"System", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar", "Keyboard",
-	"Mouse & touchpad", "Clipboard", "Accounts" };
+	"Mouse & touchpad", "Clipboard", "Default apps", "Startup apps", "Power & lock", "Accounts" };
 static const char *page_titles[NPAGES] = {
 	"Display", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar", "Keyboard",
-	"Mouse & touchpad", "Clipboard", "Your info" };
+	"Mouse & touchpad", "Clipboard", "Default apps", "Startup apps", "Power & lock", "Your info" };
 static const char *page_keys[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound", "taskbar",
-	"keyboard", "mouse", "clipboard", "accounts" };
+	"keyboard", "mouse", "clipboard", "defaults", "startup", "power", "accounts" };
 
 #define NAV_W 288
-#define MAXHIT 256
+#define MAXHIT 512
 #define MAXHEAD 8
 #define MAXMODE 48
 #define MAXTHUMB 9
@@ -340,6 +342,27 @@ static void glyph(struct canvas *c, int page, float x, float y, uint32_t col) {
 		paint_fill(c, (int)x + 5, (int)y + 8, 6, 1, premul(col, 1));
 		paint_fill(c, (int)x + 5, (int)y + 11, 4, 1, premul(col, 1));
 		break;
+	case P_DEFAULTS: /* four tiles, one picked */
+		for (int k = 0; k < 4; k++) {
+			float tx = x + (k & 1) * 9, ty = y + 1 + (k >> 1) * 8;
+			paint_rrect(c, tx, ty, 7, 6, 1.5f, col);
+			if (k) paint_rrect(c, tx + 1.2f, ty + 1.2f, 4.6f, 3.6f, 0.6f, S.theme.menu_bg);
+		}
+		break;
+	case P_STARTUP: /* arrow up from a base */
+		paint_line(c, x + 8, y + 1, x + 8, y + 11, 1.4f, col);
+		paint_line(c, x + 8, y + 1, x + 4, y + 5, 1.4f, col);
+		paint_line(c, x + 8, y + 1, x + 12, y + 5, 1.4f, col);
+		paint_line(c, x + 2, y + 15, x + 14, y + 15, 1.4f, col);
+		break;
+	case P_POWER: /* ring with a gap and a bar */
+		for (int s = 0; s < 12; s++) {
+			float a0 = -0.95f + s * 5.04f / 12, a1 = a0 + 5.04f / 12;
+			paint_line(c, x + 8 + 6.5f * cosf(a0), y + 9 + 6.5f * sinf(a0), x + 8 + 6.5f * cosf(a1),
+				y + 9 + 6.5f * sinf(a1), 1.4f, col);
+		}
+		paint_line(c, x + 8, y, x + 8, y + 7, 1.4f, col);
+		break;
 	case P_ACCOUNT: /* person: head + shoulders */
 		paint_rrect(c, x + 4.5f, y, 7, 7, 3.5f, col);
 		paint_rrect(c, x + 1, y + 9, 14, 7, 4, col);
@@ -482,11 +505,7 @@ static int page_perso(struct canvas *c, int x0, int y, int cw) {
 			int lw = paint_text_width(S.font, l);
 			text(c, S.font, l, tx + (TH_W - lw) / 2, ty + TH_H / 2, tx + TH_W, t->bar_fg);
 		} else {
-			pixman_image_t *si = pixman_image_create_bits(PIXMAN_a8r8g8b8, TH_W, TH_H, th->px, TH_W * 4);
-			pixman_image_t *di = pixman_image_create_bits(PIXMAN_a8r8g8b8, c->w, c->h, c->px, c->w * 4);
-			pixman_image_composite32(PIXMAN_OP_SRC, si, NULL, di, 0, 0, 0, 0, tx, ty, TH_W, TH_H);
-			pixman_image_unref(si);
-			pixman_image_unref(di);
+			paint_image(c, tx, ty, TH_W, TH_H, th->px, TH_W, TH_H);
 		}
 		hit(tx, ty, TH_W, TH_H, id);
 	}
@@ -737,7 +756,7 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 	y += rh * 3 + 16;
 	button(c, x0 + cw - 120, y, 120, "Apply", true, H_APPLY);
 	if (S.status[0]) text(c, S.font, S.status, x0 + 4, y + 16, x0 + cw - 140, t->bar_fg2);
-	return y + 32;
+	return night_card(c, x0, y + 60, cw);
 }
 
 /* output-management listeners */
@@ -1246,6 +1265,24 @@ static int page_sound(struct canvas *c, int x0, int y, int cw) {
 	return sound_more(c, x0, y + 64 + n * 64, cw);
 }
 
+/* ---------- what pages.c draws with ---------- */
+
+const struct ui *ui(void) {
+	static struct ui u;
+	u = (struct ui){ &S.theme, S.font, S.font_semi, S.font_small, S.conf, S.hover, S.h };
+	return &u;
+}
+int ui_text(struct canvas *c, struct fcft_font *f, const char *s, int x, int cy, int maxx, uint32_t col) { return text(c, f, s, x, cy, maxx, col); }
+void ui_hit(int x, int y, int w, int h, int id) { hit(x, y, w, h, id); }
+void ui_card(struct canvas *c, int x, int y, int w, int h) { card(c, x, y, w, h); }
+void ui_button(struct canvas *c, int x, int y, int w, const char *label, bool primary, int id) { button(c, x, y, w, label, primary, id); }
+void ui_radio(struct canvas *c, float cx, float cy, bool on) { radio(c, cx, cy, on); }
+void ui_toggle(struct canvas *c, int x, int y, bool on, int id) {
+	toggle(c, x, y, on, S.hover == id);
+	hit(x - 4, y - 4, 48, 28, id);
+}
+void ui_sep(struct canvas *c, int x0, int y, int cw) { paint_fill(c, x0 + 1, y, cw - 2, 1, premul(S.theme.menu_field_border, 1)); }
+
 /* ---------- frame ---------- */
 
 static void frame_done(void *d, struct wl_callback *cb, uint32_t t);
@@ -1254,9 +1291,10 @@ static const struct wl_callback_listener frame_l = { .done = frame_done };
 static void draw(void) {
 	if (!S.configured) return;
 	if (S.frame_pending) { S.dirty = true; return; }
-	struct buf *x = get_buf(S.w, S.h);
+	struct canvas c = hidpi_canvas(S.surf, S.w, S.h);
+	struct buf *x = get_buf(c.pw, c.ph);
 	if (!x) { S.dirty = true; return; }
-	struct canvas c = { x->px, S.w, S.h };
+	c.px = x->px;
 	const struct xde_theme *t = &S.theme;
 	S.nhits = 0;
 	paint_fill(&c, 0, 0, S.w, S.h, premul(t->menu_bg | 0xff000000, 1));
@@ -1270,14 +1308,15 @@ static void draw(void) {
 	text(&c, S.font_semi, user ? user : "User", 90, 64, NAV_W - 8, t->bar_fg);
 	text(&c, S.font_small, "Local account", 90, 84, NAV_W - 8, t->bar_fg2);
 	hit(12, 40, NAV_W - 24, 64, H_USER_CARD);
+	int step = (S.h - 132) / NPAGES < 40 ? (S.h - 132) / NPAGES : 40; /* low windows: closer rows */
 	for (int p = 0; p < NPAGES; p++) {
-		int y = 124 + p * 40;
+		int y = 124 + p * step;
 		bool sel = p == S.page;
-		if (sel || S.hover == H_NAV + p) paint_rrect(&c, 12, y + 2, NAV_W - 24, 36, 4, t->menu_sel);
-		if (sel) paint_rrect(&c, 12, y + 11, 3, 18, 1.5f, t->accent);
-		glyph(&c, p, 28, y + 12, t->bar_fg);
-		text(&c, S.font, page_names[p], 56, y + 20, NAV_W - 16, t->bar_fg);
-		hit(12, y + 2, NAV_W - 24, 36, H_NAV + p);
+		if (sel || S.hover == H_NAV + p) paint_rrect(&c, 12, y + 2, NAV_W - 24, step - 4, 4, t->menu_sel);
+		if (sel) paint_rrect(&c, 12, y + step / 2 - 9, 3, 18, 1.5f, t->accent);
+		glyph(&c, p, 28, y + step / 2 - 8, t->bar_fg);
+		text(&c, S.font, page_names[p], 56, y + step / 2, NAV_W - 16, t->bar_fg);
+		hit(12, y + 2, NAV_W - 24, step - 4, H_NAV + p);
 	}
 	/* content */
 	int x0 = NAV_W + 12, cw = S.w - x0 - 40;
@@ -1293,6 +1332,9 @@ static void draw(void) {
 	case P_KEYBOARD: y = page_keyboard(&c, x0, y, cw); break;
 	case P_MOUSE: y = page_mouse(&c, x0, y, cw); break;
 	case P_CLIP: y = page_clip(&c, x0, y, cw); break;
+	case P_DEFAULTS: y = page_defaults(&c, x0, y, cw); break;
+	case P_STARTUP: y = page_startup(&c, x0, y, cw); break;
+	case P_POWER: y = page_power(&c, x0, y, cw); break;
 	case P_ACCOUNT: y = page_account(&c, x0, y, cw); break;
 	}
 	S.content_h = y + S.scroll;
@@ -1311,8 +1353,7 @@ static void draw(void) {
 	paint_fill(&c, NAV_W, 0, S.w - NAV_W, 84, premul(t->menu_bg | 0xff000000, 1));
 	text(&c, S.font_title, page_titles[S.page], x0, 52, x0 + cw, t->bar_fg);
 	hit(NAV_W, 0, S.w - NAV_W, 84, -1);
-	wl_surface_attach(S.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(S.surf, 0, 0, S.w, S.h);
+	hidpi_attach(S.surf, x->wl, S.w, S.h);
 	struct wl_callback *cb = wl_surface_frame(S.surf);
 	wl_callback_add_listener(cb, &frame_l, NULL);
 	S.frame_pending = true;
@@ -1326,6 +1367,7 @@ static void frame_done(void *d, struct wl_callback *cb, uint32_t t) {
 	if (S.dirty) draw();
 }
 static void redraw(void) { S.dirty = true; if (!S.frame_pending) draw(); }
+static void rescale(void *d) { redraw(); }
 
 /* module callbacks */
 void audio_changed(void) { redraw(); }
@@ -1349,6 +1391,7 @@ static void set_page(int p) {
 	if (p == S.page) return;
 	if (S.page == P_BT) bt_scan(false);
 	S.page = p;
+	pages_leave();
 	S.scroll = 0;
 	S.field = -1;
 	S.ip_edit = S.sc_adding = false;
@@ -1664,6 +1707,7 @@ static int page_taskbar(struct canvas *c, int x0, int y, int cw) {
 	sep(c, x0, ry, cw);
 	ry = toggle_row(c, x0, ry, cw, "Lock the taskbar", "Pinned apps can not be dragged to a new place", bar_int("locked", 0), H_TB_LOCK);
 	y = ry + 32;
+	y = desks_card(c, x0, y - 20, cw) + 32;
 	text(c, S.font_semi, "Pinned apps", x0 + 4, y, x0 + cw, t->bar_fg);
 	y += 16;
 	char ids[24][160];
@@ -1743,7 +1787,8 @@ static const char *builtin_sc[][2] = {
 	{ "Super", "Open Start" }, { "Print", "Screenshot of an area (Flameshot style)" },
 	{ "Shift+Print", "Screenshot of every screen" }, { "Super+Shift+S", "Screenshot of an area" },
 	{ "Super+E", "File explorer" }, { "Super+D", "Show desktop" }, { "Super+L", "Lock" },
-	{ "Super+Arrows", "Snap, maximize, restore" }, { "Alt+Tab", "Switch windows" }, { "Alt+F4", "Close window" },
+	{ "Super+Arrows", "Snap, maximize, restore" }, { "Super+Ctrl+Left / Right", "Previous or next desktop" },
+	{ "Super+Ctrl+1 to 9", "Go to that desktop" }, { "Super+Ctrl+Shift+...", "The same, taking the window along" }, { "Alt+Tab", "Switch windows" }, { "Alt+F4", "Close window" },
 };
 static int page_keyboard(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
@@ -2280,23 +2325,21 @@ static void avatar(struct canvas *c, int cx, int cy, int r, uint32_t bg) {
 		text(c, f, ini, cx - iw / 2, cy + (r >= 28 ? 0 : 0), cx + r, on_accent());
 		return;
 	}
+	int W = paint_pw(c), H = paint_ph(c);
+	cx = paint_at(c, cx); cy = paint_at(c, cy); r = paint_at(c, r);
 	for (int y = -r; y <= r; y++)
 		for (int x = -r; x <= r; x++) {
 			float d = r - sqrtf((float)(x * x + y * y));
 			if (d <= -1) continue;
 			int px = cx + x, py = cy + y;
-			if (px < 0 || py < 0 || px >= c->w || py >= c->h) continue;
+			if (px < 0 || py < 0 || px >= W || py >= H) continue;
 			int fx = (x + r) * FACE_PX / (2 * r + 1), fy = (y + r) * FACE_PX / (2 * r + 1);
-			uint32_t *p = &c->px[(size_t)py * c->w + px];
+			uint32_t *p = &c->px[(size_t)py * W + px];
 			*p = over(premul(S.face[fy * FACE_PX + fx] | 0xff000000, d >= 0 ? 1 : 1 + d), *p);
 		}
 }
 static void draw_thumb(struct canvas *c, int tx, int ty, const uint32_t *px) {
-	pixman_image_t *si = pixman_image_create_bits(PIXMAN_a8r8g8b8, TH_W, TH_H, (uint32_t *)px, TH_W * 4);
-	pixman_image_t *di = pixman_image_create_bits(PIXMAN_a8r8g8b8, c->w, c->h, c->px, c->w * 4);
-	pixman_image_composite32(PIXMAN_OP_SRC, si, NULL, di, 0, 0, 0, 0, tx, ty, TH_W, TH_H);
-	pixman_image_unref(si);
-	pixman_image_unref(di);
+	paint_image(c, tx, ty, TH_W, TH_H, px, TH_W, TH_H);
 }
 /* a labelled solid tile in a thumbnail grid */
 static void label_tile(struct canvas *c, int tx, int ty, const char *l, uint32_t bg) {
@@ -2607,6 +2650,7 @@ static void click(int id) {
 	else if (id >= H_TB_HIDE && id <= H_TB_LOCK) taskbar_click2(id);
 	else if (id >= H_PIN_UP && id < H_PIN_DEL + 30) pins_click(id); else if (id >= H_SCALE && id < H_SCALE + 5 && S.nheads) S.heads[S.sel_head].sel_scale = scales[id - H_SCALE];
 	else if (id == H_ENABLE && S.nheads) S.heads[S.sel_head].sel_enabled ^= 1;
+	else if (id >= H_PAGES) pages_click(id);
 	else if (id == H_APPLY) display_apply();
 	else if (id == H_IDENTIFY) identify_show();
 	else if (id == H_BT_SWITCH) bt_set_powered(!bt_powered());
@@ -2632,6 +2676,12 @@ static void click(int id) {
 	}
 	redraw();
 }
+
+int ui_toggle_row(struct canvas *c, int x0, int y, int cw, const char *label, const char *sub, bool on, int id) { return toggle_row(c, x0, y, cw, label, sub, on, id); }
+int ui_stepper(struct canvas *c, int x0, int y, int cw, const char *label, const char *sub, const char *val, int id) { return stepper(c, x0, y, cw, label, sub, val, id); }
+int ui_choice_row(struct canvas *c, int x0, int y, int cw, const char *label, const char *sub,
+		const char **opts, int n, int cur, int id0) { return choice_row(c, x0, y, cw, label, sub, opts, n, cur, id0); }
+int ui_conf_int(const char *key, int def) { return conf_int(key, def); }
 
 /* ---------- wayland plumbing ---------- */
 
@@ -2787,6 +2837,7 @@ static const struct xdg_toplevel_listener tl_l = {
 	.configure = tl_configure, .close = tl_close, .configure_bounds = tl_bounds, .wm_capabilities = tl_caps };
 
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+	hidpi_global(r, name, iface);
 	if (!strcmp(iface, wl_compositor_interface.name)) S.comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
 	else if (!strcmp(iface, wl_shm_interface.name)) S.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
 	else if (!strcmp(iface, wl_seat_interface.name)) {
@@ -2859,6 +2910,7 @@ int main(int argc, char **argv) {
 	wl_display_roundtrip(S.dpy); /* output heads */
 
 	S.surf = wl_compositor_create_surface(S.comp);
+	hidpi_add(S.surf, rescale, NULL);
 	S.xs = xdg_wm_base_get_xdg_surface(S.wm, S.surf);
 	xdg_surface_add_listener(S.xs, &xs_l, NULL);
 	S.tl = xdg_surface_get_toplevel(S.xs);

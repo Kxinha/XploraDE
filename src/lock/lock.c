@@ -32,6 +32,7 @@
 #include "../common/paint.h"
 #include "../common/themefile.h"
 #include "../common/image.h"
+#include "../common/hidpi.h"
 #include <pixman.h>
 
 #ifndef XDE_DATADIR
@@ -454,17 +455,19 @@ static void paint_bg(struct out *o, struct canvas *c, int x0, int y0, int x1, in
 	float ar = ((a >> 16) & 0xff) / 255.0f, ag = ((a >> 8) & 0xff) / 255.0f, ab = (a & 0xff) / 255.0f;
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
-	if (x1 > c->w) x1 = c->w;
-	if (y1 > c->h) y1 = c->h;
-	if (L.img && (!o->bg || o->bgw != c->w || o->bgh != c->h || o->bggen != L.gen)) {
+	int W = paint_pw(c), H = paint_ph(c);
+	x0 = paint_at(c, x0); y0 = paint_at(c, y0); x1 = paint_at(c, x1); y1 = paint_at(c, y1);
+	if (x1 > W) x1 = W;
+	if (y1 > H) y1 = H;
+	if (L.img && (!o->bg || o->bgw != W || o->bgh != H || o->bggen != L.gen)) {
 		free(o->bg);
-		o->bg = scale_cover(L.img, L.iw, L.ih, c->w, c->h);
-		o->bgw = c->w; o->bgh = c->h; o->bggen = L.gen;
+		o->bg = scale_cover(L.img, L.iw, L.ih, W, H);
+		o->bgw = W; o->bgh = H; o->bggen = L.gen;
 	}
 	if (L.img && o->bg) {
 		for (int y = y0; y < y1; y++) {
-			const uint32_t *s = o->bg + (size_t)y * c->w;
-			uint32_t *row = c->px + (size_t)y * c->w;
+			const uint32_t *s = o->bg + (size_t)y * W;
+			uint32_t *row = c->px + (size_t)y * W;
 			for (int x = x0; x < x1; x++) {
 				uint32_t p = s[x];
 				/* 62.5% behind the card, 87.5% under the clock: shifts only, no overflow */
@@ -475,10 +478,10 @@ static void paint_bg(struct out *o, struct canvas *c, int x0, int y0, int x1, in
 		return;
 	}
 	for (int y = y0; y < y1; y++) {
-		float k = 0.30f - 0.24f * y / (float)c->h;
+		float k = 0.30f - 0.24f * y / (float)H;
 		uint32_t px = 0xff000000 | (uint32_t)(ar * k * 255 + 6) << 16 |
 			(uint32_t)(ag * k * 255 + 8) << 8 | (uint32_t)(ab * k * 255 + 14);
-		uint32_t *row = c->px + (size_t)y * c->w;
+		uint32_t *row = c->px + (size_t)y * W;
 		for (int x = x0; x < x1; x++) row[x] = px;
 	}
 }
@@ -486,13 +489,14 @@ static void paint_bg(struct out *o, struct canvas *c, int x0, int y0, int x1, in
 /* round avatar: the picture when there is one, else the initial on a grey disc */
 static void draw_avatar(struct canvas *c, int cx, int cy, int r, const uint32_t *face,
 		const char *name, struct fcft_font *f, int base) {
-	int w = c->w;
+	int w = paint_pw(c), h = paint_ph(c), ucx = cx;
+	cx = paint_at(c, cx); cy = paint_at(c, cy); r = paint_at(c, r);
 	for (int y = -r; y <= r; y++)
 		for (int x = -r; x <= r; x++) {
 			float d = r - sqrtf((float)(x * x + y * y));
 			if (d <= -1) continue;
 			int px = cx + x, py = cy + y;
-			if (px < 0 || py < 0 || px >= w || py >= c->h) continue;
+			if (px < 0 || py < 0 || px >= w || py >= h) continue;
 			float cov = d >= 0 ? 1 : 1 + d;
 			uint32_t col = 0xffd0d4dc;
 			if (face) {
@@ -504,7 +508,7 @@ static void draw_avatar(struct canvas *c, int cx, int cy, int r, const uint32_t 
 		}
 	if (face) return;
 	char ini[2] = { (char)(name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0]), 0 };
-	text_c(c, f, ini, cx, base, 0xff3a4250);
+	text_c(c, f, ini, ucx, base, 0xff3a4250);
 }
 
 /* password field position (without the shake offset) */
@@ -533,7 +537,7 @@ static int shake_dx(void) {
 static void draw_field(struct canvas *c, struct out *o) {
 	uint32_t a = L.theme.accent;
 	struct box f = field_box(o);
-	int bw = f.w, bh = f.h, bx = f.x + shake_dx(), by = f.y, w = c->w;
+	int bw = f.w, bh = f.h, bx = f.x + shake_dx(), by = f.y;
 	/* Win11 field: brighter edge and accent underline while focused */
 	paint_rrect(c, bx - 1, by - 1, bw + 2, bh + 2, 5, premul(0x80ffffff, 1));
 	paint_rrect(c, bx, by, bw, bh, 4, premul(0xe0202430, 1));
@@ -556,13 +560,7 @@ static void draw_field(struct canvas *c, struct out *o) {
 		int show = n < fit ? n : fit;
 		for (int i = 0; i < show; i++) {
 			int dx = tx + 4 + i * 11, dy = by + bh / 2;
-			for (int y = -3; y <= 3; y++)
-				for (int x = -3; x <= 3; x++) {
-					float d = 3.4f - sqrtf((float)(x * x + y * y));
-					if (d <= -1) continue;
-					uint32_t *p = &c->px[(size_t)(dy + y) * w + dx + x];
-					*p = over(premul(0xffffffff, d >= 0 ? 1 : 1 + d), *p);
-				}
+			paint_dot(c, dx, dy, 3.4f, 0xffffffff);
 		}
 		caret_x = tx + 4 + show * 11 - 3;
 	}
@@ -595,15 +593,18 @@ static void draw_field(struct canvas *c, struct out *o) {
 	else if (caps_on()) text_c(c, L.f_txt, "Caps Lock is on", o->w / 2, by + bh + 30, 0xe0ffd27a);
 }
 
+static void draw(struct out *o);
 /* repaint just the field (caret blink, typing, shake): tiny damage, no full redraw */
 static void draw_field_only(struct out *o) {
 	if (!o->ls || !o->w || !o->buf || !L.signin) return;
-	struct canvas c = { o->px, o->w, o->h };
+	struct canvas c = hidpi_canvas(o->surf, o->w, o->h);
+	if ((size_t)c.pw * c.ph * 4 != o->size) { draw(o); return; } /* the scale just changed */
+	c.px = o->px;
 	struct box ar = field_area(o);
 	paint_bg(o, &c, ar.x, ar.y, ar.x + ar.w, ar.y + ar.h);
 	draw_field(&c, o);
 	wl_surface_attach(o->surf, o->buf, 0, 0);
-	wl_surface_damage_buffer(o->surf, ar.x, ar.y, ar.w, ar.h);
+	hidpi_damage(o->surf, ar.x, ar.y, ar.w, ar.h);
 	wl_surface_commit(o->surf);
 }
 static void draw_fields(void) {
@@ -627,20 +628,21 @@ static void anim_arm(void) {
 
 static void draw(struct out *o) {
 	if (!o->ls || !o->w) return;
-	int w = o->w, h = o->h, stride = w * 4;
-	size_t size = (size_t)stride * h;
+	int w = o->w, h = o->h;
+	struct canvas c = hidpi_canvas(o->surf, w, h);
+	size_t size = (size_t)c.pw * c.ph * 4;
 	if (!o->buf || size != o->size) {
 		if (o->buf) { wl_buffer_destroy(o->buf); munmap(o->px, o->size); }
 		int fd = memfd_create("xde-lock", MFD_CLOEXEC);
 		if (fd < 0 || ftruncate(fd, size) < 0) { if (fd >= 0) close(fd); o->buf = NULL; return; }
 		o->px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 		struct wl_shm_pool *pool = wl_shm_create_pool(L.shm, fd, size);
-		o->buf = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
+		o->buf = wl_shm_pool_create_buffer(pool, 0, c.pw, c.ph, c.pw * 4, WL_SHM_FORMAT_XRGB8888);
 		wl_shm_pool_destroy(pool);
 		close(fd);
 		o->size = size;
 	}
-	struct canvas c = { o->px, w, h };
+	c.px = o->px;
 	paint_bg(o, &c, 0, 0, w, h);
 	time_t now = time(NULL);
 	struct tm tm;
@@ -712,14 +714,14 @@ static void draw(struct out *o) {
 		}
 #endif
 	}
-	wl_surface_attach(o->surf, o->buf, 0, 0);
-	wl_surface_damage_buffer(o->surf, 0, 0, w, h);
+	hidpi_attach(o->surf, o->buf, w, h);
 	wl_surface_commit(o->surf);
 }
 
 static void draw_all(void) {
 	for (int i = 0; i < L.nout; i++) draw(&L.outs[i]);
 }
+static void rescale(void *d) { draw_all(); }
 
 /* ---------- lock protocol ---------- */
 static void ls_configure(void *d, struct ext_session_lock_surface_v1 *s, uint32_t serial, uint32_t w, uint32_t h) {
@@ -733,11 +735,21 @@ static const struct ext_session_lock_surface_v1_listener ls_l = { .configure = l
 static void out_surface(struct out *o) {
 	if (!L.lock || o->ls) return;
 	o->surf = wl_compositor_create_surface(L.comp);
+	hidpi_add(o->surf, rescale, NULL);
 	o->ls = ext_session_lock_v1_get_lock_surface(L.lock, o->surf, o->wl);
 	ext_session_lock_surface_v1_add_listener(o->ls, &ls_l, o);
 }
 
-static void lk_locked(void *d, struct ext_session_lock_v1 *l) { L.locked = true; }
+static void lk_locked(void *d, struct ext_session_lock_v1 *l) {
+	L.locked = true;
+	/* every screen is covered: the shell may let the computer sleep now */
+	const char *fd = getenv("XDE_LOCK_READY_FD");
+	if (fd && atoi(fd) > 2) {
+		(void)!write(atoi(fd), "1", 1);
+		close(atoi(fd));
+		unsetenv("XDE_LOCK_READY_FD");
+	}
+}
 static void lk_finished(void *d, struct ext_session_lock_v1 *l) {
 	/* the compositor refused (another locker is active) */
 	fprintf(stderr, "xde-lock: lock refused, another locker is running\n");
@@ -924,6 +936,7 @@ static void seat_name(void *d, struct wl_seat *s, const char *n) {}
 static const struct wl_seat_listener seat_l = { .capabilities = seat_caps, .name = seat_name };
 
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+	hidpi_global(r, name, iface);
 	if (!strcmp(iface, wl_compositor_interface.name)) L.comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
 	else if (!strcmp(iface, wl_shm_interface.name)) L.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
 	else if (!strcmp(iface, ext_session_lock_manager_v1_interface.name))
@@ -944,7 +957,7 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
 		struct out *o = &L.outs[i];
 		if (o->name != name) continue;
 		if (o->ls) ext_session_lock_surface_v1_destroy(o->ls);
-		if (o->surf) wl_surface_destroy(o->surf);
+		if (o->surf) { hidpi_del(o->surf); wl_surface_destroy(o->surf); }
 		if (o->buf) { wl_buffer_destroy(o->buf); munmap(o->px, o->size); }
 		free(o->bg);
 		wl_output_destroy(o->wl);

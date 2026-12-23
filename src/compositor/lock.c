@@ -21,7 +21,7 @@ static void respawn_locker(struct xde_server *server) {
 	const char *cmd = getenv("XDE_LOCKER");
 	if (!cmd || !*cmd) cmd = "xde-lock";
 	if (fork() == 0) {
-		signal(SIGCHLD, SIG_DFL);
+		xde_child_signals();
 		setsid();
 		execl("/bin/sh", "/bin/sh", "-c", cmd, (void *)NULL);
 		_exit(127);
@@ -71,6 +71,7 @@ static void surf_destroy(struct wl_listener *l, void *data) {
 static void new_surface(struct wl_listener *l, void *data) {
 	struct xde_server *server = wl_container_of(l, server, lock_new_surface);
 	struct wlr_session_lock_surface_v1 *ls = data;
+	xde_surface_scale(ls->surface, ls->output);
 	struct lock_surf *s = calloc(1, sizeof(*s));
 	s->server = server;
 	s->ls = ls;
@@ -138,6 +139,7 @@ static void new_lock(struct wl_listener *l, void *data) {
 	wlr_scene_node_set_enabled(&server->lock_cover->node, true);
 	wlr_scene_node_raise_to_top(&server->lock_tree->node);
 	if (server->switching) switcher_hide(server), server->switching = false;
+	xde_drag_cancel(server);
 	wlr_seat_keyboard_notify_clear_focus(server->seat);
 	wlr_seat_pointer_notify_clear_focus(server->seat);
 	server->layer_kb = NULL;

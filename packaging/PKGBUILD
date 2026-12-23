@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc='Lightweight Wayland desktop in the style of Windows 11'
 arch=(x86_64)
 license=(MIT)
-depends=(wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
+depends=(wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo xcb-util-wm
          systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme)
 makedepends=(meson ninja wayland-protocols tllist)
 optdepends=('xdg-desktop-portal: screenshots and screen sharing'
@@ -13,7 +13,8 @@ optdepends=('xdg-desktop-portal: screenshots and screen sharing'
             'bluez: Bluetooth panel'
             'networkmanager: network panel'
             'greetd: Win11 style login screen (xde-greeter)'
-            'xorg-xwayland: X11 apps (Steam, Discord, games)'
+            'xorg-xwayland: bridge for apps that are not on Wayland yet (Steam, games)'
+            'polkit: administrator password window'
             'papirus-icon-theme: Windows like colorful icons (breeze or Adwaita also work)'
             'wl-clipboard: Copy as path on desktop icons'
             'xdg-utils: open desktop files and folders')

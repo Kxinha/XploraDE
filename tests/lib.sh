@@ -21,4 +21,6 @@ ctl(){ echo "$*" > $XDE_CTL; sleep 0.15; }
 dump(){ ctl dump /tmp/state; cat /tmp/state; }
 win(){ dump | awk -F'\t' -v t="$1" '$1=="win"&&$2==t'; }
 wait_win(){ for i in $(seq 60); do [ -n "$(win "$1")" ] && return 0; sleep 0.1; done; return 1; }
+# carry TITLE X Y: Super+drag a window so the grabbed point lands at X,Y (new windows open on the main screen)
+carry(){ local x y; ctl focus "$1"; IFS=$'\t' read _ _ x y _ <<<"$(win "$1")"; ctl alt 1; ctl cursor $((x+150)) $((y+100)); ctl press 0; ctl cursor $2 $3; ctl release 0; ctl alt 0; }
 summary(){ echo "RESULT pass=$PASS fail=$FAIL"; [ $FAIL = 0 ]; }

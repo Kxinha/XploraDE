@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include "shell.h"
 #include "pins.h"
+#include "../common/apps.h"
 
 static struct pin pins[MAXPIN];
 static int npins;
@@ -179,35 +180,9 @@ void pins_move(int from, int to) {
 	draw_bar();
 }
 
-/* same Exec handling as the Start menu: field codes dropped, double fork */
 void pins_launch(int i) {
 	if (i < 0 || i >= npins) return;
-	struct pin *p = &pins[i];
-	char cmd[512], *o = cmd;
-	for (const char *s = p->exec; *s && o < cmd + sizeof(cmd) - 1; s++) {
-		if (*s == '%' && s[1]) { if (s[1] == '%') *o++ = '%'; s++; continue; }
-		*o++ = *s;
-	}
-	*o = 0;
-	pid_t pid = fork();
-	if (pid == 0) {
-		setsid();
-		if (fork() == 0) {
-			const char *home = getenv("HOME");
-			if (home && chdir(home) < 0) {}
-			sigset_t none;
-			sigemptyset(&none);
-			sigprocmask(SIG_SETMASK, &none, NULL);
-			if (p->terminal) {
-				const char *term = getenv("TERMINAL");
-				if (!term) term = "foot";
-				execlp(term, term, "-e", "/bin/sh", "-c", cmd, (void *)NULL);
-			} else execl("/bin/sh", "/bin/sh", "-c", cmd, (void *)NULL);
-			_exit(127);
-		}
-		_exit(0);
-	}
-	if (pid > 0) waitpid(pid, NULL, 0);
+	app_launch(&(struct app){ .exec = pins[i].exec, .terminal = pins[i].terminal }, NULL);
 }
 
 /* ---------- right click menu of a taskbar button ---------- */
@@ -230,12 +205,14 @@ enum { TM_PIN, TM_UNPIN, TM_NEW, TM_CLOSE };
 bool taskmenu_open(void) { return tm.surf != NULL; }
 bool taskmenu_owns(struct wl_surface *s) { return s && s == tm.surf; }
 
+static void tm_draw(void);
+static void rescale(void *d) { tm_draw(); }
 static void tm_draw(void) {
 	if (!tm.surf || !tm.configured) return;
 	int h = tm.n * TM_ROW + 8;
-	struct buf *x = shm_buf(tm.bufs, TM_W, h);
+	struct canvas c;
+	struct buf *x = surf_buf(tm.surf, tm.bufs, TM_W, h, &c);
 	if (!x) return;
-	struct canvas c = { x->px, TM_W, h };
 	memset(x->px, 0, x->size);
 	paint_rrect(&c, 0, 0, TM_W, h, 8, b.theme.menu_border);
 	paint_rrect(&c, 1, 1, TM_W - 2, h - 2, 7, b.theme.menu_bg);
@@ -245,8 +222,7 @@ static void tm_draw(void) {
 		if (tm.hover == i) paint_rrect(&c, 4, y, TM_W - 8, TM_ROW, 4, b.theme.menu_sel);
 		paint_text(&c, b.font, tm.label[i], 16, y + TM_ROW / 2 + asc / 2 - 1, TM_W - 8, b.theme.bar_fg);
 	}
-	wl_surface_attach(tm.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(tm.surf, 0, 0, TM_W, h);
+	hidpi_attach(tm.surf, x->wl, TM_W, h);
 	wl_surface_commit(tm.surf);
 	x->busy = true;
 }
@@ -262,6 +238,7 @@ void taskmenu_close(void) {
 	if (!tm.surf) return;
 	if (b.ptr_surf == tm.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(tm.ls);
+	hidpi_del(tm.surf);
 	wl_surface_destroy(tm.surf);
 	shm_bufs_free(tm.bufs);
 	tm.surf = NULL; tm.ls = NULL; tm.configured = false;
@@ -285,6 +262,7 @@ void taskmenu_show(int pin, int win, const char *app_id, int along) {
 	if (win >= 0) { tm.act[tm.n] = TM_CLOSE; snprintf(tm.label[tm.n++], 64, "Close window"); }
 	if (!tm.n) return;
 	tm.surf = wl_compositor_create_surface(b.comp);
+	hidpi_add(tm.surf, rescale, NULL);
 	tm.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, tm.surf, b.active_output,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-taskmenu");
 	zwlr_layer_surface_v1_add_listener(tm.ls, &tm_l, NULL);

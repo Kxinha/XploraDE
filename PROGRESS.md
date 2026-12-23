@@ -305,3 +305,31 @@ NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VEND
 - Network: Wi-Fi properties (SSID, security, band, signal, link speed, addresses, MAC), hidden network, mobile hotspot (AP + shared IPv4), Known networks for every profile with connect, auto connect, IP settings (IPv4 manual/DHCP, DNS, IPv6 on/off, Wi-Fi secrets kept via GetSecrets) and Forget. Test t63.
 - New windows bigger than the free area shrink to fit (Settings used to hide under the taskbar).
 - Super+L locks (existing), Settings test hook XDE_SETTINGS_HITS dumps clickable areas.
+
+## 5.8 Round 1 after the gap audit (2026-12-23, branch rodada-1, not released)
+- Rule from the user: pure Wayland, no X11 support. Xwayland is only the on demand bridge for apps that are not on Wayland yet.
+- Mouse over the wallpaper no longer wakes xde-bar on every motion: at most once per 16 ms (`desk_hold`, clicks flush first). Test t64. Against 0.7.1, 1000 motions/s: bar 10.9 M -> 0.9 M instructions in 2 s, session cycles -24 to -32 %. Over windows a tie.
+- Fixes from wip-0.7.1 merged and tested: new windows and games open on the main display (xde.conf primary, else the screen at 0,0, same rule as the bar), a window the user dragged goes fullscreen where it is, dialogs over their parent, minimize asked by the app (Steam), portrait snap top/bottom, icons of windows coming through Xwayland, one tray icon for Electron apps. Tests t68, t69. Bug found by the test: without `primary` the wip code took the last connected screen.
+- src/compositor/pointer.c: drag and drop between apps with the icon, Esc and the lock screen cancel it (test t65). Cancel must destroy the data source; ending only the seat grab leaves the source app waiting. Pointer lock, confine and relative motion (t66): in force only while the window is active and under the mouse, so Alt+Tab, Start and the lock screen always free it. Xwayland uses the same Wayland protocols for its games (mouse look tested).
+- Explicit sync (linux-drm-syncobj-v1) when renderer and backend support timelines. Checked headless on an RTX 3060 Ti: vkcube and weston-simple-egl at 60 fps, an acquire and a release point on every frame, no protocol error. WLR_RENDER_NO_EXPLICIT_SYNC=1 turns it off. Not checked on real screens.
+- src/compositor/shell.c: xde-bar is started again when it dies (pidfd, 200 ms, growing to 30 s if it dies at start). Programs we start no longer inherit a blocked SIGTERM. Test t67.
+- New ctl command `move DX DY` (relative motion + frame, like a real mouse). New test clients: xde-inputclient, xde-sni, xde-xwin.
+- PSS against 0.7.1 (1080p, idle): pixman 29.6 -> 29.9 MB (compositor + bar), RTX 3060 Ti 136.5 -> 136.0 MB (noise).
+- New dependency: xcb-util-wm (xcb-ewmh), which wlroots with Xwayland already pulls in.
+
+## 5.9 Rounds 2 and 3 and default apps (2026-12-23, branch rodada-1, not released)
+- src/bar/session.c: one file for what a session owes its apps, all inside the bar's poll loop and only sd-bus. logind delay inhibitor (lock first, sleep after `xde-lock` says it is up through XDE_LOCK_READY_FD), `loginctl lock-session`, org.freedesktop.ScreenSaver and PowerManagement inhibit mapped to idle-inhibit, polkit agent, MPRIS media keys, backlight through logind SetBrightness. Test t73.
+- src/auth/auth.c (`xde-auth`, in libexec): administrator password window. Lives only while a question is open. Password goes to polkit's own helper (its socket service when there is one, else the setuid program), is wiped after use and the process is not dumpable. Only polkitd's own bus name may ask. Test t74 with a fake helper, and real pkexec in the VM (right, wrong, Esc).
+- Autostart: XDG autostart of /etc/xdg and ~/.config, once per login (`XDE_LOGIN=1` from xplora-de-session, never on a bar restart). Turning one off writes ~/.config/xplora-de/autostart.off, so KDE and others keep theirs.
+- src/common/apps.c: desktop file parsing and defaults shared by bar and Settings. Defaults go to ~/.config/xplorade-mimeapps.list (spec, per desktop). `data/xplorade-mimeapps.list` makes Xplora the default for folders when it is installed.
+- Settings pages: Default apps, Startup apps, Power & lock; Night light card under Display; Virtual desktops on Taskbar. CLI keys `defaults`, `startup`, `power`. Test t75.
+- src/compositor/idle.c: ext-idle-notify, idle-inhibit (only visible windows count), output power management. Defaults: screen off 10 min, lock 15 min, sleep never. Test t72.
+- src/compositor/workspaces.c + src/bar/desks.c: ext-workspace-v1, 4 desktops by default, `desktops = 1` turns it off. The bar knows which windows are on the desktop by foreign-toplevel output enter/leave. Test t71.
+- src/compositor/color.c: night light by the gamma table of the output (night_light off/on/auto, night_temp, night_from, night_to). No table, no change (virtio-gpu). Checked in a VM with vkms.
+- Fractional scale: src/common/hidpi.c + scale aware canvas in paint.c. Everything we draw uses the real pixels; the compositor tells the scale before the first frame. Middle click paste (primary selection). Test t76.
+- Bug found and fixed: Alt+F4 on a window that came through Xwayland killed the whole session (also in 0.7.1). Test t70.
+- An EXCLUSIVE layer surface now keeps the keyboard; before, a window opening could take it.
+- VM with greetd, logind and polkitd 128: autostart, pkexec, DPMS on idle, lock before S3 suspend and unlock after waking, all good. s2idle never woke up in QEMU, not looked into.
+- PSS against 0.7.1 (1080p, pixman, idle, two runs each): compositor + bar 28.4 -> 28.7 MB, 0 wakeups in 6 s for all.
+- Not checked on real hardware: night light and screen off on NVIDIA, laptop backlight, real media players.
+- Packaging: xde-auth and the mimeapps list in the rpm file list, XDE_AUTH in AppRun, polkit recommended.

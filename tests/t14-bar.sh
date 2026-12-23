@@ -34,9 +34,11 @@ BP=$(pgrep -x xde-bar)
 check "bar idle threads = 1" "[ $(ls /proc/$BP/task | wc -l) = 1 ]"
 T0=$(awk '{print $14+$15}' /proc/$BP/stat); sleep 3; T1=$(awk '{print $14+$15}' /proc/$BP/stat)
 check "bar idle CPU 0 ticks in 3 s" "[ $T0 = $T1 ]"
-kill -9 $BP; sleep 0.3
-check "compositor survives bar crash" "kill -0 $XDE_PID && [ -z \"$(dump | grep '^layer')\" ]"
-IFS=$'\t' read _ _ UX UY UW UH <<<"$(dump | grep '^usable')"
-check "usable area back to full screen" "[ $UH = 720 ]"
+kill -9 $BP; sleep 0.05; dump >/tmp/dead
+check "compositor survives bar crash" "kill -0 $XDE_PID && ! grep -q '^layer' /tmp/dead"
+IFS=$'\t' read _ _ UX UY UW UH <<<"$(grep '^usable' /tmp/dead)"
+check "usable area back to full screen while it is away" "[ $UH = 720 ]"
+for i in $(seq 40); do dump | grep -q '^layer.xde-bar' && break; sleep 0.1; done
+check "bar comes back and takes its space again" "dump | grep -q '^layer.xde-bar' && dump | grep '^usable' | grep -q '672$'"
 ctl quit
 summary

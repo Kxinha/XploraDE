@@ -4,6 +4,9 @@
  * override redirect ones (menus, tooltips) sit unframed above the windows. */
 #include "xde.h"
 #include <wlr/render/pixman.h>
+#include <xcb/xcb_ewmh.h>
+#include <png.h>
+#include <sys/stat.h>
 #ifndef XDE_LIBEXECDIR
 #define XDE_LIBEXECDIR "/usr/lib"
 #endif
@@ -22,6 +25,7 @@ static void xw_send(struct xde_toplevel *t, int w, int h) {
 
 void tl_move(struct xde_toplevel *t, int x, int y) {
 	wlr_scene_node_set_position(&t->scene_tree->node, x, y);
+	deco_rescale(t);
 	if (t->xw) xw_send(t, 0, 0); /* X clients place menus from their root coords */
 }
 void tl_set_size(struct xde_toplevel *t, int w, int h) {
@@ -50,6 +54,42 @@ void tl_send_close(struct xde_toplevel *t) {
 }
 void tl_schedule(struct xde_toplevel *t) {
 	if (!t->xw) wlr_xdg_surface_schedule_configure(t->xdg_toplevel->base);
+}
+
+/* The window's own icon (_NET_WM_ICON) for the taskbar: X games and Wine
+ * apps have no desktop file. Saved once per WM class as
+ * $XDG_RUNTIME_DIR/xde-icons/CLASS.png; xde-bar falls back to it. */
+void xwl_save_icon(struct xde_toplevel *t) {
+	const char *rt = getenv("XDG_RUNTIME_DIR"), *cls = t->xw->class;
+	if (!rt || !cls || !*cls || strlen(cls) > 200) return;
+	char dir[512], path[800], tmp[820], name[256];
+	snprintf(name, sizeof(name), "%s", cls);
+	for (char *p = name; *p; p++) if (*p == '/' || *p == '\\') *p = '_';
+	if (name[0] == '.') name[0] = '_';
+	snprintf(dir, sizeof(dir), "%s/xde-icons", rt);
+	snprintf(path, sizeof(path), "%s/%s.png", dir, name);
+	if (access(path, F_OK) == 0) return;
+	xcb_ewmh_get_wm_icon_reply_t r;
+	if (!wlr_xwayland_surface_fetch_icon(t->xw, &r)) return;
+	xcb_ewmh_wm_icon_iterator_t it = xcb_ewmh_get_wm_icon_iterator(&r);
+	uint32_t bw = 0, bh = 0, *best = NULL;
+	for (; it.rem; xcb_ewmh_get_wm_icon_next(&it)) {
+		uint32_t w = it.width, h = it.height;
+		if (!w || !h || w > 512 || h > 512) continue;
+		/* smallest at least 48 px, else the biggest there is */
+		bool better = !best || (bw < 48 ? w > bw : (w >= 48 && w < bw));
+		if (better) { bw = w; bh = h; best = it.data; }
+	}
+	if (best) {
+		mkdir(dir, 0700);
+		snprintf(tmp, sizeof(tmp), "%s.tmp%d", path, (int)getpid());
+		png_image img = { .version = PNG_IMAGE_VERSION, .width = bw, .height = bh,
+			.format = PNG_FORMAT_BGRA };
+		/* CARDINALs are 0xAARRGGBB with straight alpha: BGRA bytes in memory */
+		if (png_image_write_to_file(&img, tmp, 0, best, (png_int_32)(bw * 4), NULL)) rename(tmp, path);
+		else unlink(tmp);
+	}
+	xcb_ewmh_get_wm_icon_reply_wipe(&r);
 }
 
 /* ---------- managed X windows ---------- */
@@ -131,6 +171,7 @@ static void new_managed(struct xde_server *server, struct wlr_xwayland_surface *
 	ON(request_resize, request_resize, xw_req_resize);
 	ON(request_maximize, request_maximize, xde_toplevel_request_maximize);
 	ON(request_fullscreen, request_fullscreen, xde_toplevel_request_fullscreen);
+	ON(request_minimize, request_minimize, xde_toplevel_request_minimize);
 	ON(set_title, set_title, xde_toplevel_set_title);
 	ON(set_class, set_app_id, xde_toplevel_set_app_id);
 #undef ON

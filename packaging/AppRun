@@ -14,6 +14,7 @@ SESSION_FILE=/usr/share/wayland-sessions/xplora-de-appimage.desktop
 export PATH="$HERE/usr/bin:$PATH"
 export XDE_DATA_DIR="$HERE/usr/share/xplora-de"
 export XDE_XWAYLAND_NOGL="$HERE/usr/lib/xde-xwayland-nogl"
+export XDE_AUTH="$HERE/usr/lib/xde-auth"
 case "$1" in
 --install-session)
 	tmp=$(mktemp) || exit 1

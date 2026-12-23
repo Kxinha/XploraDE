@@ -19,6 +19,7 @@
 #include "pins.h"
 #include "clip.h"
 #include "tray.h"
+#include "../common/apps.h"
 
 #define MW 640
 #define MH 600
@@ -29,13 +30,6 @@
 #define ROW_H 44
 #define MAXRES 64
 #define FOOT_H 64
-
-struct app {
-	char *id, *name, *exec, *icon, *hay; /* hay = lowercase name + generic + keywords + exec */
-	char *path;
-	bool terminal;
-	int cat;
-};
 
 static struct {
 	struct wl_surface *surf;
@@ -61,67 +55,6 @@ static struct {
 	void (*pick)(const char *path, const char *name); /* pick mode: "New shortcut" */
 } m = { .sel = -1, .hover = -1, .press = -1, .ctx = -1 };
 
-/* ---------- .desktop parsing ---------- */
-
-static char *dupval(const char *v) {
-	/* Unescape \s \n \t \r \\ per the spec's string escapes. */
-	char *o = malloc(strlen(v) + 1), *p = o;
-	for (; *v; v++) {
-		if (*v == '\\' && v[1]) {
-			v++;
-			*p++ = *v == 's' ? ' ' : *v == 'n' ? '\n' : *v == 't' ? '\t' : *v == 'r' ? '\r' : *v;
-		} else {
-			*p++ = *v;
-		}
-	}
-	*p = 0;
-	return o;
-}
-
-static bool list_has(const char *list, const char *item) {
-	size_t n = strlen(item);
-	for (const char *p = list; *p;) {
-		const char *e = strchr(p, ';');
-		size_t l = e ? (size_t)(e - p) : strlen(p);
-		if (l == n && !strncasecmp(p, item, n)) return true;
-		if (!e) break;
-		p = e + 1;
-	}
-	return false;
-}
-
-static void locale_keys(char *full, size_t fl, char *lang, size_t ll) {
-	const char *l = getenv("LC_ALL");
-	if (!l || !*l) l = getenv("LC_MESSAGES");
-	if (!l || !*l) l = getenv("LANG");
-	if (!l) l = "";
-	snprintf(full, fl, "%s", l);
-	full[strcspn(full, ".@")] = 0; /* pt_BR.UTF-8 -> pt_BR */
-	snprintf(lang, ll, "%s", full);
-	lang[strcspn(lang, "_")] = 0;  /* pt */
-}
-
-static bool app_seen(const char *id) {
-	for (int i = 0; i < m.napps; i++) if (!strcmp(m.apps[i].id, id)) return true;
-	return false;
-}
-
-static bool on_path(const char *prog) {
-	if (strchr(prog, '/')) return access(prog, X_OK) == 0;
-	const char *path = getenv("PATH");
-	if (!path) path = "/usr/local/bin:/usr/bin";
-	char buf[1024];
-	for (const char *p = path; *p;) {
-		const char *e = strchr(p, ':');
-		int l = e ? (int)(e - p) : (int)strlen(p);
-		snprintf(buf, sizeof(buf), "%.*s/%s", l, p, prog);
-		if (access(buf, X_OK) == 0) return true;
-		if (!e) break;
-		p = e + 1;
-	}
-	return false;
-}
-
 /* freedesktop main categories folded the way KDE's launcher shows them */
 static const char *cat_names[] = { "Favorites", "All Applications", "Development", "Education",
 	"Games", "Graphics", "Internet", "Multimedia", "Office", "Settings", "System", "Utilities", "Other" };
@@ -132,111 +65,8 @@ static int category_of(const char *cats) {
 		{ "Graphics", 5 }, { "Network", 6 }, { "AudioVideo", 7 }, { "Audio", 7 }, { "Video", 7 },
 		{ "Office", 8 }, { "System", 10 }, { "Utility", 11 } };
 	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++)
-		if (list_has(cats, map[i].key)) return map[i].cat;
+		if (apps_list_any(cats, map[i].key)) return map[i].cat;
 	return 12;
-}
-
-static void parse_desktop(const char *path, const char *id) {
-	if (app_seen(id)) return; /* earlier dirs win (XDG_DATA_HOME first) */
-	FILE *f = fopen(path, "r");
-	if (!f) return;
-	char full[32], lang[16];
-	locale_keys(full, sizeof(full), lang, sizeof(lang));
-	char kfull[48], klang[48];
-	snprintf(kfull, sizeof(kfull), "Name[%s]", full);
-	snprintf(klang, sizeof(klang), "Name[%s]", lang);
-	char *name = NULL, *lname = NULL, *fname = NULL, *gen = NULL, *kw = NULL, *exec = NULL,
-		*icon = NULL, *type = NULL, *cats = NULL;
-	bool hidden = false, terminal = false, in_group = false;
-	const char *desk = getenv("XDG_CURRENT_DESKTOP");
-	if (!desk) desk = "XploraDE";
-	char line[4096];
-	while (fgets(line, sizeof(line), f)) {
-		line[strcspn(line, "\r\n")] = 0;
-		if (line[0] == '[') {
-			if (in_group) break; /* only the [Desktop Entry] group matters */
-			in_group = !strcmp(line, "[Desktop Entry]");
-			continue;
-		}
-		if (!in_group || line[0] == '#') continue;
-		char *eq = strchr(line, '=');
-		if (!eq) continue;
-		char *k = line, *v = eq + 1;
-		char *ke = eq;
-		while (ke > k && ke[-1] == ' ') ke--;
-		*ke = 0;
-		while (*v == ' ') v++;
-		if (!strcmp(k, "Name") && !name) name = dupval(v);
-		else if (!strcmp(k, kfull) && !fname) fname = dupval(v);
-		else if (!strcmp(k, klang) && !lname) lname = dupval(v);
-		else if (!strcmp(k, "GenericName") && !gen) gen = dupval(v);
-		else if (!strcmp(k, "Keywords") && !kw) kw = dupval(v);
-		else if (!strcmp(k, "Exec") && !exec) exec = dupval(v);
-		else if (!strcmp(k, "Icon") && !icon) icon = dupval(v);
-		else if (!strcmp(k, "Type") && !type) type = dupval(v);
-		else if (!strcmp(k, "Categories") && !cats) cats = dupval(v);
-		else if (!strcmp(k, "NoDisplay") || !strcmp(k, "Hidden")) hidden |= !strcmp(v, "true");
-		else if (!strcmp(k, "Terminal")) terminal = !strcmp(v, "true");
-		else if (!strcmp(k, "OnlyShowIn")) hidden |= !list_has(v, desk);
-		else if (!strcmp(k, "NotShowIn")) hidden |= list_has(v, desk);
-		else if (!strcmp(k, "TryExec")) hidden |= !on_path(v);
-	}
-	fclose(f);
-	char *show = fname ? fname : lname ? lname : name;
-	bool ok = !hidden && show && exec && type && !strcmp(type, "Application");
-	if (ok) {
-		if (m.napps % 64 == 0) m.apps = realloc(m.apps, (m.napps + 64) * sizeof(struct app));
-		struct app *a = &m.apps[m.napps++];
-		a->id = strdup(id);
-		a->path = strdup(path);
-		a->name = strdup(show);
-		a->exec = exec; exec = NULL;
-		a->icon = icon; icon = NULL;
-		a->terminal = terminal;
-		a->cat = category_of(cats ? cats : "");
-		size_t hl = strlen(show) + (name ? strlen(name) : 0) + (gen ? strlen(gen) : 0) +
-			(kw ? strlen(kw) : 0) + strlen(a->exec) + 8;
-		a->hay = malloc(hl);
-		snprintf(a->hay, hl, "%s\n%s\n%s\n%s\n%s", show, name ? name : "", gen ? gen : "",
-			kw ? kw : "", a->exec);
-		for (char *p = a->hay; *p; p++) *p = tolower((unsigned char)*p);
-	} else {
-		/* A hidden entry still shadows the same id in later dirs. */
-		if (m.napps % 64 == 0) m.apps = realloc(m.apps, (m.napps + 64) * sizeof(struct app));
-		m.apps[m.napps++] = (struct app){ .id = strdup(id) };
-	}
-	free(name); free(lname); free(fname); free(gen); free(kw); free(exec); free(icon); free(type); free(cats);
-}
-
-static void scan_dir(const char *dir, const char *prefix) {
-	DIR *d = opendir(dir);
-	if (!d) return;
-	struct dirent *e;
-	while ((e = readdir(d))) {
-		if (e->d_name[0] == '.') continue;
-		char path[1024], id[512];
-		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
-		struct stat st;
-		if (stat(path, &st) < 0) continue;
-		if (S_ISDIR(st.st_mode)) {
-			/* subdirs become id prefixes: kde/foo.desktop -> kde-foo.desktop */
-			snprintf(id, sizeof(id), "%s%s-", prefix, e->d_name);
-			scan_dir(path, id);
-		} else {
-			size_t n = strlen(e->d_name);
-			if (n > 8 && !strcmp(e->d_name + n - 8, ".desktop")) {
-				snprintf(id, sizeof(id), "%s%s", prefix, e->d_name);
-				parse_desktop(path, id);
-			}
-		}
-	}
-	closedir(d);
-}
-
-static int by_name(const void *a, const void *c) {
-	const struct app *x = a, *y = c;
-	if (!x->name || !y->name) return !x->name - !y->name;
-	return strcasecmp(x->name, y->name);
 }
 
 /* Pinned: "pinned = a.desktop;b.desktop" in xde.conf. Until the user pins or
@@ -287,31 +117,8 @@ static void toggle_pin(int app) {
 }
 
 static void load_apps(void) {
-	char dir[1024];
-	const char *home = getenv("HOME");
-	const char *dh = getenv("XDG_DATA_HOME");
-	if (dh && *dh) snprintf(dir, sizeof(dir), "%s/applications", dh);
-	else snprintf(dir, sizeof(dir), "%s/.local/share/applications", home ? home : "/");
-	scan_dir(dir, "");
-	const char *dd = getenv("XDG_DATA_DIRS");
-	if (!dd || !*dd) dd = "/usr/local/share:/usr/share";
-	for (const char *p = dd; *p;) {
-		const char *e = strchr(p, ':');
-		int l = e ? (int)(e - p) : (int)strlen(p);
-		snprintf(dir, sizeof(dir), "%.*s/applications", l, p);
-		scan_dir(dir, "");
-		if (!e) break;
-		p = e + 1;
-	}
-	/* drop the hidden placeholders, sort by name */
-	int k = 0;
-	for (int i = 0; i < m.napps; i++) {
-		if (m.apps[i].name) m.apps[k++] = m.apps[i];
-		else free(m.apps[i].id);
-	}
-	m.napps = k;
-	qsort(m.apps, m.napps, sizeof(struct app), by_name);
-
+	m.napps = apps_load(&m.apps);
+	for (int i = 0; i < m.napps; i++) m.apps[i].cat = category_of(m.apps[i].cats ? m.apps[i].cats : "");
 	build_pins();
 	char style[16];
 	themefile_conf_get(b.conf, "menu_style", style, sizeof(style), "kde");
@@ -319,11 +126,7 @@ static void load_apps(void) {
 }
 
 static void free_apps(void) {
-	for (int i = 0; i < m.napps; i++) {
-		free(m.apps[i].id); free(m.apps[i].name); free(m.apps[i].exec);
-		free(m.apps[i].icon); free(m.apps[i].hay); free(m.apps[i].path);
-	}
-	free(m.apps);
+	apps_free(m.apps, m.napps);
 	free(m.lst);
 	m.apps = NULL;
 	m.lst = NULL;
@@ -359,51 +162,11 @@ static void search(void) {
 	m.scroll = 0;
 }
 
-/* ---------- launching ---------- */
-
-static void launch(struct app *a) {
-	/* Strip field codes (%f %F %u %U %i %c %k ...), %% -> % ; the rest is
-	 * shell compatible quoting for practical Exec lines. */
-	size_t n = strlen(a->exec);
-	char *cmd = malloc(n + 1), *o = cmd;
-	for (const char *p = a->exec; *p; p++) {
-		if (*p == '%' && p[1]) {
-			if (p[1] == '%') *o++ = '%';
-			p++;
-			continue;
-		}
-		*o++ = *p;
-	}
-	*o = 0;
-	pid_t pid = fork();
-	if (pid == 0) {
-		setsid();
-		if (fork() == 0) {
-			const char *home = getenv("HOME");
-			if (home && chdir(home) < 0) { /* stay where we are */ }
-			sigset_t none;
-			sigemptyset(&none);
-			sigprocmask(SIG_SETMASK, &none, NULL);
-			if (a->terminal) {
-				const char *term = getenv("TERMINAL");
-				if (!term) term = "foot";
-				execlp(term, term, "-e", "/bin/sh", "-c", cmd, (void *)NULL);
-			} else {
-				execl("/bin/sh", "/bin/sh", "-c", cmd, (void *)NULL);
-			}
-			_exit(127);
-		}
-		_exit(0);
-	}
-	if (pid > 0) waitpid(pid, NULL, 0);
-	free(cmd);
-}
-
 static void activate(struct app *a) {
 	void (*pick)(const char *, const char *) = m.pick;
 	m.pick = NULL;
 	if (pick) { if (a->path) pick(a->path, a->name); }
-	else launch(a);
+	else app_launch(a, NULL);
 	menu_close();
 }
 
@@ -412,34 +175,19 @@ static void activate(struct app *a) {
 enum { V_GRID, V_LIST };
 enum { H_ALL = 1000, H_CAT = 2000, H_CTX = 3000, H_PWR = 4000 };
 
-/* power menu: Lock / Sign out / Restart / Shut down. Each one can be overridden
- * by an env var (tests, other init systems). */
-static const char *pwr_items[] = { "Lock", "Sign out", "Restart", "Shut down" };
+/* power menu; each one can be overridden by an env var (tests, other init systems) */
+static const char *pwr_items[] = { "Lock", "Sleep", "Sign out", "Restart", "Shut down" };
+#define NPWR 5
 static int ctx_n(void);
-static void sh_run(const char *cmd) {
-	pid_t pid = fork();
-	if (pid == 0) {
-		setsid();
-		if (fork() == 0) {
-			sigset_t none;
-			sigemptyset(&none);
-			sigprocmask(SIG_SETMASK, &none, NULL);
-			execl("/bin/sh", "/bin/sh", "-c", cmd, (void *)NULL);
-			_exit(127);
-		}
-		_exit(0);
-	}
-	if (pid > 0) waitpid(pid, NULL, 0);
-}
 static void power_run(int k) {
-	static const char *envs[] = { "XDE_LOCK_CMD", "XDE_LOGOUT_CMD", "XDE_REBOOT_CMD", "XDE_POWEROFF_CMD" };
+	static const char *envs[] = { "XDE_LOCK_CMD", "XDE_SUSPEND_CMD", "XDE_LOGOUT_CMD", "XDE_REBOOT_CMD", "XDE_POWEROFF_CMD" };
 	char def[64];
 	const char *pid = getenv("XDE_PID");
 	const char *dflt[] = { getenv("XDE_LOCKER") && *getenv("XDE_LOCKER") ? getenv("XDE_LOCKER") : "xde-lock",
-		def, "systemctl reboot", "systemctl poweroff" };
+		"systemctl suspend", def, "systemctl reboot", "systemctl poweroff" };
 	snprintf(def, sizeof(def), "kill -TERM %s", pid && *pid ? pid : "$PPID");
 	const char *c = getenv(envs[k]);
-	sh_run(c && *c ? c : dflt[k]);
+	app_shell(c && *c ? c : dflt[k], false, NULL);
 }
 #define SIDE_W 192
 #define CTX_W 200
@@ -562,14 +310,16 @@ static void draw_magnifier(struct canvas *c, float x, float y, uint32_t color) {
 static void mframe_done(void *data, struct wl_callback *cb, uint32_t t);
 static const struct wl_callback_listener mframe_listener = { .done = mframe_done };
 
+static void draw(void);
+static void rescale(void *d) { draw(); }
 static void draw(void) {
 	if (!m.open || !m.configured) return;
 	if (m.frame_pending) { m.dirty = true; return; }
-	struct buf *x = shm_buf(m.bufs, MW, MH);
+	struct canvas c;
+	struct buf *x = surf_buf(m.surf, m.bufs, MW, MH, &c);
 	if (!x) { m.dirty = true; return; }
-	struct canvas c = { x->px, MW, MH };
 	const struct xde_theme *t = &b.theme;
-	memset(c.px, 0, (size_t)MW * MH * 4);
+	memset(x->px, 0, x->size);
 	/* panel with 1 px border, rounded 8 like Win11 flyouts */
 	paint_rrect(&c, 0, 0, MW, MH, 8, t->menu_border);
 	paint_rrect(&c, 1, 1, MW - 2, MH - 2, 7, t->menu_bg);
@@ -691,10 +441,10 @@ static void draw(void) {
 		paint_line(&c, cx, cy - 10, cx, cy - 1, 1.4f, t->bar_fg);
 	}
 	if (m.ctx == H_PWR) {
-		int h = 4 * CTX_ROW + 8;
+		int h = NPWR * CTX_ROW + 8;
 		paint_rrect(&c, m.ctx_x, m.ctx_y, CTX_W, h, 6, t->menu_border);
 		paint_rrect(&c, m.ctx_x + 1, m.ctx_y + 1, CTX_W - 2, h - 2, 5, t->menu_bg);
-		for (int k = 0; k < 4; k++) {
+		for (int k = 0; k < NPWR; k++) {
 			int ry = m.ctx_y + 4 + k * CTX_ROW;
 			if (m.hover == H_CTX + k) paint_rrect(&c, m.ctx_x + 4, ry, CTX_W - 8, CTX_ROW, 4, t->menu_sel);
 			paint_text(&c, m.f14, pwr_items[k], m.ctx_x + 16, ry + CTX_ROW / 2 + asc / 2 - 1,
@@ -718,8 +468,7 @@ static void draw(void) {
 				m.ctx_x + CTX_W - 8, t->bar_fg);
 		}
 	}
-	wl_surface_attach(m.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(m.surf, 0, 0, MW, MH);
+	hidpi_attach(m.surf, x->wl, MW, MH);
 	struct wl_callback *cb = wl_surface_frame(m.surf);
 	wl_callback_add_listener(cb, &mframe_listener, NULL);
 	m.frame_pending = true;
@@ -765,6 +514,7 @@ static void menu_open(void) {
 	m.scroll = 0;
 	fill_list();
 	m.surf = wl_compositor_create_surface(b.comp);
+	hidpi_add(m.surf, rescale, NULL);
 	m.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, m.surf, NULL,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-start");
 	zwlr_layer_surface_v1_add_listener(m.ls, &mls_listener, NULL);
@@ -782,6 +532,7 @@ void menu_close(void) {
 	if (!m.open) return;
 	if (b.ptr_surf == m.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(m.ls);
+	hidpi_del(m.surf);
 	wl_surface_destroy(m.surf);
 	m.ls = NULL;
 	m.surf = NULL;
@@ -832,7 +583,7 @@ void menu_scroll(double delta) {
 	draw();
 }
 
-static int ctx_n(void) { return 4; }
+static int ctx_n(void) { return m.ctx == H_PWR ? NPWR : 4; }
 
 static void ctx_run(int k) {
 	if (m.ctx == H_PWR) {
@@ -884,7 +635,7 @@ void menu_button(uint32_t button, bool pressed) {
 	if (same && h == H_PWR) {
 		m.ctx = H_PWR;
 		m.ctx_x = MW - PAD - CTX_W;
-		m.ctx_y = MH - FOOT_H - 4 * CTX_ROW - 8;
+		m.ctx_y = MH - FOOT_H - NPWR * CTX_ROW - 8;
 		m.hover = hit(m.mx, m.my);
 		draw();
 		return;

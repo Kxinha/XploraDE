@@ -13,7 +13,8 @@ fi
 # Hand WAYLAND_DISPLAY etc. to systemd/D-Bus activated services (portals, notifications)
 # once the socket exists; xde runs this as its startup command.
 IMPORT='dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE 2>/dev/null'
-xde -s "$IMPORT"
+# XDE_LOGIN: a real login, so the shell also starts the programs of ~/.config/autostart
+XDE_LOGIN=1 xde -s "$IMPORT"
 rc=$?
 # Forget our variables in the user manager so a later Plasma login is clean.
 systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP 2>/dev/null

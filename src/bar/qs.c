@@ -38,6 +38,8 @@ static struct {
 	bool dragging;
 	int drag;           /* slider being dragged: -3 output, -5 mic, 1100+i app */
 	/* osd */
+	enum { OSD_VOL, OSD_BRIGHT, OSD_MIC } okind;
+	int bright;
 	struct wl_surface *osurf;
 	struct zwlr_layer_surface_v1 *ols;
 	struct buf obufs[2];
@@ -485,14 +487,15 @@ static void draw_mic(struct canvas *c, float x, float y, uint32_t fg, bool muted
 	if (muted) paint_line(c, x, y, x + 16, y + 16, 1.4f, fg);
 }
 
+static void rescale(void *d) { qs_redraw(); }
 static void qdraw(void) {
 	if (!q.surf || !q.configured) return;
 	if (q.frame_pending) { q.dirty = true; return; }
-	struct buf *x = shm_buf(q.bufs, QW, q.h);
+	struct canvas c;
+	struct buf *x = surf_buf(q.surf, q.bufs, QW, q.h, &c);
 	if (!x) { q.dirty = true; return; }
-	struct canvas c = { x->px, QW, q.h };
 	const struct xde_theme *t = &b.theme;
-	memset(c.px, 0, (size_t)QW * q.h * 4);
+	memset(x->px, 0, x->size);
 	paint_rrect(&c, 0, 0, QW, q.h, 8, t->menu_border);
 	paint_rrect(&c, 1, 1, QW - 2, q.h - 2, 7, t->menu_bg);
 	int asc = b.font ? b.font->ascent : 10;
@@ -550,8 +553,7 @@ static void qdraw(void) {
 		}
 	}
 commit:
-	wl_surface_attach(q.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(q.surf, 0, 0, QW, q.h);
+	hidpi_attach(q.surf, x->wl, QW, q.h);
 	struct wl_callback *cb = wl_surface_frame(q.surf);
 	wl_callback_add_listener(cb, &qframe_listener, NULL);
 	q.frame_pending = true;
@@ -584,6 +586,7 @@ void qs_close(void) {
 	if (!q.surf) return;
 	if (b.ptr_surf == q.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(q.ls);
+	hidpi_del(q.surf);
 	wl_surface_destroy(q.surf);
 	q.surf = NULL;
 	q.ls = NULL;
@@ -621,6 +624,7 @@ void qs_show(int part) {
 	panel_close();
 	if (menu_is_open()) menu_close();
 	q.surf = wl_compositor_create_surface(b.comp);
+	hidpi_add(q.surf, rescale, NULL);
 	q.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, q.surf, NULL,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-quicksettings");
 	zwlr_layer_surface_v1_add_listener(q.ls, &qls_listener, NULL);
@@ -752,16 +756,34 @@ static const struct wl_callback_listener oframe_listener = { .done = oframe_done
 static void odraw(void) {
 	if (!q.osurf || !q.oconfigured) return;
 	if (q.oframe_pending) { q.odirty = true; return; }
-	struct buf *x = shm_buf(q.obufs, OSD_W, OSD_H);
+	struct canvas c;
+	struct buf *x = surf_buf(q.osurf, q.obufs, OSD_W, OSD_H, &c);
 	if (!x) { q.odirty = true; return; }
-	struct canvas c = { x->px, OSD_W, OSD_H };
 	const struct xde_theme *t = &b.theme;
-	memset(c.px, 0, (size_t)OSD_W * OSD_H * 4);
+	memset(x->px, 0, x->size);
 	paint_rrect(&c, 0, 0, OSD_W, OSD_H, OSD_H / 2.0f, t->menu_border);
 	paint_rrect(&c, 1, 1, OSD_W - 2, OSD_H - 2, OSD_H / 2.0f - 1, t->menu_bg);
 	float vol = audio_volume();
 	bool muted = audio_muted();
-	draw_speaker(&c, 18, OSD_H / 2.0f - 8, 16, vol, muted, t->bar_fg);
+	float iy = OSD_H / 2.0f - 8;
+	if (q.okind == OSD_BRIGHT) {
+		vol = q.bright / 100.0f;
+		muted = false;
+		paint_rrect(&c, 22, (int)iy + 4, 8, 8, 4, t->bar_fg);
+		for (int k = 0; k < 8; k++) {
+			float a = k * (float)M_PI / 4, ca = cosf(a), sa = sinf(a);
+			paint_line(&c, 26 + ca * 6, iy + 8 + sa * 6, 26 + ca * 8, iy + 8 + sa * 8, 1.4f, t->bar_fg);
+		}
+	} else if (q.okind == OSD_MIC) {
+		int d = audio_default_of(AK_SOURCE);
+		vol = d < 0 ? 0 : audio_vol_of(AK_SOURCE, d);
+		muted = d >= 0 && audio_mute_of(AK_SOURCE, d);
+		paint_rrect(&c, 23, (int)iy, 6, 10, 3, t->bar_fg);
+		paint_line(&c, 20, iy + 8, 26, iy + 12.5f, 1.4f, t->bar_fg);
+		paint_line(&c, 32, iy + 8, 26, iy + 12.5f, 1.4f, t->bar_fg);
+		paint_line(&c, 26, iy + 12, 26, iy + 16, 1.4f, t->bar_fg);
+		if (muted) paint_line(&c, 19, iy + 1, 33, iy + 15, 1.6f, t->bar_fg);
+	} else draw_speaker(&c, 18, iy, 16, vol, muted, t->bar_fg);
 	int x0 = 48, x1 = OSD_W - 48, cy = OSD_H / 2;
 	paint_rrect(&c, x0, cy - 2, x1 - x0, 4, 2, t->menu_field_border);
 	if (!muted) paint_rrect(&c, x0, cy - 2, (int)((x1 - x0) * vol + 0.5f), 4, 2, t->accent);
@@ -770,8 +792,7 @@ static void odraw(void) {
 	int pw = paint_text_width(b.font, pct);
 	paint_text(&c, b.font, pct, OSD_W - 20 - pw, cy + (b.font ? b.font->ascent : 10) / 2 - 1,
 		OSD_W, t->bar_fg);
-	wl_surface_attach(q.osurf, x->wl, 0, 0);
-	wl_surface_damage_buffer(q.osurf, 0, 0, OSD_W, OSD_H);
+	hidpi_attach(q.osurf, x->wl, OSD_W, OSD_H);
 	struct wl_callback *cb = wl_surface_frame(q.osurf);
 	wl_callback_add_listener(cb, &oframe_listener, NULL);
 	q.oframe_pending = true;
@@ -795,6 +816,7 @@ static void ols_configure(void *d, struct zwlr_layer_surface_v1 *s, uint32_t ser
 static void osd_hide(void) {
 	if (!q.osurf) return;
 	zwlr_layer_surface_v1_destroy(q.ols);
+	hidpi_del(q.osurf);
 	wl_surface_destroy(q.osurf);
 	q.osurf = NULL;
 	shm_bufs_free(q.obufs);
@@ -809,6 +831,7 @@ static void osd_show(void) {
 	if (q.otfd < 0) q.otfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	if (!q.osurf && !q.surf) { /* the open flyout already shows the level */
 		q.osurf = wl_compositor_create_surface(b.comp);
+		hidpi_add(q.osurf, rescale, NULL);
 		/* empty input region: the OSD never eats clicks */
 		struct wl_region *r = wl_compositor_create_region(b.comp);
 		wl_surface_set_input_region(q.osurf, r);
@@ -836,7 +859,24 @@ void audio_changed(void) {
 
 /* "vol up|down|mute" from the compositor's volume keys (ctl fifo) */
 void qs_command(const char *cmd) {
+	q.okind = OSD_VOL;
+	if (!strncmp(cmd, "osd bright ", 11)) {
+		q.okind = OSD_BRIGHT;
+		q.bright = atoi(cmd + 11);
+		osd_show();
+		if (q.osurf) odraw();
+		return;
+	}
 	if (!audio_ok()) return;
+	if (!strcmp(cmd, "micmute")) {
+		int d = audio_default_of(AK_SOURCE);
+		if (d < 0) return;
+		q.okind = OSD_MIC;
+		audio_set_mute_of(AK_SOURCE, d, !audio_mute_of(AK_SOURCE, d));
+		osd_show();
+		if (q.osurf) odraw();
+		return;
+	}
 	float v = audio_volume();
 	if (!strncmp(cmd, "vol up", 6)) audio_set_volume(roundf(v * 50 + 1) / 50);
 	else if (!strncmp(cmd, "vol down", 8)) audio_set_volume(roundf(v * 50 - 1) / 50);

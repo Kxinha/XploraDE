@@ -37,7 +37,7 @@ void game_config(struct xde_server *server) {
 struct xde_toplevel *game_fullscreen_on(struct xde_server *server, struct wlr_output *out) {
 	struct xde_toplevel *t;
 	wl_list_for_each(t, &server->toplevels, link) /* front to back */
-		if (t->fullscreen && t->fs_output == out && !t->minimized &&
+		if (t->fullscreen && t->fs_output == out && !t->minimized && t->ws == server->ws &&
 				tl_surface(t)->mapped)
 			return t;
 	return NULL;
@@ -54,6 +54,10 @@ void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out)
 		struct wlr_box *g = tl_geo(t);
 		t->fs_saved = (struct wlr_box){ t->scene_tree->node.x, t->scene_tree->node.y,
 			g->width, g->height + (t->ssd ? XDE_TITLE_H : 0) };
+		/* the app did not name a screen: the main display, unless the user
+		 * dragged the window to another one (a video on the side screen) */
+		bool mapped = tl_surface(t) && tl_surface(t)->mapped;
+		if (!out && (!mapped || !t->user_moved)) out = xde_primary_output(server);
 		if (!out) out = wlr_output_layout_output_at(server->output_layout,
 			t->fs_saved.x + t->fs_saved.width / 2.0, t->fs_saved.y + t->fs_saved.height / 2.0);
 		if (!out) out = wlr_output_layout_output_at(server->output_layout,
@@ -91,6 +95,7 @@ void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out)
 		}
 		if (was) wlr_output_schedule_frame(was);
 	}
+	idle_inhibit_update(server);
 	tl_set_fullscreen(t, t->fullscreen);
 	if (t->ftl) wlr_foreign_toplevel_handle_v1_set_fullscreen(t->ftl, t->fullscreen);
 	t->title_w = -1;
@@ -103,6 +108,10 @@ void game_output_frame(struct xde_output *output) {
 	struct wlr_scene_output *so = wlr_scene_get_scene_output(server->scene, wo);
 	if (!so || !wo->enabled || !wlr_output_layout_get(server->output_layout, wo)) return;
 
+	if (output->color_dirty && color_apply(output)) { /* that commit used this frame */
+		wlr_output_schedule_frame(wo);
+		return;
+	}
 	struct xde_toplevel *fs = server->locked ? NULL : game_fullscreen_on(server, wo);
 	bool want_vrr = !output->vrr_failed &&
 		(server->vrr_mode == 2 || (server->vrr_mode == 1 && fs));

@@ -9,13 +9,13 @@ grim -o HEADLESS-3 /tmp/copy.png
 check "copy displays the same pixels" 'cmp /tmp/native.png /tmp/copy.png'
 ctl cursor 3100 400
 TEST_CSD=1 /proj/build/xde-gameclient --windowed --title Browser --seconds 4 >/tmp/browser 2>&1 & BP=$!
-wait_win Browser
+wait_win Browser; carry Browser 3100 400
 check "client frame with shadow has no extra title" 'win Browser | awk -F"\t" '\''$3>=2560 && $5==608 && $6==454 && $8==0 {ok=1} END{exit !ok}'\'''
 grim -o HEADLESS-3 "$OUT/t48-csd.png"
 check "the copy follows damage on screen 3" '! cmp -s /tmp/copy.png "$OUT/t48-csd.png"'
 wait $BP
 foot -T Third -w 500x250 sleep 60 >/tmp/foot.log 2>&1 &
-wait_win Third
+wait_win Third; carry Third 3000 300
 ctl maximize Third
 ctl cursor 400 300
 /proj/build/xde-settings display identify >/tmp/setting 2>&1 &

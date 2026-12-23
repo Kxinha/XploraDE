@@ -4,7 +4,7 @@ source /proj/tests/lib.sh
 export XDE_HEADLESS_OUTPUTS=2 XDE_HEADLESS_COPY=HEADLESS-2 XDE_SHOT=/proj/build/xde-shot HOME=/tmp
 xde_start; sleep 1.5
 check "compositor socket exists" "[ -S $XDG_RUNTIME_DIR/xde-shot-wayland-0.sock ]"
-ctl cursor 1600 300; foot -T B -w 600x400 sleep 60 & wait_win B; sleep 0.5
+ctl cursor 1600 300; foot -T B -w 600x400 sleep 60 & wait_win B; carry B 1750 300; sleep 0.5
 XDE_SHOT_TEST_SOCKET=HEADLESS-2 timeout 10 /proj/build/xde-shot -f >/tmp/o1 2>&1 & S1=$!; sleep 2
 check "-f returns a file" "grep -q 'Screenshot' /tmp/o1"
 f=$(ls /tmp/Pictures/Screenshots/*.png | head -1)

@@ -21,6 +21,7 @@
 #include "audio.h"
 #include "pins.h"
 #include "clip.h"
+#include "session.h"
 #include "viewporter-client-protocol.h"
 
 #ifndef XDE_DATADIR
@@ -73,9 +74,16 @@ struct buf *shm_buf(struct buf bufs[2], int w, int h) {
 	return NULL;
 }
 
+struct buf *surf_buf(struct wl_surface *s, struct buf bufs[2], int w, int h, struct canvas *c) {
+	*c = hidpi_canvas(s, w, h);
+	struct buf *x = shm_buf(bufs, c->pw, c->ph);
+	if (x) c->px = x->px;
+	return x;
+}
+
 /* ---------- layout ---------- */
 
-int bar_order[MODULES] = { START, TASKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL };
+int bar_order[MODULES] = { START, TASKS, DESKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL };
 bool bar_hidden[MODULES], bar_left, bar_vertical, bar_main_only;
 int bar_align, bar_pos;
 bool bar_autohide, bar_transparent, bar_locked;
@@ -83,8 +91,8 @@ int bar_opacity = 75;
 static const char *pos_keys[] = { "bottom", "top", "left", "right" };
 static const char *align_keys[] = { "center", "left", "startleft" };
 static int first_task;
-static const int hits[] = { 0, 1, HIT_TRAY, HIT_BT, HIT_NETWORK, HIT_SOUND, HIT_CLOCK, HIT_BELL };
-static const char *keys[] = { "start", "windows", "icons", "bluetooth", "network", "sound", "clock", "bell" };
+static const int hits[] = { 0, 1, HIT_DESK, HIT_TRAY, HIT_BT, HIT_NETWORK, HIT_SOUND, HIT_CLOCK, HIT_BELL };
+static const char *keys[] = { "start", "windows", "desktops", "icons", "bluetooth", "network", "sound", "clock", "bell" };
 
 /* Start and Windows always lead; status icons (tray, clock...) stay at the far end */
 static void order_fix(void) {
@@ -133,8 +141,14 @@ static void bar_load(void) {
 			seen[m] = true;
 		}
 	}
-	for (int m = 0; m < MODULES; m++) if (!seen[m]) bar_order[n++] = m;
+	for (int m = 0; m < MODULES; m++) if (!seen[m]) { bar_order[n++] = m; bar_hidden[m] = false; }
 	order_fix();
+	if (!seen[DESKS]) { /* layout saved by an older version: next to the tray, not last */
+		int at = 0;
+		while (bar_order[at] != DESKS) at++;
+		for (; at > 2; at--) bar_order[at] = bar_order[at - 1];
+		bar_order[at] = DESKS;
+	}
 	bar_left = bar_align == 1;
 	themefile_conf_get(b.bar_conf, "autohide", value, sizeof(value), "0");
 	bar_autohide = atoi(value) != 0;
@@ -161,15 +175,16 @@ static void build_ents(void) {
 		int first = nent;
 		ents[nent++] = (struct ent){ p, -1 };
 		for (int w = 0; w < b.nwin; w++) {
-			if (used[w] || !pins_match(p, b.wins[w].app_id)) continue;
+			if (used[w] || !b.wins[w].nouts || !pins_match(p, b.wins[w].app_id)) continue;
 			used[w] = true;
 			if (ents[first].win < 0) ents[first].win = w;
 			else ents[nent++] = (struct ent){ -1, w };
 		}
 	}
-	for (int w = 0; w < b.nwin; w++) if (!used[w]) ents[nent++] = (struct ent){ -1, w };
+	for (int w = 0; w < b.nwin; w++) if (!used[w] && b.wins[w].nouts) ents[nent++] = (struct ent){ -1, w };
 }
 
+#define DESK_W 20
 struct layout { int x[MODULES], w[MODULES], first, count; };
 static int clock_width;
 
@@ -178,7 +193,7 @@ static int clock_width;
 static int blen(void) { return bar_vertical ? b.h : b.w; }   /* along the bar */
 static int bthick(void) { return bar_vertical ? b.w : b.h; } /* across it */
 static struct layout layout(void) {
-	struct layout l = { .w = { TILE, 0, 0, bt_ok() ? 32 : 0, net_ok() ? 32 : 0,
+	struct layout l = { .w = { TILE, 0, desks_n() > 1 ? desks_n() * DESK_W : 0, 0, bt_ok() ? 32 : 0, net_ok() ? 32 : 0,
 		audio_ok() ? 32 : 0, bar_vertical ? 40 : clock_width, 32 } };
 	int len = blen();
 	int fixed = 16, last = -1;
@@ -241,6 +256,7 @@ static int item_at(double px, double py) {
 		if (dx < 0 || dx >= l.w[m]) continue;
 		if (m == TASKS) return dx % (TILE + GAP) < TILE ? 1 + l.first + dx / (TILE + GAP) : -1;
 		if (m == TRAY) return HIT_TRAY + dx / TRAY_W;
+		if (m == DESKS) return HIT_DESK + dx / DESK_W;
 		return hits[m];
 	}
 	return -1;
@@ -261,16 +277,17 @@ uint32_t tile_color(const char *s) {
 static void draw_start(struct canvas *c, int x, int y) {
 	/* Xplora DE mark: an accent diamond with a light X cut through it.
 	 * Deliberately not the Windows logo. */
-	float cx = x + TILE / 2.0f, cy = y + TILE / 2.0f, r = 11;
+	float cx = x + TILE / 2.0f, cy = y + TILE / 2.0f, r = 11, k = paint_s(c);
 	uint32_t acc = b.theme.accent;
-	for (int j = y; j < y + TILE; j++) {
-		for (int i = x; i < x + TILE; i++) {
+	int W = paint_pw(c);
+	for (int j = paint_at(c, y); j < paint_at(c, y + TILE); j++) {
+		for (int i = paint_at(c, x); i < paint_at(c, x + TILE); i++) {
 			float cov = 0;
 			for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
-				float fx = i + (sx + 0.5f) / 4 - cx, fy = j + (sy + 0.5f) / 4 - cy;
+				float fx = (i + (sx + 0.5f) / 4) / k - cx, fy = (j + (sy + 0.5f) / 4) / k - cy;
 				if ((fx < 0 ? -fx : fx) + (fy < 0 ? -fy : fy) <= r) cov += 1.0f / 16;
 			}
-			if (cov > 0) c->px[j * c->w + i] = over(premul(acc, cov), c->px[j * c->w + i]);
+			if (cov > 0) c->px[j * W + i] = over(premul(acc, cov), c->px[j * W + i]);
 		}
 	}
 	float d = 4.2f;
@@ -294,6 +311,13 @@ void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name
 void draw_app_icon(struct canvas *c, int x, int y, int size, const char *app_id, const char *icon) {
 	if (icon && *icon && icon_draw(c, x, y, size, icon)) return;
 	if (app_id && *app_id && icon_draw(c, x, y, size, icon_for_app(app_id))) return;
+	/* X11 games and Wine apps: the window's own icon, saved by the compositor */
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (app_id && *app_id && rt && !strchr(app_id, '/') && app_id[0] != '.') {
+		char p[600];
+		snprintf(p, sizeof(p), "%s/xde-icons/%s.png", rt, app_id);
+		if (!access(p, R_OK) && icon_draw(c, x, y, size, p)) return;
+	}
 	draw_letter_tile(c, x, y, size, app_id && *app_id ? app_id : "?");
 }
 
@@ -363,13 +387,13 @@ static const struct wl_callback_listener frame_listener = { .done = frame_done }
 static void draw_one(struct bout *o) {
 	if (!o->configured || o->w <= 0) return;
 	if (o->frame) { o->dirty = true; return; }
-	struct buf *x = shm_buf(o->bufs, o->w, o->h);
+	struct canvas c;
+	struct buf *x = surf_buf(o->surf, o->bufs, o->w, o->h, &c);
 	if (!x) { o->dirty = true; return; }
 	/* layout helpers read b.w/b.h and the hover state: point them at this bar */
 	int sw = b.w, sh = b.h, shov = b.hover, spr = b.press;
 	b.w = o->w; b.h = o->h;
 	if (o->surf != b.surf) b.hover = b.press = -1;
-	struct canvas c = { x->px, b.w, b.h };
 	/* transparency is just alpha in the buffer: the compositor blends one
 	 * strip, no blur, no extra pass */
 	float alpha = bar_transparent ? bar_opacity / 100.0f : 1;
@@ -397,6 +421,19 @@ static void draw_one(struct bout *o) {
 		if (bg) paint_rrect(&c, ix, iy, TILE, TILE, 4, bg);
 		if (i == 0) draw_start(&c, ix, iy);
 		else draw_app(&c, w, pins_get(e->pin), ix, iy);
+	}
+	for (int i = 0; l.w[DESKS] && i < desks_n(); i++) {
+		int dx, dy, dw, dh;
+		mod_rect(&l, DESKS, &dx, &dy, &dw, &dh);
+		if (bar_vertical) { dy += i * DESK_W; dh = DESK_W; }
+		else { dx += i * DESK_W; dw = DESK_W; }
+		bool cur = i == desks_current(), hov = b.hover == HIT_DESK + i;
+		if (cur || hov) paint_rrect(&c, dx + dw / 2 - 9, dy + dh / 2 - 9, 18, 18, 4,
+			cur ? b.theme.accent : b.press == HIT_DESK + i ? b.theme.bar_press : b.theme.bar_hover);
+		char num[4];
+		snprintf(num, sizeof(num), "%d", i + 1);
+		paint_text(&c, b.font, num, dx + (dw - paint_text_width(b.font, num)) / 2,
+			dy + dh / 2 + (b.font ? b.font->ascent : 12) / 2 - 1, dx + dw, cur ? 0xffffffff : b.theme.bar_fg2);
 	}
 	if (l.w[TRAY]) tray_draw(&c, l.x[TRAY], top, b.hover - HIT_TRAY, b.press - HIT_TRAY);
 	for (int m = BLUETOOTH; m < MODULES; m++) {
@@ -438,8 +475,7 @@ commit:
 	b.w = sw; b.h = sh; b.hover = shov; b.press = spr;
 	/* The overflow menu and its hit targets belong to the active screen. */
 	if ((sw != o->w || sh != o->h) && tray_total()) layout();
-	wl_surface_attach(o->surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(o->surf, 0, 0, o->w, o->h);
+	hidpi_attach(o->surf, x->wl, o->w, o->h);
 	struct wl_callback *cb = wl_surface_frame(o->surf);
 	wl_callback_add_listener(cb, &frame_listener, o);
 	o->frame = cb;
@@ -447,6 +483,8 @@ commit:
 	x->busy = true;
 	o->dirty = false;
 }
+
+static void rescale(void *o) { draw_one(o); }
 
 static void draw(void) {
 	for (int i = 0; i < nout; i++) if (outs[i].surf) draw_one(&outs[i]);
@@ -476,7 +514,26 @@ static void t_app_id(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const c
 	struct win *w = win_of(h);
 	if (w) { free(w->app_id); w->app_id = strdup(s); w->icon_changed = true; }
 }
-static void t_out(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {}
+static void win_out_del(struct win *w, struct wl_output *o) {
+	for (int i = 0; i < w->nouts; i++) if (w->outs[i] == o) { w->outs[i] = w->outs[--w->nouts]; return; }
+}
+static void t_out_enter(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {
+	struct win *w = win_of(h);
+	if (!w || !o) return;
+	win_out_del(w, o);
+	if (w->nouts < 16) w->outs[w->nouts++] = o;
+	w->moved |= w->nouts == 1;
+}
+static void t_out_leave(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {
+	struct win *w = win_of(h);
+	if (!w || !o) return;
+	win_out_del(w, o);
+	w->moved |= !w->nouts;
+}
+/* we are about to drop this wl_output: no leave event can name it any more */
+void wins_forget_output(struct wl_output *o) {
+	for (int i = 0; i < b.nwin; i++) win_out_del(&b.wins[i], o);
+}
 static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *st) {
 	struct win *w = win_of(h);
 	if (!w) return;
@@ -492,11 +549,11 @@ static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
 	if (!w) return;
 	/* Browser tabs change title frequently. A title-only event cannot
 	 * change a tile with a known application icon. */
-	bool change = w->icon_changed || !w->app_id || !*w->app_id ||
+	bool change = w->icon_changed || w->moved || !w->app_id || !*w->app_id ||
 		w->activated != w->pending_activated || w->minimized != w->pending_minimized;
 	w->activated = w->pending_activated;
 	w->minimized = w->pending_minimized;
-	w->icon_changed = false;
+	w->icon_changed = w->moved = false;
 	if (change) draw();
 }
 static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
@@ -516,7 +573,7 @@ static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
 static void t_parent(void *d, struct zwlr_foreign_toplevel_handle_v1 *h,
 		struct zwlr_foreign_toplevel_handle_v1 *p) {}
 static const struct zwlr_foreign_toplevel_handle_v1_listener t_listener = {
-	.title = t_title, .app_id = t_app_id, .output_enter = t_out, .output_leave = t_out,
+	.title = t_title, .app_id = t_app_id, .output_enter = t_out_enter, .output_leave = t_out_leave,
 	.state = t_state, .done = t_done, .closed = t_closed, .parent = t_parent,
 };
 
@@ -721,6 +778,7 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 			if (i < HIT_TRAY && tray_menu_open()) tray_menu_close();
 			if (i >= HIT_SOUND && i <= HIT_BT) qs_show(i);
 			else if (i == HIT_CLOCK || i == HIT_BELL) panel_toggle(i == HIT_CLOCK ? CALENDAR : HISTORY);
+			else if (i >= HIT_DESK && i < HIT_DESK + desks_n()) desks_go(i - HIT_DESK);
 			else if (i >= HIT_TRAY) tray_click(i - HIT_TRAY, TRAY_LEFT,
 				tray_x0() + (i - HIT_TRAY) * TRAY_W + TRAY_W / 2);
 			else if (i == 0) { qs_close(); menu_toggle(); }
@@ -759,6 +817,7 @@ static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fix
 	if (b.ptr_surf && menu_owns(b.ptr_surf)) { menu_scroll(wl_fixed_to_double(v)); return; }
 	if (!is_bar(b.ptr_surf)) return;
 	if (b.hover == HIT_SOUND) qs_scroll(wl_fixed_to_double(v));
+	else if (b.hover >= HIT_DESK && b.hover < HIT_DESK + desks_n()) desks_go(desks_current() + (v > 0 ? 1 : -1));
 	else if (b.hover >= HIT_TRAY) {
 		layout();
 		tray_scroll(b.hover - HIT_TRAY, wl_fixed_to_double(v));
@@ -808,7 +867,9 @@ static void bar_surface_destroy(struct bout *o) {
 	if (o->frame) wl_callback_destroy(o->frame);
 	o->frame = NULL;
 	if (b.ptr_surf == o->surf) b.ptr_surf = NULL;
+	session_surface(o->surf, true);
 	zwlr_layer_surface_v1_destroy(o->lsurf);
+	hidpi_del(o->surf);
 	wl_surface_destroy(o->surf);
 	shm_bufs_free(o->bufs);
 	bool was_active = b.surf == o->surf;
@@ -819,14 +880,14 @@ static void bar_surface_destroy(struct bout *o) {
 	if (was_active) {
 		b.surf = NULL;
 		b.active_output = NULL;
-		for (int i = 0; i < nout; i++) if (outs[i].surf) { set_active(&outs[i]); break; }
+		for (int i = 0; i < nout; i++) if (outs[i].surf) { set_active(&outs[i]); session_surface(outs[i].surf, false); break; }
 		/* popups were on the active monitor: close them so nothing dangles */
 		panel_close(); menu_close(); qs_close(); tray_menu_close();
 	}
 }
 static void bar_destroy(struct bout *o) {
 	bar_surface_destroy(o);
-	if (o->out) wl_output_release(o->out);
+	if (o->out) { wins_forget_output(o->out); wl_output_release(o->out); }
 	/* slots never move: listeners and frame callbacks hold their address */
 	memset(o, 0, sizeof(*o));
 }
@@ -919,6 +980,7 @@ void bar_margin(struct zwlr_layer_surface_v1 *ls, int top, int right, int bottom
 }
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface,
 		uint32_t ver) {
+	hidpi_global(r, name, iface);
 	if (!strcmp(iface, wl_compositor_interface.name))
 		b.comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
 	else if (!strcmp(iface, wl_shm_interface.name))
@@ -942,6 +1004,10 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		wl_output_add_listener(o->out, &o_listener, o);
 		/* the bar appears on wl_output.done, once name and position are known */
 		if (desk_ready) desktop_output_add(name, wl_registry_bind(r, name, &wl_output_interface, ver < 3 ? ver : 3));
+	} else if (!strcmp(iface, "ext_workspace_manager_v1")) {
+		desks_bind(r, name);
+	} else if (!strcmp(iface, "zwp_idle_inhibit_manager_v1")) {
+		session_bind_inhibit(r, name);
 	} else if (!strcmp(iface, "ext_data_control_manager_v1")) {
 		clip_bind(r, name, ver);
 	} else if (!strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name)) {
@@ -975,6 +1041,7 @@ static void bar_create(struct bout *o) {
 		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM,
 		ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT | ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM };
 	o->surf = wl_compositor_create_surface(b.comp);
+	hidpi_add(o->surf, rescale, o);
 	o->lsurf = zwlr_layer_shell_v1_get_layer_surface(b.ls, o->surf, o->out,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-bar");
 	zwlr_layer_surface_v1_add_listener(o->lsurf, &ls_listener, o);
@@ -984,6 +1051,7 @@ static void bar_create(struct bout *o) {
 	zwlr_layer_surface_v1_set_exclusive_zone(o->lsurf, bar_autohide ? 0 : BAR_H);
 	o->hidden = false;
 	wl_surface_commit(o->surf);
+	session_surface(o->surf, false);
 	if (bar_autohide) hide_arm(1500);
 }
 
@@ -1038,7 +1106,8 @@ int main(void) {
 	hide_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	if (bar_autohide) hide_arm(1500);
 	clip_init();
-	struct pollfd fds[12] = {
+	session_init(); /* last: programs that start at login find the tray and the bus names */
+	struct pollfd fds[12 + SESSION_FDS] = {
 		{ .fd = wl_display_get_fd(b.dpy), .events = POLLIN },
 		{ .fd = tfd, .events = POLLIN },
 		{ .fd = ifd, .events = POLLIN },
@@ -1054,7 +1123,8 @@ int main(void) {
 		fds[9] = (struct pollfd){ .fd = desk_ready ? desktop_fd() : -1, .events = POLLIN };
 		fds[10] = (struct pollfd){ .fd = hide_fd, .events = POLLIN };
 		clip_pollfd(&fds[11]);
-		if (poll(fds, 12, to) < 0) {
+		session_pollfds(&fds[12]);
+		if (poll(fds, 12 + SESSION_FDS, to) < 0) {
 			wl_display_cancel_read(b.dpy);
 			if (errno == EINTR) continue;
 			break;
@@ -1109,6 +1179,7 @@ int main(void) {
 		qs_dispatch(&fds[6]);
 		net_dispatch(&fds[8]);
 		bt_after_dispatch();
+		session_dispatch(&fds[12]);
 		if (fds[9].revents & POLLIN) desktop_dispatch();
 		clip_dispatch(&fds[11]);
 		if (fds[10].revents & POLLIN) {
@@ -1142,6 +1213,7 @@ int main(void) {
 							tray_dump(gf, tray_x0(), b.h / 2);
 							taskmenu_dump(gf);
 							qs_dump(gf);
+							session_dump(gf);
 							clip_dump(gf);
 							fprintf(gf, "taskbar\t%d\t%d\t%d\t%d\t%d\n", bar_autohide, bar_transparent,
 								bar_opacity, bar_locked, nent);
@@ -1172,7 +1244,7 @@ int main(void) {
 					else if (!strcmp(line, "clipclear")) clip_clear();
 					else if (!strcmp(line, "clip")) { if (menu_is_open()) menu_close(); qs_close(); panel_close(); clip_toggle(); bars_reveal(); }
 					else if (!strcmp(line, "qs")) { if (menu_is_open()) menu_close(); qs_toggle(); bars_reveal(); }
-					else qs_command(line);
+					else if (!session_command(line)) qs_command(line);
 			}
 		}
 	}

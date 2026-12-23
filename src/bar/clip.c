@@ -479,11 +479,13 @@ static void glyph_pin(struct canvas *cv, int x, int y, bool on, uint32_t fg) {
 	paint_line(cv, x + 8, y + 9, x + 8, y + 16, 1.4f, fg);
 }
 
+static void cdraw(void);
+static void rescale(void *d) { cdraw(); }
 static void cdraw(void) {
 	if (!c.surf || !c.configured) return;
-	struct buf *x = shm_buf(c.bufs, CW, c.h);
+	struct canvas cv;
+	struct buf *x = surf_buf(c.surf, c.bufs, CW, c.h, &cv);
 	if (!x) return;
-	struct canvas cv = { x->px, CW, c.h };
 	const struct xde_theme *t = &b.theme;
 	memset(x->px, 0, x->size);
 	paint_rrect(&cv, 0, 0, CW, c.h, 8, t->menu_border);
@@ -504,19 +506,14 @@ static void cdraw(void) {
 		uint32_t bg = (c.hover == i || c.hover == HIT_DEL + i || c.hover == HIT_PIN + i || c.sel == i) ? t->menu_sel : t->menu_field;
 		int top = ry < HEAD ? HEAD : ry, bot = ry + rh > c.h - 4 ? c.h - 4 : ry + rh;
 		if (bot <= top) continue;
-		body.px = cv.px + top * CW;
+		body.px = cv.px + paint_at(&cv, top) * paint_pw(&cv);
 		body.h = bot - top;
+		body.ph = paint_at(&cv, bot) - paint_at(&cv, top);
 		int oy = ry - top;
 		paint_rrect(&body, 8, oy, CW - 16, rh, 6, bg);
 		if (it->image) {
 			int ix = (CW - it->tw) / 2, iy = oy + (rh - it->th) / 2;
-			for (int j = 0; j < it->th; j++) {
-				if (iy + j < 0 || iy + j >= body.h) continue;
-				for (int k = 0; k < it->tw; k++) {
-					uint32_t *dst = &body.px[(iy + j) * CW + ix + k];
-					*dst = over(it->thumb[j * it->tw + k], *dst);
-				}
-			}
+			paint_image(&body, ix, iy, it->tw, it->th, it->thumb, it->tw, it->th);
 		} else {
 			const char *s = it->preview;
 			int w = CW - 16 - 16 - 80;
@@ -553,8 +550,7 @@ static void cdraw(void) {
 	paint_text(&cv, b.font, "Clear all", CW - 104 + (92 - paint_text_width(b.font, "Clear all")) / 2, 26 + asc / 2,
 		CW, t->bar_fg);
 commit:
-	wl_surface_attach(c.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(c.surf, 0, 0, CW, c.h);
+	hidpi_attach(c.surf, x->wl, CW, c.h);
 	wl_surface_commit(c.surf);
 	x->busy = true;
 }
@@ -594,6 +590,7 @@ void clip_close(void) {
 	if (!c.surf) return;
 	if (b.ptr_surf == c.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(c.ls);
+	hidpi_del(c.surf);
 	wl_surface_destroy(c.surf);
 	shm_bufs_free(c.bufs);
 	c.surf = NULL; c.ls = NULL; c.configured = false;
@@ -604,6 +601,7 @@ void clip_toggle(void) {
 	c.sel = 0; c.scroll = 0; c.hover = -1;
 	c.h = popup_h();
 	c.surf = wl_compositor_create_surface(b.comp);
+	hidpi_add(c.surf, rescale, NULL);
 	c.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, c.surf, b.active_output,
 		ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "xde-clipboard");
 	zwlr_layer_surface_v1_add_listener(c.ls, &cls_l, NULL);

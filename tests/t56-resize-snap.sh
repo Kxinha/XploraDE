@@ -3,7 +3,7 @@
 source /proj/tests/lib.sh
 xde_start
 for i in $(seq 50); do dump | grep -q "^layer.xde-bar" && break; sleep 0.1; done
-f(){ IFS=$'\t' read _ _ X Y W H FOC SSD MAX MIN HOV SNAP <<<"$(win $1)"; }
+f(){ IFS=$'\t' read _ _ X Y W H FOC SSD MAX MIN HOV SNAP _ <<<"$(win $1)"; }
 drag(){ ctl cursor $1 $2; ctl press ${5:-0}; ctl cursor $(( ($1+$3)/2 )) $(( ($2+$4)/2 )); ctl cursor $3 $4; ctl release ${5:-0}; sleep 0.3; }
 foot -T A -w 500x300 sleep 60 & wait_win A; sleep 0.3
 f A; W0=$W; H0=$H

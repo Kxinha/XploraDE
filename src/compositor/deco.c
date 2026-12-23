@@ -69,6 +69,31 @@ int deco_button_at(struct xde_toplevel *t, double fx, double fy) {
 	return XDE_BTN_NONE; /* plain title area */
 }
 
+/* scale of the sharpest screen the window touches (0 = plain 100%) */
+static float scale_at(struct xde_server *s, const struct wlr_box *b) {
+	float k = 1;
+	struct xde_output *o;
+	wl_list_for_each(o, &s->outputs, link) {
+		struct wlr_box ob, hit;
+		wlr_output_layout_get_box(s->output_layout, o->wlr_output, &ob);
+		if (o->wlr_output->scale > k && wlr_box_intersection(&hit, &ob, b)) k = o->wlr_output->scale;
+	}
+	return k > 1 ? k : 0;
+}
+static float title_scale(struct xde_toplevel *t) {
+	struct wlr_box b = { t->scene_tree->node.x, t->scene_tree->node.y, tl_geo(t)->width, XDE_TITLE_H + tl_geo(t)->height };
+	return scale_at(t->server, &b);
+}
+/* moved to a screen with another scale, or the scale of the screen changed */
+void deco_rescale(struct xde_toplevel *t) {
+	if (t->title && tl_ready(t) && title_scale(t) != t->drawn_scale) deco_update(t);
+}
+static struct canvas canvas_scaled(int w, int h, float k) {
+	struct canvas c = { .w = w, .h = h, .s = k, .pw = w, .ph = h };
+	if (k > 0) { c.pw = (int)(w * k + 0.5f); c.ph = (int)(h * k + 0.5f); }
+	return c;
+}
+
 static void draw_title(struct xde_toplevel *t, int w) {
 	struct xde_server *s = t->server;
 	struct xde_theme *th = &s->theme;
@@ -76,8 +101,9 @@ static void draw_title(struct xde_toplevel *t, int w) {
 	bool round = !t->maximized && !t->snap; /* snapped and maximized windows are square */
 	int b = round ? 1 : 0;           /* border thickness inside the image */
 	int W = w + 2 * b, H = XDE_TITLE_H + b;
-	struct pixbuf *pb = pixbuf_create(W, H);
-	struct canvas c = { pb->data, W, H };
+	struct canvas c = canvas_scaled(W, H, t->drawn_scale);
+	struct pixbuf *pb = pixbuf_create(c.pw, c.ph);
+	c.px = pb->data;
 
 	uint32_t bg = active ? th->title_active : th->title_inactive;
 	uint32_t fg = active ? th->fg_active : th->fg_inactive;
@@ -123,20 +149,21 @@ static void draw_title(struct xde_toplevel *t, int w) {
 
 	if (round) { /* rounded top corners + 1 px border */
 		uint32_t bc = premul(active ? th->border_active : th->border_inactive, 1);
-		float r = XDE_RADIUS;
-		for (int j = 0; j < H; j++) {
-			for (int i = 0; i < W; i++) {
-				bool edge = j < r + 1 || i < r + 1 || i >= W - r - 1;
+		float k = paint_s(&c), r = XDE_RADIUS * k;
+		for (int j = 0; j < c.ph; j++) {
+			for (int i = 0; i < c.pw; i++) {
+				bool edge = j < r + 1 || i < r + 1 || i >= c.pw - r - 1;
 				if (!edge) continue;
-				float outer = paint_rr_cov(i, j, 0, 0, W, r);
-				float inner = paint_rr_cov(i, j, 1, 1, W - 1, r - 1);
-				uint32_t *p = &c.px[j * W + i];
+				float outer = paint_rr_cov(i, j, 0, 0, c.pw, r);
+				float inner = paint_rr_cov(i, j, k, k, c.pw - k, r - k);
+				uint32_t *p = &c.px[j * c.pw + i];
 				*p = over(scale(bc, outer - inner), scale(*p, inner));
 			}
 		}
 	}
 
 	wlr_scene_buffer_set_buffer(t->title, &pb->base);
+	wlr_scene_buffer_set_dest_size(t->title, c.s > 0 ? W : 0, c.s > 0 ? H : 0);
 	wlr_buffer_drop(&pb->base);
 	wlr_scene_node_set_position(&t->title->node, -b, -b);
 }
@@ -179,11 +206,12 @@ void deco_update(struct xde_toplevel *t) {
 	}
 	if (!show) return;
 
+	float scale = title_scale(t);
 	const char *title = tl_title(t) ? tl_title(t) : "";
 	bool same_title = t->title_text && strcmp(t->title_text, title) == 0;
 	if (t->title_w == g->width && t->title_active == active && same_title &&
 			t->drawn_hover == t->hover_btn && t->drawn_press == t->press_btn &&
-			t->drawn_max == t->maximized && t->drawn_snap == t->snap) {
+			t->drawn_max == t->maximized && t->drawn_snap == t->snap && t->drawn_scale == scale) {
 		return;
 	}
 	t->title_w = g->width;
@@ -192,6 +220,7 @@ void deco_update(struct xde_toplevel *t) {
 	t->drawn_press = t->press_btn;
 	t->drawn_max = t->maximized;
 	t->drawn_snap = t->snap;
+	t->drawn_scale = scale;
 	free(t->title_text);
 	t->title_text = strdup(title);
 	draw_title(t, g->width);
@@ -230,8 +259,9 @@ void switcher_draw(struct xde_server *server, struct wlr_box *on) {
 	int first = 0, shown = n < maxn ? n : maxn;
 	if (server->sw_sel >= shown) first = server->sw_sel - shown + 1;
 	int W = 2 * SW_PAD + shown * SW_CW + (shown - 1) * SW_GAP, H = 2 * SW_PAD + SW_CH;
-	struct pixbuf *pb = pixbuf_create(W, H);
-	struct canvas c = { pb->data, W, H };
+	struct canvas c = canvas_scaled(W, H, scale_at(server, on));
+	struct pixbuf *pb = pixbuf_create(c.pw, c.ph);
+	c.px = pb->data;
 	paint_rrect(&c, 0, 0, W, H, 8, premul(th->menu_border, 1));
 	paint_rrect(&c, 1, 1, W - 2, H - 2, 7, premul(th->menu_bg, 0.97f));
 	for (int i = 0; i < shown; i++) {
@@ -273,6 +303,7 @@ void switcher_draw(struct xde_server *server, struct wlr_box *on) {
 	}
 	switcher_hide(server);
 	server->switcher = wlr_scene_buffer_create(server->layer_tree[3], &pb->base);
+	if (c.s > 0) wlr_scene_buffer_set_dest_size(server->switcher, W, H);
 	wlr_buffer_drop(&pb->base);
 	wlr_scene_node_set_position(&server->switcher->node,
 		on->x + (on->width - W) / 2, on->y + (on->height - H) / 2);

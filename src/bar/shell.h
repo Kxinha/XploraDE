@@ -9,6 +9,7 @@
 #include "../common/paint.h"
 #include "../common/themefile.h"
 #include "../common/icons.h"
+#include "../common/hidpi.h"
 
 #define BAR_H 48
 #define TILE 40
@@ -19,6 +20,9 @@ struct win {
 	struct zwlr_foreign_toplevel_handle_v1 *h;
 	char *title, *app_id;
 	bool activated, minimized, pending_activated, pending_minimized, icon_changed;
+	struct wl_output *outs[16]; /* where it is; none = on another desktop */
+	int nouts;
+	bool moved;
 };
 
 struct buf {
@@ -63,6 +67,8 @@ extern struct bar_state b;
 
 /* Free (not busy) shm buffer of w x h from the pair, (re)created as needed. */
 struct buf *shm_buf(struct buf bufs[2], int w, int h);
+/* The same for a surface of w x h units: c is ready to draw on, at the scale of its screen. */
+struct buf *surf_buf(struct wl_surface *s, struct buf bufs[2], int w, int h, struct canvas *c);
 void shm_bufs_free(struct buf bufs[2]);
 uint32_t tile_color(const char *s);
 /* Rounded colored square with the first letter of name (until real icons). */
@@ -108,6 +114,12 @@ void desktop_redraw(void);
 void desktop_add_shortcut(const char *desktop_path);
 void desktop_dump(FILE *f);
 
+/* Virtual desktops (desks.c) */
+void desks_bind(struct wl_registry *r, uint32_t name);
+int desks_n(void);
+int desks_current(void);
+void desks_go(int i);
+
 /* Notifications (notify.c) */
 struct pollfd;
 bool notify_init(void);
@@ -123,6 +135,7 @@ struct sd_bus *notify_bus(void);
 
 /* Taskbar redraw (bar.c) */
 void draw_bar(void);
+void wins_forget_output(struct wl_output *o);
 
 /* Quick settings + volume OSD (qs.c) */
 void draw_speaker(struct canvas *c, float x, float y, float s, float vol, bool muted,
@@ -141,8 +154,8 @@ void qs_dispatch(struct pollfd *p);
 void qs_redraw(void);
 bool qs_key(uint32_t sym, const char *utf8);
 void qs_dump(FILE *f);
-enum module { START, TASKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL, MODULES };
-enum { HIT_CLOCK = 1000, HIT_BELL, HIT_SOUND = 2000, HIT_NETWORK, HIT_BT, HIT_TRAY = 3000 };
+enum module { START, TASKS, DESKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL, MODULES };
+enum { HIT_CLOCK = 1000, HIT_BELL, HIT_DESK = 1100 /* + desktop */, HIT_SOUND = 2000, HIT_NETWORK, HIT_BT, HIT_TRAY = 3000 };
 void qs_show(int part);
 int qs_part(void);
 enum panel_kind { PANEL_NONE, CALENDAR, HISTORY, CUSTOMIZE, ICONS };

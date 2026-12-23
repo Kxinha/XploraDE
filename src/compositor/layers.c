@@ -1,6 +1,14 @@
 /* wlr-layer-shell: bar, start menu, notifications, OSDs live here.
  * Exclusive zones shrink each output's usable box, which maximize uses. */
 #include "xde.h"
+#include <math.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
+
+void xde_surface_scale(struct wlr_surface *s, struct wlr_output *o) {
+	if (!o || o->scale <= 1) return;
+	wlr_fractional_scale_v1_notify_scale(s, o->scale);
+	wlr_surface_set_preferred_buffer_scale(s, (int)ceilf(o->scale));
+}
 
 struct xde_output *output_for(struct xde_server *server, struct wlr_output *wo) {
 	struct xde_output *o;
@@ -34,6 +42,14 @@ void layers_arrange(struct xde_output *output) {
 	if (changed && !server->out_applying) xde_refit_maximized(output);
 }
 
+static void layer_kb_drop(struct xde_layer *ly) {
+	struct xde_server *server = ly->server;
+	struct wlr_surface *s = ly->layer_surface->surface;
+	bool had = server->layer_kb == s || server->layer_excl == s;
+	if (server->layer_excl == s) server->layer_excl = NULL;
+	if (had) xde_kb_restore(server);
+}
+
 static void layer_map(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, map);
 	struct wlr_layer_surface_v1 *ls = ly->layer_surface;
@@ -42,6 +58,8 @@ static void layer_map(struct wl_listener *l, void *data) {
 	/* Menus and launchers on top/overlay that want the keyboard get it on map. */
 	if (ls->current.keyboard_interactive != ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE &&
 			ls->current.layer >= ZWLR_LAYER_SHELL_V1_LAYER_TOP) {
+		if (ls->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE)
+			ly->server->layer_excl = ls->surface;
 		ly->server->layer_kb = ls->surface;
 		xde_kb_enter(ly->server, ls->surface);
 	}
@@ -50,7 +68,7 @@ static void layer_map(struct wl_listener *l, void *data) {
 static void layer_unmap(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, unmap);
 	if (ly->server->desktop_kb == ly->layer_surface->surface) ly->server->desktop_kb = NULL;
-	if (ly->server->layer_kb == ly->layer_surface->surface) xde_kb_restore(ly->server);
+	layer_kb_drop(ly);
 	struct xde_output *o = output_for(ly->server, ly->layer_surface->output);
 	if (o) layers_arrange(o);
 }
@@ -73,7 +91,7 @@ static void layer_commit(struct wl_listener *l, void *data) {
 static void layer_destroy(struct wl_listener *l, void *data) {
 	struct xde_layer *ly = wl_container_of(l, ly, destroy);
 	if (ly->server->desktop_kb == ly->layer_surface->surface) ly->server->desktop_kb = NULL;
-	if (ly->server->layer_kb == ly->layer_surface->surface) xde_kb_restore(ly->server);
+	layer_kb_drop(ly);
 	wl_list_remove(&ly->link);
 	wl_list_remove(&ly->map.link);
 	wl_list_remove(&ly->unmap.link);
@@ -126,6 +144,7 @@ static void new_layer_surface(struct wl_listener *l, void *data) {
 		}
 		ls->output = o;
 	}
+	xde_surface_scale(ls->surface, ls->output);
 	struct xde_layer *ly = calloc(1, sizeof(*ly));
 	ly->server = server;
 	ly->layer_surface = ls;

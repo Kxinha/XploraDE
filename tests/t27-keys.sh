@@ -34,15 +34,15 @@ check "Esc cancels the switch" "[ $(f Xplora 7) = 1 ]"
 # snapping
 read _ _ X0 Y0 W0 H0 _ <<<"$(win Xplora)"
 wtype -M logo -k Left -m logo; sleep 0.4
-read _ _ X Y W H _ _ _ _ _ SN <<<"$(win Xplora)"
+read _ _ X Y W H _ _ _ _ _ SN _ <<<"$(win Xplora)"
 check "Win+Left snaps to the left half ($X,$Y ${W}x$H)" "[ $X = 0 ] && [ $Y = 0 ] && [ $W = 640 ] && [ $SN = 1 ]"
 foot -T Lado sh -c 'sleep 60' & wait_win Lado; sleep 0.3
 wtype -M logo -k Right -m logo; sleep 0.4
-read _ _ X Y W H _ _ _ _ _ SN <<<"$(win Lado)"
+read _ _ X Y W H _ _ _ _ _ SN _ <<<"$(win Lado)"
 check "Win+Right snaps to the right half" "[ $X = 640 ] && [ $W = 640 ] && [ $SN = 2 ]"
 grim $OUT/t27-snap.png
 wtype -M logo -k Left -m logo; sleep 0.4
-read _ _ X Y W H _ _ _ _ _ SN <<<"$(win Lado)"
+read _ _ X Y W H _ _ _ _ _ SN _ <<<"$(win Lado)"
 check "Win+Left on a right snapped window restores it" "[ $SN = 0 ] && [ $W != 640 ]"
 ctl focus Xplora
 # Win11: Win+Up on a left half goes to the top left quarter, Up again maximizes

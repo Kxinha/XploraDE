@@ -119,7 +119,7 @@ Section: x11
 Priority: optional
 Architecture: amd64
 Depends: $DEB_DEPENDS, xkb-data, dbus
-Recommends: xwayland, papirus-icon-theme, xdg-desktop-portal, foot
+Recommends: xwayland, papirus-icon-theme, xdg-desktop-portal, foot, polkitd
 Suggests: greetd, wl-clipboard, network-manager, bluez
 Maintainer: $PACKAGER
 Installed-Size: $size

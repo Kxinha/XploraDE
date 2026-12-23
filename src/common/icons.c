@@ -340,16 +340,18 @@ const uint32_t *icon_get(const char *name, int size) {
 }
 
 bool icon_draw(struct canvas *c, int x, int y, int size, const char *name) {
+	int W = paint_pw(c), H = paint_ph(c);
+	x = paint_at(c, x); y = paint_at(c, y); size = paint_at(c, size);
 	const uint32_t *px = icon_get(name, size);
 	if (!px) return false;
 	for (int j = 0; j < size; j++) {
 		int yy = y + j;
-		if (yy < 0 || yy >= c->h) continue;
+		if (yy < 0 || yy >= H) continue;
 		for (int i = 0; i < size; i++) {
 			int xx = x + i;
 			uint32_t s = px[j * size + i];
-			if (xx < 0 || xx >= c->w || !(s >> 24)) continue;
-			uint32_t *d = &c->px[(size_t)yy * c->w + xx];
+			if (xx < 0 || xx >= W || !(s >> 24)) continue;
+			uint32_t *d = &c->px[(size_t)yy * W + xx];
 			*d = (s >> 24) == 255 ? s : over(s, *d);
 		}
 	}
@@ -433,6 +435,50 @@ const char *icon_for_app(const char *app_id) {
 			bool name_match = l > strlen(tail) && !strcasecmp(e->d_name + l - strlen(tail), tail);
 			if (wm || name_match) icon = ic;
 			else free(ic);
+		}
+		closedir(dir);
+	}
+	/* Steam games: steam_app_N, Steam made a desktop file running rungameid/N
+	 * and installed hicolor steam_icon_N */
+	unsigned long gid = 0;
+	if (!icon && sscanf(lower, "steam_app_%lu", &gid) == 1 && gid) {
+		char want[64];
+		snprintf(want, sizeof(want), "steam_icon_%lu", gid);
+		if (icon_get(want, 32)) icon = strdup(want);
+		else icon = strdup("steam");
+	}
+	/* last try: a desktop file whose Exec program or Name is the id (anydesk, golivebypass) */
+	for (int d = 0; d < nd && !icon; d++) {
+		DIR *dir = opendir(dirs[d]);
+		if (!dir) continue;
+		struct dirent *e;
+		while (!icon && (e = readdir(dir))) {
+			size_t l = strlen(e->d_name);
+			if (l < 9 || strcmp(e->d_name + l - 8, ".desktop")) continue;
+			snprintf(path, sizeof(path), "%s/%s", dirs[d], e->d_name);
+			FILE *f = fopen(path, "r");
+			if (!f) continue;
+			char line[1024], ic[512] = "", prog[256] = "", name[256] = "";
+			bool main = false;
+			while (fgets(line, sizeof(line), f)) {
+				line[strcspn(line, "\r\n")] = 0;
+				if (line[0] == '[') { main = !strcmp(line, "[Desktop Entry]"); continue; }
+				if (!main) continue;
+				if (!strncmp(line, "Icon=", 5) && !ic[0]) snprintf(ic, sizeof(ic), "%s", line + 5);
+				else if (!strncmp(line, "Name=", 5) && !name[0]) snprintf(name, sizeof(name), "%s", line + 5);
+				else if (!strncmp(line, "Exec=", 5) && !prog[0]) {
+					char *s = line + 5;
+					while (*s == ' ') s++;
+					if (*s == '"') s++;
+					char *end = s + strcspn(s, " \"");
+					*end = 0;
+					char *b = strrchr(s, '/');
+					snprintf(prog, sizeof(prog), "%s", b ? b + 1 : s);
+				}
+			}
+			fclose(f);
+			if (ic[0] && ((prog[0] && !strcasecmp(prog, app_id)) || (name[0] && !strcasecmp(name, app_id))))
+				icon = strdup(ic);
 		}
 		closedir(dir);
 	}

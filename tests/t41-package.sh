@@ -10,6 +10,7 @@ check "session script" "grep -qx 'usr/bin/xplora-de-session' <<<\"\$L\""
 check "portal conf named for XploraDE" "grep -qx 'usr/share/xdg-desktop-portal/xplorade-portals.conf' <<<\"\$L\""
 check "no KDE or global files" "! grep -E 'plasma|kde|autostart|/portals.conf\$' <<<\"\$L\" | grep -q ."
 check "settings hidden in KDE" "bsdtar -xOf $P usr/share/applications/xde-settings.desktop | grep -q 'OnlyShowIn=XploraDE;'"
+check "password window and default apps list" "grep -qx 'usr/lib/xde-auth' <<<\"\$L\" && grep -qx 'usr/share/applications/xplorade-mimeapps.list' <<<\"\$L\""
 check "portal only in XploraDE" "bsdtar -xOf $P usr/share/xdg-desktop-portal/portals/xde.portal | grep -q 'UseIn=XploraDE'"
 snap(){ find /usr /etc -xdev 2>/dev/null | grep -v '^/etc/pacman.d/gnupg' | sort; }
 snap >/tmp/before

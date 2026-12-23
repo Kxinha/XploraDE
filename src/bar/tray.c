@@ -25,6 +25,7 @@
 
 struct item {
 	char *svc, *path;
+	char *owner;            /* unique bus name that registered it: it going away removes the item */
 	char *id, *title, *status, *icon_name, *theme_path, *menu;
 	bool is_menu, has_icon;
 	int policy, rank;
@@ -249,7 +250,7 @@ static void emit(const char *sig, const char *arg) {
 static void item_free(struct item *it) {
 	sd_bus_slot_unref(it->get);
 	sd_bus_slot_unref(it->sig);
-	free(it->svc); free(it->path); free(it->id); free(it->title); free(it->status);
+	free(it->svc); free(it->path); free(it->owner); free(it->id); free(it->title); free(it->status);
 	free(it->icon_name); free(it->theme_path); free(it->menu);
 	free(it);
 }
@@ -270,18 +271,30 @@ static int m_reg_item(sd_bus_message *m, void *ud, sd_bus_error *e) {
 	const char *arg, *sender = sd_bus_message_get_sender(m);
 	if (sd_bus_message_read(m, "s", &arg) < 0) return -EINVAL;
 	/* KDE style passes a bus name, Ayatana passes an object path on the
-	 * sender's connection */
-	const char *svc = arg[0] == '/' ? sender : arg;
-	const char *path = arg[0] == '/' ? arg : "/StatusNotifierItem";
-	if (!svc) return -EINVAL;
+	 * sender's connection, Chromium and Electron pass both as "name/path" */
+	char svcbuf[256];
+	const char *svc = arg, *path = "/StatusNotifierItem";
+	if (arg[0] == '/') { svc = sender; path = arg; }
+	else if (strchr(arg, '/')) {
+		size_t l = strcspn(arg, "/");
+		if (l >= sizeof(svcbuf)) return -EINVAL;
+		memcpy(svcbuf, arg, l);
+		svcbuf[l] = 0;
+		svc = svcbuf;
+		path = arg + l;
+	}
+	if (!svc || !*svc) return -EINVAL;
+	const char *owner = sender && *sender ? sender : svc;
 	for (int i = 0; i < t.n; i++)
-		if (!strcmp(t.it[i]->svc, svc) && !strcmp(t.it[i]->path, path))
+		if (!strcmp(t.it[i]->path, path) &&
+				(!strcmp(t.it[i]->svc, svc) || !strcmp(t.it[i]->owner, owner)))
 			return sd_bus_reply_method_return(m, "");
 	if (t.n == MAXI) return sd_bus_reply_method_return(m, "");
 	struct item *it = calloc(1, sizeof(*it));
 	it->rank = MAXI;
 	it->svc = strdup(svc);
 	it->path = strdup(path);
+	it->owner = strdup(owner);
 	t.it[t.n++] = it;
 	refresh_items();
 	sd_bus_match_signal_async(t.bus, &it->sig, svc, path, SNI, NULL, on_item_signal, NULL, it);
@@ -333,7 +346,7 @@ static int on_owner_changed(sd_bus_message *m, void *ud, sd_bus_error *e) {
 	const char *name, *old, *new;
 	if (sd_bus_message_read(m, "sss", &name, &old, &new) < 0 || *new) return 0;
 	for (int i = t.n - 1; i >= 0; i--)
-		if (!strcmp(t.it[i]->svc, name)) remove_at(i);
+		if (!strcmp(t.it[i]->svc, name) || !strcmp(t.it[i]->owner, name)) remove_at(i);
 	return 0;
 }
 
@@ -466,14 +479,7 @@ static void blit_icon(struct canvas *c, const struct item *it, int ox, int oy) {
 		draw_letter_tile(c, ox, oy, IC, it->id ? it->id : it->svc);
 		return;
 	}
-	for (int j = 0; j < IC; j++) {
-		if (oy + j < 0 || oy + j >= c->h) continue;
-		for (int i = 0; i < IC; i++) {
-			if (ox + i < 0 || ox + i >= c->w) continue;
-			uint32_t *d = &c->px[(oy + j) * c->w + ox + i];
-			*d = over(it->icon[j * IC + i], *d);
-		}
-	}
+	paint_image(c, ox, oy, IC, IC, it->icon, IC, IC);
 }
 
 void tray_draw(struct canvas *c, int x, int top, int hover, int press) {
@@ -626,14 +632,16 @@ static int mhit(double x, double y) {
 static void mframe_done(void *data, struct wl_callback *cb, uint32_t tm);
 static const struct wl_callback_listener mframe_listener = { .done = mframe_done };
 
+static void mdraw(void);
+static void rescale(void *d) { mdraw(); }
 static void mdraw(void) {
 	if (!t.surf || !t.configured || (!t.cur && t.mode == 0)) return;
 	if (t.frame_pending) { t.dirty = true; return; }
-	struct buf *x = shm_buf(t.bufs, t.w, t.h);
+	struct canvas c;
+	struct buf *x = surf_buf(t.surf, t.bufs, t.w, t.h, &c);
 	if (!x) { t.dirty = true; return; }
-	struct canvas c = { x->px, t.w, t.h };
 	const struct xde_theme *th = &b.theme;
-	memset(c.px, 0, (size_t)t.w * t.h * 4);
+	memset(x->px, 0, x->size);
 	paint_rrect(&c, 0, 0, t.w, t.h, 8, th->menu_border);
 	paint_rrect(&c, 1, 1, t.w - 2, t.h - 2, 7, th->menu_bg);
 	int asc = b.font ? b.font->ascent : 10, ry = MPAD, lx = 16;
@@ -675,8 +683,7 @@ static void mdraw(void) {
 		}
 		ry += MROW;
 	}
-	wl_surface_attach(t.surf, x->wl, 0, 0);
-	wl_surface_damage_buffer(t.surf, 0, 0, t.w, t.h);
+	hidpi_attach(t.surf, x->wl, t.w, t.h);
 	struct wl_callback *cb = wl_surface_frame(t.surf);
 	wl_callback_add_listener(cb, &mframe_listener, NULL);
 	t.frame_pending = true;
@@ -724,6 +731,7 @@ static void open_surface(void) {
 		if (menu_is_open()) menu_close();
 		if (qs_is_open()) qs_close();
 		t.surf = wl_compositor_create_surface(b.comp);
+		hidpi_add(t.surf, rescale, NULL);
 		t.ls = zwlr_layer_shell_v1_get_layer_surface(b.ls, t.surf, NULL,
 			ZWLR_LAYER_SHELL_V1_LAYER_TOP, "xde-traymenu");
 		zwlr_layer_surface_v1_add_listener(t.ls, &mls_listener, NULL);
@@ -859,6 +867,7 @@ void tray_menu_close(void) {
 	if (!t.surf) { draw_bar(); return; }
 	if (b.ptr_surf == t.surf) b.ptr_surf = NULL;
 	zwlr_layer_surface_v1_destroy(t.ls);
+	hidpi_del(t.surf);
 	wl_surface_destroy(t.surf);
 	t.surf = NULL;
 	t.ls = NULL;

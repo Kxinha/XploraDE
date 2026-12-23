@@ -41,7 +41,13 @@ static int inotify_ready(int fd, uint32_t mask, void *data) {
 			p += sizeof(*ev) + ev->len;
 		}
 	}
-	if (hit) { theme_load(server); xde_input_load(server); }
+	if (hit) {
+		theme_load(server);
+		xde_input_load(server);
+		ws_config(server);
+		idle_config(server);
+		color_config(server);
+	}
 	return 0;
 }
 

@@ -27,6 +27,7 @@
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "../common/paint.h"
+#include "../common/hidpi.h"
 #include "../common/themefile.h"
 
 #ifndef XDE_DATADIR
@@ -612,12 +613,13 @@ static uint32_t shot_version = 2;
 /* ---------- chooser overlay ---------- */
 static void draw_chooser(struct out *o) {
 	if (!o->ls || !o->sw) return;
-	int w = o->sw, h = o->sh, stride = w * 4;
-	size_t size = (size_t)stride * h;
+	int w = o->sw, h = o->sh;
+	struct canvas cv = hidpi_canvas(o->surf, w, h);
+	size_t size = (size_t)cv.pw * cv.ph * 4;
 	int fd = memfd_create("xde-portal-ui", MFD_CLOEXEC);
 	if (fd < 0 || ftruncate(fd, size) < 0) { if (fd >= 0) close(fd); return; }
 	uint32_t *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	struct canvas cv = { px, w, h };
+	cv.px = px;
 	struct xde_theme *t = &P.theme;
 	if (P.asking) {
 		paint_fill(&cv, 0, 0, w, h, 0x80000000);
@@ -661,16 +663,17 @@ static void draw_chooser(struct out *o) {
 	paint_text(&cv, P.font, l3, cx + (cw - paint_text_width(P.font, l3)) / 2, cy + 90, cx + cw, premul(t->accent, 1));
 commit:;
 	struct wl_shm_pool *pool = wl_shm_create_pool(P.shm, fd, size);
-	struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+	struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, cv.pw, cv.ph, cv.pw * 4, WL_SHM_FORMAT_ARGB8888);
 	wl_shm_pool_destroy(pool);
 	close(fd);
 	munmap(px, size);
-	wl_surface_attach(o->surf, b, 0, 0);
-	wl_surface_damage_buffer(o->surf, 0, 0, w, h);
+	hidpi_attach(o->surf, b, w, h);
 	wl_surface_commit(o->surf);
 	if (o->buf) wl_buffer_destroy(o->buf);
 	o->buf = b;
 }
+
+static void rescale(void *d) { for (int i = 0; i < P.nout; i++) if (P.outs[i].surf) draw_chooser(&P.outs[i]); }
 
 static void ls_configure(void *d, struct zwlr_layer_surface_v1 *s, uint32_t serial, uint32_t w, uint32_t h) {
 	struct out *o = d;
@@ -694,6 +697,7 @@ static void chooser_show(void) {
 	for (int i = 0; i < P.nout; i++) {
 		struct out *o = &P.outs[i];
 		o->surf = wl_compositor_create_surface(P.comp);
+		hidpi_add(o->surf, rescale, NULL);
 		o->ls = zwlr_layer_shell_v1_get_layer_surface(P.layer, o->surf, o->wl,
 			ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "xde-screenpick");
 		zwlr_layer_surface_v1_set_anchor(o->ls, 15);
@@ -709,7 +713,7 @@ static void chooser_hide(void) {
 	for (int i = 0; i < P.nout; i++) {
 		struct out *o = &P.outs[i];
 		if (o->ls) zwlr_layer_surface_v1_destroy(o->ls);
-		if (o->surf) wl_surface_destroy(o->surf);
+		if (o->surf) { hidpi_del(o->surf); wl_surface_destroy(o->surf); }
 		if (o->buf) wl_buffer_destroy(o->buf);
 		o->buf = NULL;
 		o->ls = NULL; o->surf = NULL; o->sw = 0; o->hover = false;
@@ -835,6 +839,7 @@ static void out_xdg(struct out *o) {
 
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
 	if (!strcmp(iface, wl_shm_interface.name)) P.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+	else if (hidpi_global(r, name, iface)) return;
 	else if (!strcmp(iface, wl_compositor_interface.name)) P.comp = wl_registry_bind(r, name, &wl_compositor_interface, 4);
 	else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name))
 		P.sc = wl_registry_bind(r, name, &zwlr_screencopy_manager_v1_interface, ver < 3 ? ver : 3);
