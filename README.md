@@ -1,6 +1,7 @@
 # Xplora DE
 
-**A lightweight Wayland desktop that looks and feels like Windows 11.** Written in C on top of
+**A lightweight, pure Wayland desktop with the look of KDE's Breeze and Dolphin.** Three themes, Dark,
+White and Void. Written in C on top of
 [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots) 0.20, with no GUI toolkit (pixman + fcft),
 and made to use less memory than IceWM + Xorg.
 
@@ -8,62 +9,85 @@ and made to use less memory than IceWM + Xorg.
 > and bugs (see [Known issues](#known-issues)). If you want to try it, you are very welcome:
 > open an [issue](../../issues) with what broke, or send a pull/merge request.
 
-![Desktop](docs/screenshots/03-start.png)
+> **The pictures and the features on this page are the next version**, which is being tested on real
+> hardware right now. The packages under [Install](#install) are still 0.7.1, with the older Windows 11
+> look and without the items listed under [Known issues](#known-issues).
+
+![Desktop](docs/screenshots/dark-03-menu.png)
 
 ## Why
 
-- **Windows 11 look.** Centered taskbar, Start menu with Pinned and All apps, quick settings,
-  Windows 11 title bars, snap layouts, Alt+Tab cards, Win+V clipboard history and a Windows 11 style
-  lock and login screen. Light, dark and a third "Dark" theme.
-- **Pure Wayland.** There is no X server in the session. Xwayland only starts when an X11 app
-  (Steam, games, older apps) connects and stops about 10 s after the last one closes.
+- **The look of KDE.** Flat panels, thin lines and tinted selections like Breeze: centered titles
+  with the app icon and arrow buttons, a menu with favorites and categories, a Settings app laid out
+  like Dolphin, and the same style on the lock screen, the login screen, the password window and
+  notices. **Dark** (Breeze Dark), **White** (Breeze Light) and **Void** (black with white and grey).
+- **Pure Wayland.** There is no X server in the session. Xwayland is only a bridge for
+  apps that are not on Wayland yet (Steam, many games): it starts when one connects and stops about
+  10 s after the last one closes.
 - **Light.** One compositor process and one shell process (`xde-bar`), single threaded, 0 CPU when
-  idle. Measured against IceWM + Xorg in the same VM (see [Performance](#performance)).
+  idle. Measured against KDE Plasma and IceWM + Xorg (see [Performance](#performance)).
 - **Native pieces, no extra daemons.** Notifications, tray (StatusNotifierItem), PipeWire volume
-  mixer, NetworkManager and BlueZ panels, xdg-desktop-portal backend, screenshots and a Settings app
-  are all part of the desktop.
+  mixer, NetworkManager and BlueZ panels, administrator password window, idle and suspend handling,
+  night light, xdg-desktop-portal backend, screenshots and a Settings app are all part of the desktop.
 
 ## Screenshots
 
 | | |
 |---|---|
-| ![Desktop](docs/screenshots/01-desktop.png) Desktop with icons and pinned apps | ![Windows](docs/screenshots/02-windows.png) Windows 11 style title bars |
-| ![Snap](docs/screenshots/05-snap.png) Snap (Win+arrows or drag to an edge) | ![Alt+Tab](docs/screenshots/06-alttab.png) Alt+Tab |
-| ![Clipboard](docs/screenshots/07-clipboard.png) Win+V clipboard history | ![Settings](docs/screenshots/08-settings.png) Settings app |
-| ![Lock](docs/screenshots/10-lock.png) Lock screen (Win+L) | ![Sign in](docs/screenshots/11-lock-signin.png) Sign in |
-| ![Light theme](docs/screenshots/09-light-start.png) Windows 11 light theme | |
+| ![White theme](docs/screenshots/white-03-menu.png) White | ![Void theme](docs/screenshots/void-03-menu.png) Void |
+| ![Windows](docs/screenshots/dark-02-windows.png) Windows | ![Snap](docs/screenshots/dark-05-snap.png) Snap (Super+arrows or drag to an edge) |
+| ![Settings in Dark](docs/screenshots/dark-08-settings.png) Settings in Dark | ![Settings in White](docs/screenshots/white-08-settings.png) Settings in White |
+| ![Alt+Tab](docs/screenshots/void-06-alttab.png) Alt+Tab in Void | ![Clipboard](docs/screenshots/dark-07-clipboard.png) Super+V clipboard history |
+| ![Lock](docs/screenshots/dark-10-lock.png) Lock screen (Super+L) | ![Sign in](docs/screenshots/dark-11-lock-signin.png) Sign in |
 
 The screenshots are made by [`docs/screenshots.sh`](docs/screenshots.sh) in a headless session
-(made up apps, generated wallpaper), so you can reproduce them.
+(made up apps, generated wallpaper).
 
 ## Features
 
 **Windows and shortcuts**
-- Server side Windows 11 title bars with minimize, maximize and close; resize from every edge, or
+- Server side title bars with the app icon, minimize, maximize and close; resize from every edge, or
   Alt/Super + right drag.
-- Snap: drag to an edge or a corner (with a preview), Win+Left/Right/Up/Down, quarters like
-  Windows 11.
-- Alt+Tab, Win+D (show desktop), Win+E (file manager), Win+L (lock), Win+V (clipboard),
-  Win+A (quick settings), Print (screenshot), Alt+F4. Custom shortcuts in Settings > Keyboard.
-- Real fullscreen for games with tearing (`wp_tearing_control_v1`) and VRR.
+- Snap: drag to an edge or a corner (with a preview), Super+Left/Right/Up/Down, halves and quarters.
+- Alt+Tab, Super+D (show desktop), Super+E (file manager), Super+L (lock), Super+V (clipboard),
+  Super+A (quick settings), Print (screenshot), Alt+F4. Custom shortcuts in Settings > Keyboard.
+- Real fullscreen for games with tearing (`wp_tearing_control_v1`) and VRR, pointer lock and relative
+  motion (native games and games running through Xwayland), explicit sync (`linux-drm-syncobj-v1`) when the GPU driver has it.
+- Drag and drop between apps (Esc cancels), middle click paste.
+- Virtual desktops (4 by default, 1 turns them off): Super+Ctrl+Left/Right or a number switches, add
+  Shift to take the window along. The taskbar shows them and lists only the windows of the current one.
+- Fractional scale: bar, menus, Settings, title bars and lock screen are drawn at the real pixels of
+  the screen, so 125 % or 150 % stays sharp (apps that come through Xwayland are stretched).
 
-**Taskbar and Start**
-- Taskbar at any edge, centered or left aligned, on every screen or only the main one.
+**Taskbar and menu**
+- Taskbar at any edge, left aligned or centered, on every screen or only the main one.
 - Pinned apps you can reorder by dragging, auto hide, transparent bar (no blur, costs nothing),
   lock the taskbar.
-- Start menu in Windows 11 style or KDE style (Favorites first), search, All apps, Pin to Start,
-  Add to Desktop, power button (lock, sign out, restart, shut down).
+- Application menu with Favorites first, categories, search, Add to Favorites, Add to Desktop, and
+  Leave (lock, sleep, sign out, restart, shut down).
 - System tray with drag to hide or reorder, notifications with history, calendar.
 
 **Quick settings and Settings app**
 - Wi-Fi, wired, VPN, hidden networks, mobile hotspot, known networks with IPv4/IPv6 settings.
 - Bluetooth pairing, output and microphone volume, per app volume mixer (PipeWire).
+- Search field that finds a page by what is on it.
 - Displays: arrange, rotate, resolution, refresh rate, scale, main display, Identify.
-- Personalization (theme, wallpaper, lock screen picture), Taskbar, Keyboard, Mouse & touchpad,
-  Clipboard and Accounts (profile photo) pages.
+- Default apps: browser, email, file manager, terminal, text editor, pictures, videos, music, PDF and
+  archives. The choice belongs to Xplora DE only, your other desktops keep theirs.
+- Startup apps: what opens by itself after you sign in (the standard XDG autostart folders), with a
+  switch for each one and a button to add more.
+- Power & lock: when the screen turns off, locks and the PC sleeps. Video and calls keep it on.
+- Night light: always on or by the clock, 2000 K to 6500 K, done by the graphics card.
+- Appearance (theme, wallpaper, lock screen picture), Taskbar, Keyboard, Mouse & touchpad,
+  Clipboard and User account (profile photo) pages.
 
 **Session**
-- `xde-lock` lock screen and `xde-greeter`, a Windows 11 style login screen for greetd (optional).
+- `xde-lock` lock screen and `xde-greeter`, a login screen for greetd (optional). It shows each user
+  with their own theme, picture and photo.
+- Administrator password window (polkit agent), so `pkexec`, package managers and disk tools can ask.
+  It only runs while a question is open.
+- Sleep locks first and only then lets the PC suspend. `loginctl lock-session` works too.
+- Media, volume, microphone and brightness keys. Media keys talk to whatever is playing (MPRIS).
 - Desktop icons with a right click menu, rename, Trash.
 - xdg-desktop-portal backend for screenshots and screen sharing.
 
@@ -74,11 +98,25 @@ Measured in the same KVM VM (Arch, virtio-gpu, session idle for 60 s) by
 
 | Session | Memory (PSS) | Idle CPU |
 |---|---|---|
-| **Xplora DE** (compositor + shell) | **17.6 MB** | **0 ticks/min** |
+| **Xplora DE** 0.7 (compositor + shell) | **17.6 MB** | **0 ticks/min** |
 | IceWM + Xorg (default, glamor) | 89.4 MB | 6 ticks/min |
 | IceWM + Xorg without acceleration (its best case) | 45.3 MB | 5 ticks/min |
 
-With an X11 app open Xwayland adds about 28 MB (it only exists while X apps are running). With no
+Against KDE Plasma 6.8.4, both installed in one VM (2 cores, 3 GB, 1280x800, no GPU), medians of four
+runs. The desktop is every process Plasma starts for itself, or `xde` + `xde-bar`:
+
+| | **Xplora DE** (next version) | KDE Plasma |
+|---|---|---|
+| Memory of the desktop, idle (PSS) | **21.6 MB** | 690 MB |
+| Memory in use in the whole VM, three terminals open | **374 MB** | 917 MB |
+| CPU, idle for 60 s | **4 M cycles** | 213 M cycles |
+| CPU, moving the mouse for 8 s | **269 M cycles** | 1665 M cycles |
+| CPU, text scrolling in a terminal for 10 s | **457 M cycles** | 9055 M cycles |
+
+Plasma does much more than Xplora DE, and without a GPU it draws with software OpenGL, which costs it
+more memory and CPU than on a real graphics card. In that same VM 0.7.1 uses 20.9 MB.
+
+With an app that needs it open, Xwayland adds about 28 MB (it only exists while one is running). With no
 real GPU Xplora DE draws with pixman instead of software GL; `WLR_RENDERER=gles2` or `vulkan`
 forces another renderer. The history of every measurement is in [`bench/results.tsv`](bench/results.tsv).
 
@@ -109,7 +147,7 @@ PAM rules, and screenshot/screen share portals need the installed package.
 
 ### Safe next to what you already have
 
-* Only new files, all named `xde*` or `xplora-de*`. The tests check every file against every package
+* Only new files, all named `xde*`, `xplora-de*` or `xplorade-*`. The tests check every file against every package
   in the Debian, Ubuntu, Fedora, openSUSE and Arch repositories: none is shared.
 * Debian, Ubuntu, Fedora and openSUSE ship wlroots 0.20 and fcft too old or not at all. The .deb and
   .rpm carry their own copies in `/usr/lib/xplora-de/lib`, reached only through Xplora DE's own
@@ -122,14 +160,15 @@ PAM rules, and screenshot/screen share portals need the installed package.
   folder `/var/lib/xplora-de`).
 
 Arch package needs: `wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
-systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme`.
+xcb-util-wm systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme` and any `ttf-font`.
 Recommended everywhere: Xwayland (Steam, games), `foot` (terminal), NetworkManager, BlueZ,
-`xdg-desktop-portal`, `wl-clipboard`, `greetd` (login screen), Papirus icons.
+`xdg-desktop-portal`, `polkit` (administrator password window), `wl-clipboard`, `greetd` (login
+screen), Papirus icons, Noto Sans (the font of the screenshots, else your system's sans font is used).
 
 After installing, **Xplora DE** shows up in the session list of SDDM or any display manager.
 Nothing of your current desktop is changed.
 
-### Optional: the Windows 11 style login screen (greetd)
+### Optional: the Xplora DE login screen (greetd)
 
 | You want | Command |
 |---|---|
@@ -145,32 +184,51 @@ Everything can be changed in the Settings app. The files live in `~/.config/xplo
 
 | File | What |
 |---|---|
-| `xde.conf` | theme, wallpaper, lock screen picture, main display, menu style, keyboard, mouse, shortcuts |
+| `xde.conf` | theme, wallpaper, lock screen picture, main display, keyboard, mouse, shortcuts, desktops, idle times, night light, terminal |
 | `bar.conf` | taskbar position and alignment, pinned apps, tray order and visibility |
 | `outputs.conf` | monitor layout, mode, scale, rotation |
+| `autostart.off` | startup apps you turned off (only here, your other desktops still open them) |
+
+Default apps go to `~/.config/xplorade-mimeapps.list`, the standard per desktop file.
 
 Logs: `~/.local/state/xplora-de/xde.log` (session) and `/var/cache/xde-greeter/greeter.log` (login screen).
 
 ## Known issues
 
-Xplora DE is in beta. Things already known in 0.7.1:
+Xplora DE is in beta. Known in 0.7.1, already done and coming in the next release:
 
 - Games can open on a secondary monitor instead of the main one.
 - Steam's own minimize button does not minimize it.
 - Snap on a portrait (rotated) monitor still offers left/right halves instead of top/bottom.
-- X11 games and Wine apps without a desktop file show a letter instead of their icon.
+- Games and Wine apps running through Xwayland show a letter instead of their icon when they have no
+  desktop file.
 - Some Chromium/Electron tray icons (Chrome, Discord based apps) can show up twice, without an icon,
   or not respond to clicks.
+- No drag and drop between apps, no pointer lock (3D games cannot turn the camera freely), no
+  explicit sync, and the taskbar does not come back if it crashes.
+- Alt+F4 on a window that came through Xwayland closes the whole session.
+- No startup apps, no password window for admin tasks, no suspend, no screen off or lock when idle, no
+  default apps page.
+- The old look: 0.7.1 still looks like Windows 11. The new one replaces it for good; `win11-light` and
+  `win11-dark` in an old `xde.conf` become White and Dark by themselves.
+- No virtual desktops, middle click paste, media and brightness keys or night light, and a blurry bar
+  on screens with fractional scale.
 
-Fixes for these are being worked on. Please open an issue for anything else.
+Still missing:
+
+- Dropping files on the desktop icons.
+- Sharp apps through Xwayland on scaled screens.
+- Night light needs a graphics driver with a gamma table. Virtual machines usually have none.
+
+Please open an issue for anything else.
 
 ## Contributing
 
 Issues and pull/merge requests are welcome on [GitHub](https://github.com/Kxinha/XploraDE) and
 [GitLab](https://gitlab.com/kxinha/XploraDE).
 
-- Code: `src/compositor` (wlroots compositor `xde`), `src/bar` (taskbar, Start, tray, quick
-  settings, notifications, clipboard), `src/settings`, `src/lock` (lock screen and greeter),
+- Code: `src/compositor` (wlroots compositor `xde`), `src/bar` (taskbar, menu, tray, quick
+  settings, notifications, clipboard, session), `src/settings`, `src/lock` (lock screen and greeter), `src/auth` (password window),
   `src/portal`, `src/shot`, `src/common`.
 - Build and test in a throwaway container, so your session is never touched:
   `tests/dev.sh 'meson setup build && ninja -C build'`, then for example
@@ -182,6 +240,6 @@ Issues and pull/merge requests are welcome on [GitHub](https://github.com/Kxinha
 
 ## License
 
-[MIT](LICENSE). The bundled Selawik font is under the SIL Open Font License ([data/fonts/OFL.txt](data/fonts/OFL.txt)).
-Xplora DE is an independent project and is not affiliated with Microsoft. "Windows" is a trademark
-of Microsoft Corporation; it is only used here to describe the look.
+[MIT](LICENSE). Xplora DE is an independent project and is not part of KDE. The Dark and White themes
+follow the colors of KDE's Breeze; no KDE code or artwork is included. Version 0.7.1 bundles the
+Selawik font, which is under the SIL Open Font License; the next version bundles no font.
