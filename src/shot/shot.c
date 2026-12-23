@@ -1,23 +1,30 @@
-/* xde-shot: built in screenshot tool, Flameshot style.
- *   xde-shot        frozen screen, drag a region (click = whole monitor, Enter = monitor
- *                   under the pointer, Esc / right click = cancel)
+/* xde-shot: what the Print key runs.
+ *   xde-shot        Flameshot, open on the monitor with the mouse. The built in tool below
+ *                   takes over when Flameshot is missing, older than 14 or fails
+ *   xde-shot -b     the built in tool: frozen screen, drag a region (click = whole monitor,
+ *                   Enter = monitor under the pointer, Esc / right click = cancel)
  *   xde-shot -f     every monitor at once, no questions
- * The picture goes to Pictures/Screenshots and to the clipboard (image/png).
+ *   xde-shot -o F   every monitor into the file F and nothing else (xde-portal uses it)
+ * The picture of -b and -f goes to Pictures/Screenshots and to the clipboard (image/png).
  * The process stays only while it owns the clipboard, like wl-copy. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <png.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <spawn.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/input-event-codes.h>
@@ -29,6 +36,8 @@
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
+#include "ext-data-control-v1-client-protocol.h"
+#include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
 #include "../common/look.h"
 
 #define MAXOUT 8
@@ -45,6 +54,7 @@ struct out {
 	size_t size;
 	int pw, ph, stride;
 	uint32_t fmt;
+	int turn;                       /* wl_output transform */
 	bool yinv, ready, failed;
 	/* overlay */
 	struct wl_surface *surf;
@@ -82,6 +92,7 @@ static struct {
 	struct out *cur;
 	double mx, my, ax, ay;
 	bool dragging, full, done, quit;
+	const char *file; /* -o */
 	uint32_t serial;
 	/* result */
 	unsigned char *png;
@@ -128,6 +139,33 @@ static bool to_xrgb(struct out *o, const uint8_t *src, uint32_t fmt, int stride,
 	o->px = dst;
 	o->stride = o->pw * 4;
 	o->fmt = WL_SHM_FORMAT_XRGB8888;
+	return true;
+}
+/* A turned monitor is captured the way its panel scans it, on its side: stand it up. */
+static bool upright(struct out *o) {
+	int t = o->turn, bw = o->pw, bh = o->ph;
+	if (!t) return true;
+	int w = t & 1 ? bh : bw, h = t & 1 ? bw : bh;
+	uint32_t *dst = malloc((size_t)w * h * 4);
+	if (!dst) return false;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			int bx = x, by = y;
+			switch (t) {
+			case WL_OUTPUT_TRANSFORM_90: bx = y; by = w - 1 - x; break;
+			case WL_OUTPUT_TRANSFORM_180: bx = w - 1 - x; by = h - 1 - y; break;
+			case WL_OUTPUT_TRANSFORM_270: bx = h - 1 - y; by = x; break;
+			case WL_OUTPUT_TRANSFORM_FLIPPED: bx = w - 1 - x; break;
+			case WL_OUTPUT_TRANSFORM_FLIPPED_90: bx = y; by = x; break;
+			case WL_OUTPUT_TRANSFORM_FLIPPED_180: by = h - 1 - y; break;
+			case WL_OUTPUT_TRANSFORM_FLIPPED_270: bx = h - 1 - y; by = w - 1 - x; break;
+			}
+			dst[(size_t)y * w + x] = o->px[(size_t)by * bw + bx];
+		}
+	free(o->px);
+	o->px = dst;
+	o->pw = w; o->ph = h;
+	o->stride = w * 4;
 	return true;
 }
 static void f_flags(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t fl) {
@@ -178,7 +216,7 @@ static void xo_name(void *d, struct zxdg_output_v1 *x, const char *n) {}
 static void xo_desc(void *d, struct zxdg_output_v1 *x, const char *n) {}
 static const struct zxdg_output_v1_listener xo_l = { xo_pos, xo_size, xo_done, xo_name, xo_desc };
 
-static void wo_geo(void *d, struct wl_output *w, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t tr) {}
+static void wo_geo(void *d, struct wl_output *w, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t tr) { ((struct out *)d)->turn = tr; }
 static void wo_mode(void *d, struct wl_output *w, uint32_t f, int32_t wd, int32_t ht, int32_t r) {}
 static void wo_done(void *d, struct wl_output *w) {}
 static void wo_scale(void *d, struct wl_output *w, int32_t f) {}
@@ -280,7 +318,7 @@ static bool encode(struct out *o, int x, int y, int w, int h) {
 		png_set_write_fn(p, NULL, png_mem, png_flush);
 		png_set_IHDR(p, info, w, h, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
 			PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-		png_set_compression_level(p, 3);
+		png_set_compression_level(p, S.file ? 1 : 3); /* -o: somebody is waiting for it */
 		png_write_info(p, info);
 		for (int j = 0; j < h; j++) {
 			const uint32_t *s = (const uint32_t *)((uint8_t *)o->px + (size_t)(y + j) * o->stride) + x;
@@ -295,7 +333,7 @@ static bool encode(struct out *o, int x, int y, int w, int h) {
 	return ok;
 }
 
-/* every output on one canvas at its logical position (scaled outputs are resampled) */
+/* every output on one canvas at its logical position, in the pixels of the sharpest one */
 static bool encode_all(void) {
 	int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);
 	for (int i = 0; i < S.n; i++) {
@@ -311,18 +349,25 @@ static bool encode_all(void) {
 	struct out *only = NULL;
 	for (int i = 0; i < S.n; i++) if (S.o[i].ready) { nready++; only = &S.o[i]; }
 	if (nready == 1) return encode(only, 0, 0, only->pw, only->ph);
-	struct out all = { .pw = x1 - x0, .ph = y1 - y0 };
+	double k = 1;
+	for (int i = 0; i < S.n; i++) {
+		struct out *o = &S.o[i];
+		if (o->ready && o->w && (double)o->pw / o->w > k) k = (double)o->pw / o->w;
+	}
+	struct out all = { .pw = lround((x1 - x0) * k), .ph = lround((y1 - y0) * k) };
 	all.stride = all.pw * 4;
 	all.px = calloc((size_t)all.pw * all.ph, 4);
 	if (!all.px) return false;
 	for (int i = 0; i < S.n; i++) {
 		struct out *o = &S.o[i];
 		if (!o->ready || !o->w || !o->h) continue;
-		for (int y = 0; y < o->h; y++) {
-			int sy = y * o->ph / o->h;
-			const uint32_t *s = (const uint32_t *)((uint8_t *)o->px + (size_t)sy * o->stride);
-			uint32_t *d = all.px + (size_t)(o->y - y0 + y) * all.pw + (o->x - x0);
-			for (int x = 0; x < o->w; x++) d[x] = s[x * o->pw / o->w];
+		int dx = lround((o->x - x0) * k), dy = lround((o->y - y0) * k), dw = lround(o->w * k), dh = lround(o->h * k);
+		if (dx + dw > all.pw) dw = all.pw - dx;
+		if (dy + dh > all.ph) dh = all.ph - dy;
+		for (int y = 0; y < dh; y++) {
+			const uint32_t *s = (const uint32_t *)((uint8_t *)o->px + (size_t)((int64_t)y * o->ph / dh) * o->stride);
+			uint32_t *d = all.px + (size_t)(dy + y) * all.pw + dx;
+			for (int x = 0; x < dw; x++) d[x] = s[(int64_t)x * o->pw / dw];
 		}
 	}
 	bool ok = encode(&all, 0, 0, all.pw, all.ph);
@@ -634,10 +679,209 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
 static const struct wl_registry_listener reg_l = { reg_global, reg_remove };
 
+/* ---------- Flameshot ---------- */
+extern char **environ;
+static int run(char *const argv[]) {
+	pid_t pid;
+	int st;
+	if (posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ) != 0) return 127;
+	while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) return 127;
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+}
+/* Its number for the monitor of the mouse (the compositor says which one that is).
+ * Flameshot counts them in the order they are announced, the same we see. */
+static int flameshot_screen(void) {
+	const char *want = getenv("XDE_SHOT_OUTPUT");
+	for (int i = 0; i < S.n; i++) if (want && !strcmp(S.o[i].name, want)) return i;
+	return S.n == 1 ? 0 : -1;
+}
+/* After a copy Flameshot leaves a whole Qt program behind (65 MB) only to hold the picture.
+ * We hold it instead, like for the built in tool, and that program can go. */
+static struct {
+	struct ext_data_control_manager_v1 *mgr;
+	struct ext_data_control_offer_v1 *last, *sel;
+	bool png, mark, last_png, last_mark; /* mark: only Flameshot and KDE programs add it to a picture */
+	int windows; /* open windows of Flameshot, like a pinned picture */
+	struct zwlr_foreign_toplevel_manager_v1 *tops;
+} K;
+static void of_mime(void *d, struct ext_data_control_offer_v1 *o, const char *mime) {
+	if (!strcmp(mime, "image/png")) K.last_png = true;
+	if (!strcmp(mime, "x-kde-force-image-copy")) K.last_mark = true;
+}
+static const struct ext_data_control_offer_v1_listener of_l = { of_mime };
+static void dc_offer(void *d, struct ext_data_control_device_v1 *v, struct ext_data_control_offer_v1 *o) {
+	K.last = o; K.last_png = K.last_mark = false;
+	ext_data_control_offer_v1_add_listener(o, &of_l, NULL);
+}
+static void dc_sel(void *d, struct ext_data_control_device_v1 *v, struct ext_data_control_offer_v1 *o) {
+	K.sel = o; K.png = o && o == K.last && K.last_png; K.mark = o && o == K.last && K.last_mark;
+}
+static void dc_fin(void *d, struct ext_data_control_device_v1 *v) {}
+static void dc_prim(void *d, struct ext_data_control_device_v1 *v, struct ext_data_control_offer_v1 *o) {}
+static const struct ext_data_control_device_v1_listener dc_l = { dc_offer, dc_sel, dc_fin, dc_prim };
+static void src_send(void *d, struct ext_data_control_source_v1 *s, const char *mime, int32_t fd) { ds_send(NULL, NULL, mime, fd); }
+static void src_gone(void *d, struct ext_data_control_source_v1 *s) { S.quit = true; }
+static const struct ext_data_control_source_v1_listener src_l = { src_send, src_gone };
+static void ft_str(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *s) {}
+static void ft_app(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *s) { if (strcasestr(s, "flameshot")) K.windows++; }
+static void ft_out(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {}
+static void ft_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *a) {}
+static void ft_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {}
+static void ft_parent(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *p) {}
+static const struct zwlr_foreign_toplevel_handle_v1_listener ft_l = {
+	.title = ft_str, .app_id = ft_app, .output_enter = ft_out, .output_leave = ft_out,
+	.state = ft_state, .done = ft_done, .closed = ft_done, .parent = ft_parent };
+static void fm_new(void *d, struct zwlr_foreign_toplevel_manager_v1 *m, struct zwlr_foreign_toplevel_handle_v1 *h) {
+	zwlr_foreign_toplevel_handle_v1_add_listener(h, &ft_l, NULL);
+}
+static void fm_fin(void *d, struct zwlr_foreign_toplevel_manager_v1 *m) {}
+static const struct zwlr_foreign_toplevel_manager_v1_listener fm_l = { fm_new, fm_fin };
+static void k_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+	if (!strcmp(iface, wl_seat_interface.name) && !S.seat) S.seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+	else if (!strcmp(iface, ext_data_control_manager_v1_interface.name)) K.mgr = wl_registry_bind(r, name, &ext_data_control_manager_v1_interface, 1);
+	else if (!strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name)) {
+		K.tops = wl_registry_bind(r, name, &zwlr_foreign_toplevel_manager_v1_interface, 1);
+		zwlr_foreign_toplevel_manager_v1_add_listener(K.tops, &fm_l, NULL);
+	}
+}
+static const struct wl_registry_listener k_l = { k_global, reg_remove };
+
+/* the process that owns Flameshot's name on the bus, 0 when none does */
+static pid_t flameshot_pid(void) {
+	sd_bus *bus = NULL;
+	sd_bus_message *r = NULL;
+	uint32_t pid = 0;
+	if (sd_bus_open_user(&bus) < 0) return 0;
+	if (sd_bus_call_method(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+			"GetConnectionUnixProcessID", NULL, &r, "s", "org.flameshot.Flameshot") >= 0) sd_bus_message_read(r, "u", &pid);
+	sd_bus_message_unref(r);
+	sd_bus_flush_close_unref(bus);
+	return pid;
+}
+static void hold_picture(void) {
+	memset(&S, 0, sizeof(S));
+	if (!(S.dpy = wl_display_connect(NULL))) return;
+	wl_registry_add_listener(wl_display_get_registry(S.dpy), &k_l, NULL);
+	wl_display_roundtrip(S.dpy);
+	if (!K.mgr || !S.seat) return;
+	struct ext_data_control_device_v1 *dev = ext_data_control_manager_v1_get_data_device(K.mgr, S.seat);
+	ext_data_control_device_v1_add_listener(dev, &dc_l, NULL);
+	/* it answers before the picture is really on the clipboard */
+	for (int i = 0; i < 60; i++) {
+		if (wl_display_roundtrip(S.dpy) < 0) return;
+		if (K.sel && K.mark && K.png) break;
+		usleep(50000);
+	}
+	int p[2];
+	if (!K.sel || !K.mark || !K.png || pipe2(p, O_CLOEXEC) < 0) return;
+	ext_data_control_offer_v1_receive(K.sel, "image/png", p[1]);
+	wl_display_flush(S.dpy);
+	close(p[1]);
+	size_t cap = 0;
+	for (;;) {
+		struct pollfd pf = { p[0], POLLIN, 0 };
+		if (S.png_len == cap) {
+			unsigned char *n = realloc(S.png, cap = cap ? cap * 2 : 1 << 20);
+			if (!n) { S.png_len = 0; break; }
+			S.png = n;
+		}
+		if (poll(&pf, 1, 5000) <= 0) { S.png_len = 0; break; }
+		ssize_t n = read(p[0], S.png + S.png_len, cap - S.png_len);
+		if (n < 0) S.png_len = 0;
+		if (n <= 0) break;
+		S.png_len += n;
+	}
+	close(p[0]);
+	if (S.png_len < 8 || memcmp(S.png, "\x89PNG", 4)) return;
+	struct ext_data_control_source_v1 *src = ext_data_control_manager_v1_create_data_source(K.mgr);
+	ext_data_control_source_v1_add_listener(src, &src_l, NULL);
+	ext_data_control_source_v1_offer(src, "image/png");
+	ext_data_control_device_v1_set_selection(dev, src);
+	wl_display_roundtrip(S.dpy);
+	pid_t pid = flameshot_pid();
+	if (pid > 1 && K.windows == 0) kill(pid, SIGTERM);
+	if (K.tops) zwlr_foreign_toplevel_manager_v1_stop(K.tops); /* no more wake ups */
+	while (!S.quit && wl_display_dispatch(S.dpy) >= 0) {}
+}
+
+/* The lock file also tells when the portal last took a picture (xde-shot -o touches it). */
+static void lock_path(char *out, size_t n) { snprintf(out, n, "%s/xde-flameshot.lock", getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "/nonexistent"); }
+static int64_t last_picture(void) {
+	char path[300];
+	struct stat st;
+	lock_path(path, sizeof(path));
+	return stat(path, &st) == 0 ? st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec : 0;
+}
+
+/* false: not usable, take the built in tool */
+static bool flameshot(void) {
+	const char *prog = getenv("XDE_FLAMESHOT"), *rt = getenv("XDG_RUNTIME_DIR");
+	if (!prog) prog = "flameshot";
+	if (!*prog || !rt) return false;
+	/* opening on a given monitor came with 14; before that it covers every monitor or asks */
+	char cmd[300], line[128] = "", path[300];
+	snprintf(cmd, sizeof(cmd), "%s --version 2>/dev/null", prog);
+	FILE *f = popen(cmd, "re");
+	if (f) { if (!fgets(line, sizeof(line), f)) line[0] = 0; pclose(f); }
+	const char *v = strpbrk(line, "0123456789");
+	if (!v || atoi(v) < 14) return false;
+	/* Print again while it is open: one is enough */
+	lock_path(path, sizeof(path));
+	int lock = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK) return true;
+
+	/* It takes the picture through the portal and does not start it. Asking for the
+	 * version starts it, and tells whether it can take screenshots at all. */
+	sd_bus *bus = NULL;
+	if (sd_bus_open_user(&bus) < 0) { if (lock >= 0) close(lock); return false; }
+	uint32_t ver = 0;
+	bool ok = sd_bus_get_property_trivial(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+		"org.freedesktop.portal.Screenshot", "version", NULL, 'u', &ver) >= 0;
+	/* The key was pressed: do not ask "Allow Flameshot to Take Screenshots?". This allows
+	 * Flameshot alone, by its name; the portal finds the name in the scope it runs in. */
+	if (ok) sd_bus_call_method(bus, "org.freedesktop.impl.portal.PermissionStore",
+		"/org/freedesktop/impl/portal/PermissionStore", "org.freedesktop.impl.portal.PermissionStore",
+		"SetPermission", NULL, NULL, "sbssas", "screenshot", 1, "screenshot", "org.flameshot.Flameshot", 1, "yes");
+	sd_bus_flush_close_unref(bus);
+	if (!ok) { if (lock >= 0) close(lock); return false; }
+
+	char unit[96], num[16];
+	snprintf(unit, sizeof(unit), "--unit=app-org.flameshot.Flameshot-%d.scope", getpid());
+	int n = flameshot_screen();
+	snprintf(num, sizeof(num), "%d", n);
+	wl_display_disconnect(S.dpy); /* it may stay open for minutes */
+	S.dpy = NULL;
+	bool before = flameshot_pid() != 0; /* the user keeps it running: not ours to close */
+	char *av[] = { "systemd-run", "--user", "--scope", "--quiet", "--collect", unit,
+		(char *)prog, n < 0 ? "gui" : "screen", n < 0 ? NULL : "--edit", "-n", num, NULL };
+	int64_t picture = last_picture();
+	time_t t0 = time(NULL);
+	int rc = access("/run/systemd/system", F_OK) == 0 ? run(av) : 1;
+	if (rc == 1 || rc == 127) rc = run(av + 6); /* no systemd for the user: the portal may ask once */
+	if (lock >= 0) close(lock);
+	if (rc == 0 && !before) hold_picture();
+	/* 2 is cancelled, but also what it says when the portal gave it no picture */
+	if (rc == 2 && last_picture() == picture && time(NULL) - t0 < 3) return false;
+	return rc == 0 || rc == 2;
+}
+
 int main(int argc, char **argv) {
-	S.full = argc > 1 && (!strcmp(argv[1], "-f") || !strcmp(argv[1], "--full"));
+	const char *opt = argc > 1 ? argv[1] : "";
+	S.full = !strcmp(opt, "-f") || !strcmp(opt, "--full");
+	if (!strcmp(opt, "-o") && argc > 2) { S.file = argv[2]; S.full = true; }
 	signal(SIGPIPE, SIG_IGN);
-	single_instance();
+	if (!*opt) {
+		S.dpy = wl_display_connect(NULL);
+		if (!S.dpy) { fprintf(stderr, "xde-shot: no Wayland display\n"); return 1; }
+		wl_registry_add_listener(wl_display_get_registry(S.dpy), &reg_l, NULL);
+		wl_display_roundtrip(S.dpy);
+		wl_display_roundtrip(S.dpy); /* names */
+		bool done = flameshot();
+		if (done) return 0;
+		if (S.dpy) wl_display_disconnect(S.dpy);
+		memset(&S, 0, sizeof(S));
+	}
+	if (!S.file) single_instance();
 	S.dpy = wl_display_connect(NULL);
 	if (!S.dpy) { fprintf(stderr, "xde-shot: no Wayland display\n"); return 1; }
 	wl_registry_add_listener(wl_display_get_registry(S.dpy), &reg_l, NULL);
@@ -683,6 +927,7 @@ int main(int argc, char **argv) {
 		struct out *o = &S.o[i];
 		if (!o->ready && o->px) { munmap(o->px, o->size); o->px = NULL; }
 		if (!o->ready && compositor_copy(o)) o->ready = true;
+		if (o->ready && !upright(o)) o->ready = false;
 		got += o->ready;
 	}
 	if (!got) {
@@ -693,6 +938,17 @@ int main(int argc, char **argv) {
 	for (int i = 0; i < S.n; i++) {
 		struct out *o = &S.o[i];
 		if (!o->w || !o->h) { o->w = o->pw; o->h = o->ph; }
+	}
+	if (S.file) {
+		bool ok = encode_all();
+		FILE *f = ok ? fopen(S.file, "we") : NULL;
+		ok = f && fwrite(S.png, 1, S.png_len, f) == S.png_len;
+		if (f && fclose(f) != 0) ok = false;
+		char path[300];
+		lock_path(path, sizeof(path));
+		if (ok) utimensat(AT_FDCWD, path, NULL, 0);
+		else unlink(S.file);
+		return ok ? 0 : 1;
 	}
 	if (S.ddm && S.seat) S.dd = wl_data_device_manager_get_data_device(S.ddm, S.seat);
 	if (!S.full) {

@@ -6,6 +6,8 @@ export XDE_BAR=${XDE_BAR:-/proj/build/xde-bar}
 export XDE_DATA_DIR=/proj/data XDG_CONFIG_HOME=/tmp/cfg; mkdir -p $XDG_CONFIG_HOME/xplora-de
 # Settings writes "id x y w h" of everything clickable here, press uses it
 export XDE_SETTINGS_HITS=/tmp/hits
+# Print opens the built in tool in tests, t82 is the one about Flameshot
+export XDE_FLAMESHOT=
 OUT=${OUT:-/proj/tests/out}; mkdir -p $OUT
 PASS=0; FAIL=0
 ok(){ echo "PASS $1"; PASS=$((PASS+1)); }

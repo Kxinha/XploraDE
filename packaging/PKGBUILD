@@ -1,15 +1,15 @@
 # Local build: makepkg -si inside packaging/ (source is the repo itself)
 pkgname=xplora-de
-pkgver=0.8.0
+pkgver=0.8.1
 pkgrel=1
 pkgdesc='Lightweight pure Wayland desktop with the look of KDE Breeze'
 arch=(x86_64)
 license=(MIT)
 depends=(wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo xcb-util-wm
-         systemd-libs libpipewire pam dbus curl nanosvg papirus-icon-theme ttf-font)
+         systemd-libs libpipewire pam dbus curl nanosvg papirus-icon-theme ttf-font
+         flameshot xdg-desktop-portal)
 makedepends=(meson ninja wayland-protocols tllist)
-optdepends=('xdg-desktop-portal: screenshots and screen sharing'
-            'foot: default terminal'
+optdepends=('foot: default terminal'
             'bluez: Bluetooth panel'
             'networkmanager: network panel'
             'greetd: login screen (xde-greeter)'

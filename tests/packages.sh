@@ -85,6 +85,7 @@ check "no wlroots added to the system library path" "[ \"$FAM\" = arch ] || ! ld
 miss=$(for f in /usr/bin/xde* /usr/lib/xde-* /usr/lib/xplora-de/lib/*; do [ -f "$f" ] && ldd "$f" 2>/dev/null | grep 'not found'; done | sort -u)
 check "every program finds all its libraries ${miss:+[$miss]}" "[ -z \"\$miss\" ]"
 check "a font came along, so there is text ($(fc-match -f %{family} sans-serif))" "fc-list | grep -q ."
+case $FAM in deb) ;; *) check "Flameshot 14 or later came along ($(QT_QPA_PLATFORM=offscreen flameshot --version 2>&1 | head -1))" "flameshot --version 2>/dev/null | grep -qE 'v(1[4-9]|[2-9][0-9])'" ;; esac
 check "lock screen PAM file installed" "[ -f /etc/pam.d/xde-lock ]"
 check "/var/lib/xplora-de/users is 1777" "[ \"\$(stat -c %a /var/lib/xplora-de/users)\" = 1777 ]"
 # ---- 3. session headless, as a normal user

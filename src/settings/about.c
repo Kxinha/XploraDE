@@ -446,7 +446,7 @@ int page_about(struct canvas *c, int x0, int y, int cw) {
 		snprintf(sub, sizeof(sub), "Save your work, then restart to use it. Signing out and in again is enough too.");
 		break;
 	case U_FAIL:
-		snprintf(head, sizeof(head), "The update did not finish");
+		snprintf(head, sizeof(head), A.version[0] ? "The update did not finish" : "Could not look for updates");
 		snprintf(sub, sizeof(sub), "%s", A.error[0] ? A.error : "The reason is in the log below.");
 		break;
 	}

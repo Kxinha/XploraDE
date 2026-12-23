@@ -9,7 +9,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <png.h>
+#include <spawn.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,7 +105,11 @@ static struct {
 	struct pw_context *ctx;
 	struct pw_core *core;
 	struct cast *casts;
-	int busy; /* pending screenshots */
+	int busy; /* pending requests */
+	sd_bus_message *shot; /* Screenshot() waiting for xde-shot */
+	pid_t shot_pid;
+	int shot_fd;
+	char shot_file[600];
 	time_t idle_since;
 	/* chooser / access dialog */
 	struct cast *choosing;
@@ -185,13 +191,6 @@ static int reply_empty(sd_bus_message *m, uint32_t response) {
 }
 
 /* ---------- Screenshot ---------- */
-struct shot {
-	sd_bus_message *m;
-	struct cap caps[MAXOUT];
-	int n, left;
-	bool failed;
-};
-
 static void pictures_dir(char *out, size_t len) {
 	const char *home = getenv("HOME");
 	char cfg[512], line[512];
@@ -217,33 +216,7 @@ static void pictures_dir(char *out, size_t len) {
 	mkdir(out, 0755);
 }
 
-/* composes every output at its layout position and writes an RGB png */
-static bool write_png(struct shot *s, char *path, size_t len) {
-	int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30);
-	for (int i = 0; i < s->n; i++) {
-		struct out *o = s->caps[i].o;
-		if (o->x < x0) x0 = o->x;
-		if (o->y < y0) y0 = o->y;
-		if (o->x + s->caps[i].w > x1) x1 = o->x + s->caps[i].w;
-		if (o->y + s->caps[i].h > y1) y1 = o->y + s->caps[i].h;
-	}
-	int W = x1 - x0, H = y1 - y0;
-	if (W <= 0 || H <= 0) return false;
-	uint8_t *rgb = calloc((size_t)W * H, 3);
-	if (!rgb) return false;
-	for (int i = 0; i < s->n; i++) {
-		struct cap *c = &s->caps[i];
-		for (int y = 0; y < c->h; y++) {
-			int sy = c->yinv ? c->h - 1 - y : y;
-			uint32_t *src = (uint32_t *)((uint8_t *)c->px + (size_t)sy * c->stride);
-			uint8_t *dst = rgb + ((size_t)(c->o->y - y0 + y) * W + (c->o->x - x0)) * 3;
-			for (int x = 0; x < c->w; x++) {
-				dst[x * 3] = src[x] >> 16;
-				dst[x * 3 + 1] = src[x] >> 8;
-				dst[x * 3 + 2] = src[x];
-			}
-		}
-	}
+static void shot_path(char *path, size_t len) {
 	char dir[400];
 	pictures_dir(dir, sizeof(dir));
 	time_t t = time(NULL);
@@ -254,70 +227,50 @@ static bool write_png(struct shot *s, char *path, size_t len) {
 	snprintf(path, len, "%s/Screenshot %s.png", dir, stamp);
 	for (int k = 2; access(path, F_OK) == 0 && k < 100; k++)
 		snprintf(path, len, "%s/Screenshot %s (%d).png", dir, stamp, k);
-	FILE *f = fopen(path, "wb");
-	bool ok = false;
-	if (f) {
-		png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-		png_infop info = p ? png_create_info_struct(p) : NULL;
-		if (info && !setjmp(png_jmpbuf(p))) {
-			png_init_io(p, f);
-			png_set_IHDR(p, info, W, H, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
-				PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-			png_set_compression_level(p, 3);
-			png_write_info(p, info);
-			for (int y = 0; y < H; y++) png_write_row(p, rgb + (size_t)y * W * 3);
-			png_write_end(p, NULL);
-			ok = true;
-		}
-		png_destroy_write_struct(&p, &info);
-		fclose(f);
-	}
-	free(rgb);
-	return ok;
 }
 
-static void shot_finish(struct shot *s) {
-	char path[600];
-	if (!s->failed && write_png(s, path, sizeof(path))) {
+/* The picture is taken by xde-shot -o, the one place that knows every kind of screen:
+ * turned, scaled, 24 bit, or on a second graphics card. */
+static void shot_finish(void) {
+	int st = 0;
+	waitpid(P.shot_pid, &st, 0);
+	close(P.shot_fd);
+	P.shot_fd = -1;
+	sd_bus_message *m = P.shot;
+	P.shot = NULL;
+	if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
 		/* file URI: percent-encode what is not a safe path char */
 		char uri[2048] = "file://";
 		size_t k = strlen(uri);
-		for (const unsigned char *p = (const unsigned char *)path; *p && k + 4 < sizeof(uri); p++) {
+		for (const unsigned char *p = (const unsigned char *)P.shot_file; *p && k + 4 < sizeof(uri); p++) {
 			if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
 					strchr("/-_.~", *p)) uri[k++] = *p;
 			else k += sprintf(uri + k, "%%%02X", *p);
 		}
 		uri[k] = 0;
-		sd_bus_reply_method_return(s->m, "ua{sv}", 0, 1, "uri", "s", uri);
-		fprintf(stderr, "xde-portal: screenshot %s\n", path);
-	} else {
-		reply_empty(s->m, 2);
-	}
-	sd_bus_message_unref(s->m);
-	for (int i = 0; i < s->n; i++) cap_free(&s->caps[i]);
-	free(s);
+		sd_bus_reply_method_return(m, "ua{sv}", 0, 1, "uri", "s", uri);
+		fprintf(stderr, "xde-portal: screenshot %s\n", P.shot_file);
+	} else reply_empty(m, 2);
+	sd_bus_message_unref(m);
 	P.busy--;
 	P.idle_since = time(NULL);
 }
 
-static void shot_cap_done(struct cap *c, bool ok) {
-	struct shot *s = c->ud;
-	if (!ok) s->failed = true;
-	if (c->fr) { zwlr_screencopy_frame_v1_destroy(c->fr); c->fr = NULL; }
-	if (--s->left == 0) shot_finish(s);
-}
-
 static int m_screenshot(sd_bus_message *m, void *ud, sd_bus_error *e) {
-	if (!P.nout || !P.sc) return reply_empty(m, 2);
-	struct shot *s = calloc(1, sizeof(*s));
-	s->m = sd_bus_message_ref(m);
-	s->n = s->left = P.nout;
+	if (P.shot) return reply_empty(m, 2); /* one at a time */
+	char prog[600];
+	ssize_t n = readlink("/proc/self/exe", prog, sizeof(prog) - 16);
+	prog[n > 0 ? n : 0] = 0;
+	char *slash = strrchr(prog, '/');
+	if (slash) strcpy(slash + 1, "xde-shot"); /* the build directory */
+	if (!slash || access(prog, X_OK) != 0) snprintf(prog, sizeof(prog), "%s/xde-shot", XDE_BINDIR);
+	shot_path(P.shot_file, sizeof(P.shot_file));
+	char *av[] = { prog, "-o", P.shot_file, NULL };
+	if (posix_spawn(&P.shot_pid, prog, NULL, NULL, av, environ) != 0) return reply_empty(m, 2);
+	P.shot_fd = syscall(SYS_pidfd_open, P.shot_pid, 0);
+	P.shot = sd_bus_message_ref(m);
 	P.busy++;
-	for (int i = 0; i < P.nout; i++) {
-		s->caps[i].done = shot_cap_done;
-		s->caps[i].ud = s;
-		cap_start(&s->caps[i], &P.outs[i], false, false);
-	}
+	if (P.shot_fd < 0) shot_finish(); /* no pidfd: just wait for it */
 	return 1;
 }
 
@@ -916,7 +869,7 @@ int main(void) {
 	fprintf(stderr, "xde-portal: ready, %d output(s)\n", P.nout);
 
 	P.idle_since = time(NULL);
-	struct pollfd fds[3];
+	struct pollfd fds[4];
 	pw_loop_enter(P.loop);
 	for (;;) {
 		while (sd_bus_process(P.bus, NULL) > 0) {}
@@ -924,10 +877,12 @@ int main(void) {
 		fds[0] = (struct pollfd){ wl_display_get_fd(P.dpy), POLLIN, 0 };
 		fds[1] = (struct pollfd){ sd_bus_get_fd(P.bus), sd_bus_get_events(P.bus), 0 };
 		fds[2] = (struct pollfd){ pw_loop_get_fd(P.loop), POLLIN, 0 };
+		fds[3] = (struct pollfd){ P.shot ? P.shot_fd : -1, POLLIN, 0 };
 		bool idle = !P.casts && !P.busy;
 		int to = idle ? 1000 * (IDLE_EXIT - (int)(time(NULL) - P.idle_since)) : -1;
 		if (idle && to <= 0) break;
-		if (poll(fds, 3, to) < 0 && errno != EINTR) break;
+		if (poll(fds, 4, to) < 0 && errno != EINTR) break;
+		if (P.shot && fds[3].revents) shot_finish();
 		if (fds[0].revents & POLLIN) { if (wl_display_dispatch(P.dpy) < 0) break; }
 		else if (fds[0].revents & (POLLERR | POLLHUP)) break;
 		if (fds[2].revents & POLLIN) pw_loop_iterate(P.loop, 0);

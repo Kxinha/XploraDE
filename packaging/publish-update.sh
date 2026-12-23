@@ -5,6 +5,7 @@
 #   packaging/publish-update.sh VERSION "what changed for the user" ["more" ...]
 # Commit the code first: the tree must be clean and on main. VERSION must already be in meson.build,
 # packaging/PKGBUILD and packaging/xplora-de.spec.
+# It also puts the new version in the install commands of the README.
 set -euo pipefail
 TOP="$(cd "$(dirname "$0")/.." && pwd)"; cd "$TOP"
 die() { echo "$*" >&2; exit 1; }
@@ -37,7 +38,9 @@ mkdir -p update
   done
 } > update/update.txt
 cat update/update.txt
-git add -f update
+# the install commands of the README point at these files
+sed -i -E "s/(xplora-de[-_])[0-9]+(\.[0-9]+)+(-1[-_.](x86_64|amd64))/\1$VERSION\3/g; s/(Xplora-DE-)[0-9]+(\.[0-9]+)+(-x86_64)/\1$VERSION\3/g" README.md
+git add -f update README.md
 git commit -q -m "Update $VERSION: $1" -m "Published as an update (update/update.txt), no release."
 
 echo "==> push main to GitHub and GitLab"

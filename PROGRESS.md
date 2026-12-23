@@ -350,7 +350,7 @@ NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VEND
 - Same VM, 1280x800, four runs each: 0.7.1 20.9 MB, this branch 21.7 MB (+0.8 MB for everything in 5.8 to 5.10, almost all of it heap of xde-bar). KDE Plasma 6.8.4 there: 690 MB, idle 60 s 213 M cycles against 4 M, mouse 8 s 1665 M against 269 M, scrolling text 10 s 9055 M against 457 M. No GPU, so Plasma runs on llvmpipe.
 - Tests: lib.sh got `tile N`, `spot ID` and `press ID` (clicks a control of Settings by its id, scrolling to it), so a new layout no longer breaks them. New t77-look, theme checks in t13, t42 and t62, search in t52.
 
-## 5.11 First day on the real screens (2026-12-23, version 0.8.0, not published)
+## 5.11 First day on the real screens (2026-12-23, version 0.8.0, only installed on the author's PC)
 From the user's own session (RTX 3060 Ti + Radeon, DP-4 between two portrait screens):
 - Mouse pointer in screenshots: with a software pointer wlroots paints it into the frame and screencopy copies the frame, whatever the client asked. `pointer_hide` leaves it out of the one frame a capture without pointer takes (also in the snapshot of second GPU screens). Not for recordings: a capture less than 500 ms after the last one keeps it, else it would vanish from the screen.
 - Pointer stuck as resize arrows inside a window: our own programs never set a cursor. The compositor now goes back to the arrow whenever the pointer enters another program.
@@ -364,3 +364,13 @@ From the user's own session (RTX 3060 Ti + Radeon, DP-4 between two portrait scr
 - Suite: every test file needs a container of its own (leftover processes break the next one); 8 at a time take a little over 2 minutes.
 - The AppImage icon was still four blue squares; now it is the diamond of the menu.
 - Tests: t78 (snap and magnet, 3 screens), t79 (pointer, also through Xwayland), t80 (updater against fake sites), t81 (About). The version installed before fails 17 of t78 and 4 screenshot checks of t79.
+
+## 5.12 Flameshot (2026-12-23, version 0.8.1, first one published as an update)
+- Print and Super+Shift+S run `xde-shot`, which starts `flameshot screen -n N --edit` (14 or later). N is the monitor of the mouse: the compositor passes its name (XDE_SHOT_OUTPUT), xde-shot counts the outputs in the order they are announced, the same Qt does. Plain `flameshot gui` asks for a monitor first when there are several.
+- Flameshot on Wayland takes the picture through the portal. It does not start the portal, so xde-shot does. It runs in a scope called app-org.flameshot.Flameshot-PID, where the portal finds its name, and xde-shot allows that name in the permission store: no question, and other programs still get one.
+- The portal had its own capture code and it was wrong for turned monitors, 24 bit screens and a second graphics card. Now `Screenshot` runs `xde-shot -o FILE`, one capture for everything. xde-shot itself laid turned monitors on their side too; checked against grim in the 8 ways a monitor can be turned.
+- After a copy Flameshot stays as a 65 MB program that holds the picture, forever on Wayland (it waits for a signal that never comes there). xde-shot takes the picture over (7 MB) and ends it, unless it was already running before or has a window open, like a pinned picture.
+- Flameshot missing, older than 14, failing, or no portal: the built in tool opens (`xde-shot -b` opens it directly, XDE_FLAMESHOT= turns Flameshot off).
+- Defaults for Flameshot (no tray icon, no idle program) are in data/xdg, only seen inside our session through XDG_CONFIG_DIRS.
+- Still open: ScreenCast keeps the old capture code (turned monitors on their side, second graphics card).
+- Tests: t82, with the real Flameshot on three screens like the author's. The copied picture is compared pixel by pixel with the screen.

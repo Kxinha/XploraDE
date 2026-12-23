@@ -1793,8 +1793,8 @@ static int stepper(struct canvas *c, int x0, int y, int cw, const char *label, c
 	return y + 64;
 }
 static const char *builtin_sc[][2] = {
-	{ "Super", "Open the menu" }, { "Print", "Screenshot of an area (Flameshot style)" },
-	{ "Shift+Print", "Screenshot of every screen" }, { "Super+Shift+S", "Screenshot of an area" },
+	{ "Super", "Open the menu" }, { "Print", "Screenshot with Flameshot" },
+	{ "Shift+Print", "Screenshot of every screen" }, { "Super+Shift+S", "Screenshot with Flameshot" },
 	{ "Super+E", "File manager" }, { "Super+D", "Show desktop" }, { "Super+L", "Lock" },
 	{ "Super+Arrows", "Snap, maximize, restore" }, { "Super+Ctrl+Left / Right", "Previous or next desktop" },
 	{ "Super+Ctrl+1 to 9", "Go to that desktop" }, { "Super+Ctrl+Shift+...", "The same, taking the window along" }, { "Alt+Tab", "Switch windows" }, { "Alt+F4", "Close window" },

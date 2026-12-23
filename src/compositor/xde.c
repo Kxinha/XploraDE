@@ -121,6 +121,14 @@ static void bar_send(const char *cmd) {
 	}
 }
 
+static void spawn(const char *cmd);
+/* only we know which screen the mouse is on */
+static void spawn_shot(struct xde_server *server) {
+	struct wlr_output *wo = wlr_output_layout_output_at(server->output_layout, server->cursor->x, server->cursor->y);
+	char cmd[200];
+	snprintf(cmd, sizeof(cmd), "XDE_SHOT_OUTPUT='%.60s' exec ${XDE_SHOT:-xde-shot}", wo && !strchr(wo->name, '\'') ? wo->name : "");
+	spawn(cmd);
+}
 static void spawn(const char *cmd) {
 	if (fork() == 0) {
 		xde_child_signals();
@@ -526,13 +534,14 @@ static void keyboard_handle_key(
 		xkb_keysym_t ks = xkb_keysym_to_lower(nb > 0 ? base[0] : raw);
 		for (int b = 0; b < server->nbinds && !handled; b++)
 			if (server->binds[b].mods == m4 && server->binds[b].sym == ks) { spawn(server->binds[b].cmd); handled = true; }
-		/* Print: Flameshot-style area capture; Shift+Print (or Ctrl+Print): every screen
-		 * at once; Super+Shift+S: area */
+		/* Print and Super+Shift+S: Flameshot on the screen of the mouse; Shift+Print
+		 * (or Ctrl+Print): every screen at once */
 		if (!handled && (ks == XKB_KEY_Print || ks == XKB_KEY_Sys_Req)) {
-			spawn(m4 & (WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL) ? "${XDE_SHOT:-xde-shot} -f" : "${XDE_SHOT:-xde-shot}");
+			if (m4 & (WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL)) spawn("${XDE_SHOT:-xde-shot} -f");
+			else spawn_shot(server);
 			handled = true;
 		} else if (!handled && m4 == (WLR_MODIFIER_LOGO | WLR_MODIFIER_SHIFT) && ks == XKB_KEY_s) {
-			spawn("${XDE_SHOT:-xde-shot}");
+			spawn_shot(server);
 			handled = true;
 		}
 		for (int i = 0; i < nsyms && !handled; i++) {

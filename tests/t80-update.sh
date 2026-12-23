@@ -15,7 +15,11 @@ list 0.1.0; u install; check "an older version is never installed" "[ $RC = 0 ] 
 list 0.10.0; u check; check "0.10.0 counts as newer than $V" "[ $RC = 10 ]"
 list 9.9.9; mv $W/gh /tmp/gh-off; u install
 check "GitHub down: list and package from GitLab" "[ $RC = 0 ] && grep -q 'from GitLab' /tmp/o && [ \"\$(cat /tmp/installed)\" = $SUM ]"
-mv $W/gl /tmp/gl-off; reset; u check; check "both down: says so, exit 1" "[ $RC = 1 ] && grep -q 'neither GitHub nor GitLab' /tmp/o"
+mv $W/gl/update.txt /tmp/u1; u check # GitHub's is away already
+check "no list on either site (404): says that, not that the internet is down" "[ $RC = 1 ] && grep -q 'no list of updates on GitHub or GitLab' /tmp/o && ! grep -q internet /tmp/o"
+mv /tmp/u1 $W/gl/update.txt
+mv $W/gl /tmp/gl-off; reset; G=$XDE_UPDATE_GITHUB; XDE_UPDATE_GITHUB=http://127.0.0.1:1/gh; u check; XDE_UPDATE_GITHUB=$G # nobody listens there
+check "both down: says so, exit 1" "[ $RC = 1 ] && grep -q 'neither GitHub nor GitLab' /tmp/o"
 mv /tmp/gh-off $W/gh; mv /tmp/gl-off $W/gl
 echo tampered >> $W/gh/$PK; u install
 check "changed file on GitHub: thrown away, the good one from GitLab goes in" "[ $RC = 0 ] && grep -q 'not the file the project published' /tmp/o && [ \"\$(cat /tmp/installed)\" = $SUM ]"

@@ -45,6 +45,8 @@ xde-update install > /tmp/o 2>&1; RC=$?
 check "xde-update installs it (exit $RC)" "[ $RC = 0 ] && grep -q '$V1 is installed' /tmp/o"; [ $RC = 0 ] || tail -15 /tmp/o
 check "now at $V1" "[ \$(have) = $V1-1 ]"
 xde-update check > /tmp/o 2>&1; RC=$?; check "and nothing newer after that" "[ $RC = 0 ] && grep -q 'newest version' /tmp/o"
+case $d in debian*|ubuntu*) ;; *) # Debian and Ubuntu only have versions too old for us
+check "Flameshot is there ($(QT_QPA_PLATFORM=offscreen flameshot --version 2>&1 | head -1))" "command -v flameshot >/dev/null" ;; esac
 check "no leftovers" "[ -z \"\$(ls /var/tmp | grep xde-update)\" ]"
 # the AppImage replaces its own file
 cp /old/Xplora-DE-$V0-x86_64.AppImage /tmp/X.AppImage; cd /tmp && ./X.AppImage --appimage-extract >/dev/null 2>&1

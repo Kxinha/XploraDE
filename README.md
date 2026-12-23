@@ -9,10 +9,6 @@ and made to use less memory than IceWM + Xorg.
 > and bugs (see [Known issues](#known-issues)). If you want to try it, you are very welcome:
 > open an [issue](../../issues) with what broke, or send a pull/merge request.
 
-> **The pictures and the features on this page are the next version**, which is being tested on real
-> hardware right now. The packages under [Install](#install) are still 0.7.1, with the older Windows 11
-> look and without the items listed under [Known issues](#known-issues).
-
 ![Desktop](docs/screenshots/dark-03-menu.png)
 
 ## Why
@@ -53,7 +49,10 @@ The screenshots are made by [`docs/screenshots.sh`](docs/screenshots.sh) in a he
   carries the window to the next screen.
 - Magnet: while you move or resize a window its edges stick to the screen, the taskbar and other windows.
 - Alt+Tab, Super+D (show desktop), Super+E (file manager), Super+L (lock), Super+V (clipboard),
-  Super+A (quick settings), Print (screenshot), Alt+F4. Custom shortcuts in Settings > Keyboard.
+  Super+A (quick settings), Print (screenshot, see below), Alt+F4. Custom shortcuts in Settings > Keyboard.
+- Screenshots with [Flameshot](https://flameshot.org), which comes with the desktop: Print opens it on the monitor with
+  the mouse, to select, draw, copy or save. It does not run in the background. Shift+Print saves and copies every
+  monitor at once with the built in tool, which also takes over when Flameshot is missing.
 - Real fullscreen for games with tearing (`wp_tearing_control_v1`) and VRR, pointer lock and relative
   motion (native games and games running through Xwayland), explicit sync (`linux-drm-syncobj-v1`) when the GPU driver has it.
 - Drag and drop between apps (Esc cancels), middle click paste.
@@ -110,7 +109,7 @@ Measured in the same KVM VM (Arch, virtio-gpu, session idle for 60 s) by
 Against KDE Plasma 6.8.4, both installed in one VM (2 cores, 3 GB, 1280x800, no GPU), medians of four
 runs. The desktop is every process Plasma starts for itself, or `xde` + `xde-bar`:
 
-| | **Xplora DE** (next version) | KDE Plasma |
+| | **Xplora DE** (just before 0.8.0) | KDE Plasma |
 |---|---|---|
 | Memory of the desktop, idle (PSS) | **21.6 MB** | 690 MB |
 | Memory in use in the whole VM, three terminals open | **374 MB** | 917 MB |
@@ -132,14 +131,14 @@ Packages for every big family. Each one is tested on clean containers of the dis
 
 | You want | Command |
 |---|---|
-| Debian 13, Ubuntu 24.04 / 26.04, Mint 22, Pop!_OS 24.04 | `wget https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de_0.7.1-1_amd64.deb && sudo apt install ./xplora-de_0.7.1-1_amd64.deb` |
-| Fedora 44 / 45 | `sudo dnf install https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de-0.7.1-1.x86_64.rpm` |
-| openSUSE Tumbleweed / Slowroll | `wget https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de-0.7.1-1.x86_64.rpm && sudo zypper install --allow-unsigned-rpm ./xplora-de-0.7.1-1.x86_64.rpm` |
-| Arch, Manjaro, EndeavourOS, CachyOS | `sudo pacman -U https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/xplora-de-0.7.1-1-x86_64.pkg.tar.zst` |
-| Try it without installing (any distro, glibc 2.38+) | `wget https://github.com/Kxinha/XploraDE/releases/download/v0.7.1/Xplora-DE-0.7.1-x86_64.AppImage && chmod +x Xplora-DE-0.7.1-x86_64.AppImage && ./Xplora-DE-0.7.1-x86_64.AppImage` |
-| Put the AppImage on the login screen | `./Xplora-DE-0.7.1-x86_64.AppImage --install-session` (undo with `--remove-session`) |
-| Same files from the GitLab mirror | [GitLab release](https://gitlab.com/kxinha/XploraDE/-/releases) |
-| Check the download | `sha256sum -c SHA256SUMS --ignore-missing` |
+| Debian 13, Ubuntu 24.04 / 26.04, Mint 22, Pop!_OS 24.04 | `wget https://raw.githubusercontent.com/Kxinha/XploraDE/main/update/xplora-de_0.8.1-1_amd64.deb && sudo apt install ./xplora-de_0.8.1-1_amd64.deb` |
+| Fedora 44 / 45 | `sudo dnf install https://raw.githubusercontent.com/Kxinha/XploraDE/main/update/xplora-de-0.8.1-1.x86_64.rpm` |
+| openSUSE Tumbleweed / Slowroll | `wget https://raw.githubusercontent.com/Kxinha/XploraDE/main/update/xplora-de-0.8.1-1.x86_64.rpm && sudo zypper install --allow-unsigned-rpm ./xplora-de-0.8.1-1.x86_64.rpm` |
+| Arch, Manjaro, EndeavourOS, CachyOS | `sudo pacman -U https://raw.githubusercontent.com/Kxinha/XploraDE/main/update/xplora-de-0.8.1-1-x86_64.pkg.tar.zst` |
+| Try it without installing (any distro, glibc 2.38+) | `wget https://raw.githubusercontent.com/Kxinha/XploraDE/main/update/Xplora-DE-0.8.1-x86_64.AppImage && chmod +x Xplora-DE-0.8.1-x86_64.AppImage && ./Xplora-DE-0.8.1-x86_64.AppImage` |
+| Put the AppImage on the login screen | `./Xplora-DE-0.8.1-x86_64.AppImage --install-session` (undo with `--remove-session`) |
+| Same files from the GitLab mirror | [`update/` on GitLab](https://gitlab.com/kxinha/XploraDE/-/tree/main/update) |
+| Check the download | `sha256sum FILE` and compare with [`update/update.txt`](update/update.txt) |
 | Remove it (Debian/Ubuntu) | `sudo apt purge xplora-de` |
 | Remove it (Fedora / openSUSE) | `sudo dnf remove xplora-de` / `sudo zypper rm xplora-de` |
 | Remove it (Arch) | `sudo pacman -R xplora-de` |
@@ -152,7 +151,7 @@ PAM rules, and screenshot/screen share portals need the installed package.
 
 ### Updates
 
-From 0.8.0 on you install it once, and updates come from this repository (GitHub, or the GitLab mirror when
+Install it once, and updates come from this repository (GitHub, or the GitLab mirror when
 GitHub does not answer).
 
 | You want | Do |
@@ -180,9 +179,9 @@ package named there. Copies built from source are told about a new version, but 
   folder `/var/lib/xplora-de`).
 
 Arch package needs: `wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
-xcb-util-wm systemd-libs libpipewire pam dbus curl nanosvg papirus-icon-theme` and any `ttf-font`.
+xcb-util-wm systemd-libs libpipewire pam dbus curl nanosvg papirus-icon-theme flameshot xdg-desktop-portal` and any `ttf-font`.
 Recommended everywhere: Xwayland (Steam, games), `foot` (terminal), NetworkManager, BlueZ,
-`xdg-desktop-portal`, `polkit` (administrator password window, updates from Settings), `wl-clipboard`, `greetd` (login
+`polkit` (administrator password window, updates from Settings), `wl-clipboard`, `greetd` (login
 screen), Papirus icons, Noto Sans (the font of the screenshots, else your system's sans font is used).
 
 After installing, **Xplora DE** shows up in the session list of SDDM or any display manager.
@@ -215,31 +214,12 @@ Logs: `~/.local/state/xplora-de/xde.log` (session) and `/var/cache/xde-greeter/g
 
 ## Known issues
 
-Xplora DE is in beta. Known in 0.7.1, already done and coming in the next release:
+Xplora DE is in beta. Still missing:
 
-- Games can open on a secondary monitor instead of the main one.
-- Steam's own minimize button does not minimize it.
-- Snap on a portrait (rotated) monitor still offers left/right halves instead of top/bottom.
-- Games and Wine apps running through Xwayland show a letter instead of their icon when they have no
-  desktop file.
-- Some Chromium/Electron tray icons (Chrome, Discord based apps) can show up twice, without an icon,
-  or not respond to clicks.
-- No drag and drop between apps, no pointer lock (3D games cannot turn the camera freely), no
-  explicit sync, and the taskbar does not come back if it crashes.
-- Alt+F4 on a window that came through Xwayland closes the whole session.
-- No startup apps, no password window for admin tasks, no suspend, no screen off or lock when idle, no
-  default apps page.
-- The old look: 0.7.1 still looks like Windows 11. The new one replaces it for good; `win11-light` and
-  `win11-dark` in an old `xde.conf` become White and Dark by themselves.
-- No virtual desktops, middle click paste, media and brightness keys or night light, and a blurry bar
-  on screens with fractional scale.
-- Windows do not snap on the border between two screens, and the mouse pointer can show up in screenshots or
-  keep the shape of a window border.
-- No mouse pointer in the menus of some games running through Xwayland (Minecraft and other GLFW games).
-- No updates from Settings: going from 0.7.1 to the next version is the last one to install by hand.
-
-Still missing:
-
+- Sharing a turned (portrait) monitor in a call sends it on its side, and a monitor on a second graphics card may not
+  be offered or stay black. Screenshots of both are fine.
+- The Flameshot of Debian 13, Ubuntu 24.04 and 26.04 is too old to open on one monitor, and the AppImage does not
+  carry it. There the Print key opens the built in tool of Xplora DE.
 - Dropping files on the desktop icons.
 - Sharp apps through Xwayland on scaled screens.
 - Night light needs a graphics driver with a gamma table. Virtual machines usually have none.

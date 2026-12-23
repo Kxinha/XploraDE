@@ -6,16 +6,21 @@ export XDG_SESSION_DESKTOP=XploraDE
 export XDG_SESSION_TYPE=wayland
 export MOZ_ENABLE_WAYLAND=1 QT_QPA_PLATFORM="wayland;xcb" SDL_VIDEODRIVER="wayland,x11"
 export _JAVA_AWT_WM_NONREPARENTING=1
+# Our defaults for programs that come with the desktop (Flameshot), only in this session.
+# What the user sets in ~/.config still wins.
+OLD_DIRS=$XDG_CONFIG_DIRS
+export XDG_CONFIG_DIRS="$(dirname "$(dirname "$(readlink -f "$0")")")/share/xplora-de/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
 # Without a session bus (plain TTY) start one.
 if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null; then
 	exec dbus-run-session -- "$0" "$@"
 fi
 # Hand WAYLAND_DISPLAY etc. to systemd/D-Bus activated services (portals, notifications)
 # once the socket exists; xde runs this as its startup command.
-IMPORT='dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE 2>/dev/null'
+IMPORT='dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS 2>/dev/null'
 # XDE_LOGIN: a real login, so the shell also starts the programs of ~/.config/autostart
 XDE_LOGIN=1 xde -s "$IMPORT"
 rc=$?
 # Forget our variables in the user manager so a later Plasma login is clean.
-systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP 2>/dev/null
+systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_CONFIG_DIRS 2>/dev/null
+[ -n "$OLD_DIRS" ] && systemctl --user set-environment "XDG_CONFIG_DIRS=$OLD_DIRS" 2>/dev/null
 exit $rc

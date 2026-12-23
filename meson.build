@@ -1,4 +1,4 @@
-project('xplora-de', 'c', version: '0.8.0',
+project('xplora-de', 'c', version: '0.8.1',
   default_options: ['c_std=c11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
 add_project_arguments('-DWLR_USE_UNSTABLE', '-D_POSIX_C_SOURCE=200809L',
   '-Wno-unused-parameter', language: 'c')
@@ -55,6 +55,7 @@ proto_portal = [custom_target('xdg-output-client.h', input: xo_xml, output: 'xdg
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
 datadir = get_option('prefix') / get_option('datadir') / 'xplora-de'
 add_project_arguments('-DXDE_DATADIR="@0@"'.format(datadir), language: 'c')
+add_project_arguments('-DXDE_BINDIR="@0@"'.format(get_option('prefix') / get_option('bindir')), language: 'c')
 add_project_arguments('-DXDE_LIBEXECDIR="@0@"'.format(get_option('prefix') / get_option('libexecdir')), language: 'c')
 cc = meson.get_compiler('c')
 nanosvg = [cc.find_library('nanosvg'), cc.find_library('nanosvgrast')]
@@ -69,9 +70,10 @@ executable('xde-bar', hidpi, 'src/bar/bar.c', 'src/bar/panel.c', 'src/bar/menu.c
     dependency('fontconfig'), dependency('libpng'), nanosvg, cc.find_library('m')],
   install: true)
 install_subdir('data/themes', install_dir: datadir)
+install_subdir('data/xdg', install_dir: datadir) # defaults for Flameshot, see xplora-de-session
 executable('xde-portal', hidpi, 'src/portal/portal.c', 'src/common/paint.c', 'src/common/look.c', 'src/common/themefile.c', proto_cli, proto_portal,
   dependencies: [dependency('wayland-client'), dependency('libsystemd'), dependency('libpipewire-0.3'),
-    dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), dependency('libpng'), cc.find_library('m')],
+    dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), cc.find_library('m')],
   install: true, install_dir: get_option('libexecdir'))
 conf_portal = configuration_data()
 conf_portal.set('libexecdir', get_option('prefix') / get_option('libexecdir'))
@@ -85,7 +87,7 @@ proto_lock = [custom_target('ext-session-lock-client.h', input: sl_xml, output: 
     command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
   custom_target('ext-session-lock.c', input: sl_xml, output: 'ext-session-lock-v1-protocol.c',
     command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])]
-executable('xde-shot', proto_vp, 'src/shot/shot.c', 'src/common/paint.c', 'src/common/look.c', 'src/common/themefile.c', proto_cli, proto_portal,
+executable('xde-shot', proto_vp, 'src/shot/shot.c', 'src/common/paint.c', 'src/common/look.c', 'src/common/themefile.c', proto_cli, proto_portal, proto_clip,
   dependencies: [dependency('wayland-client'), dependency('wayland-cursor'), xkb, dependency('libsystemd'),
     dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), dependency('libpng'), cc.find_library('m')],
   install: true)

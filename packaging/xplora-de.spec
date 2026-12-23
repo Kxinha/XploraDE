@@ -22,13 +22,17 @@ Requires:       xkeyboard-config
 Requires:       (dbus or dbus-1)
 Requires:       fontconfig
 Requires:       curl
+# the Print key. It takes the picture through the portal
+Requires:       flameshot >= 14
+# openSUSE keeps the Wayland half of Qt apart and its Flameshot does not ask for it
+Requires:       (qt6-wayland if libQt6Gui6)
+Requires:       xdg-desktop-portal
 # nothing is bundled: without any font the desktop has no text
 Requires:       (google-noto-sans-fonts or font(:lang=en))
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xwayland
 Recommends:     papirus-icon-theme
 Recommends:     google-noto-sans-fonts
-Recommends:     xdg-desktop-portal
 Recommends:     foot
 Recommends:     polkit
 Suggests:       greetd
@@ -84,6 +88,10 @@ fi
 %dir %attr(1777,root,root) /var/lib/xplora-de/users
 
 %changelog
+* Wed Dec 23 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 0.8.1-1
+- Flameshot is the screenshot tool and comes with the desktop
+- Screenshots of turned monitors are upright
+
 * Wed Dec 23 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 0.8.0-1
 - The look of KDE Breeze, session services, virtual desktops, night light
 - Snap on every screen, magnet, updates from Settings
