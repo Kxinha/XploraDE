@@ -1,0 +1,10 @@
+# The newest version of Xplora DE. xde-update reads this file.
+version=0.8.1
+date=2026-12-23
+new=Flameshot is the screenshot tool now and comes with the desktop: Print opens it on the monitor with the mouse
+new=Screenshots of turned (portrait) monitors are upright
+new=Check for updates explains better what went wrong
+pacman=53b1d6ff09695087438e1ea0af3dc8106b45a01a6b8649d2a00a87cb5a552349 496643 xplora-de-0.8.1-1-x86_64.pkg.tar.zst
+deb=1962be99da2b7323f02173d61157c0ef83b3dc8f786eabfae021a191beff5fbe 1424756 xplora-de_0.8.1-1_amd64.deb
+rpm=174891b96b2306110e422436c3b66387bf275a17c787fdf40f287099cf375c4b 1443017 xplora-de-0.8.1-1.x86_64.rpm
+appimage=afe3cbed13e82d72613423c6e1dd7f7366b9da9c0fc463b823b6c4a16bf94583 3082744 Xplora-DE-0.8.1-x86_64.AppImage
