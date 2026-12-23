@@ -45,17 +45,17 @@
 #define XDE_DATADIR "/usr/share/xplora-de"
 #endif
 
-enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, P_KEYBOARD, P_MOUSE, P_CLIP, P_DEFAULTS, P_STARTUP, P_POWER, P_ACCOUNT, NPAGES };
+enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, P_KEYBOARD, P_MOUSE, P_CLIP, P_DEFAULTS, P_STARTUP, P_POWER, P_ACCOUNT, P_ABOUT, NPAGES };
 static const char *page_names[NPAGES] = {
 	"Display", "Bluetooth", "Network", "Appearance", "Sound", "Taskbar", "Keyboard",
-	"Mouse & touchpad", "Clipboard", "Default apps", "Startup apps", "Power & lock", "User account" };
+	"Mouse & touchpad", "Clipboard", "Default apps", "Startup apps", "Power & lock", "User account", "About" };
 /* sidebar order; a NULL key starts a group */
 static const struct { int page; const char *group; } nav[] = {
 	{ -1, "Look" }, { P_PERSO, 0 }, { P_TASKBAR, 0 },
 	{ -1, "Hardware" }, { P_DISPLAY, 0 }, { P_SOUND, 0 }, { P_KEYBOARD, 0 }, { P_MOUSE, 0 }, { P_POWER, 0 },
 	{ -1, "Connections" }, { P_NET, 0 }, { P_BT, 0 },
 	{ -1, "Apps" }, { P_DEFAULTS, 0 }, { P_STARTUP, 0 }, { P_CLIP, 0 },
-	{ -1, "System" }, { P_ACCOUNT, 0 } };
+	{ -1, "System" }, { P_ACCOUNT, 0 }, { P_ABOUT, 0 } };
 #define NNAV ((int)(sizeof(nav) / sizeof(nav[0])))
 /* what the search field finds besides the names */
 static const char *page_words[NPAGES] = {
@@ -64,9 +64,10 @@ static const char *page_words[NPAGES] = {
 	"theme dark white void wallpaper background lock screen picture color", "volume output input microphone mixer speaker headphones",
 	"panel bar dock hide transparent pinned virtual desktops workspaces position alignment", "layout repeat shortcuts keys typing",
 	"pointer cursor speed acceleration scroll natural tap", "history copy paste", "browser email file manager terminal editor music video pdf",
-	"autostart login open", "screen off lock sleep suspend idle energy", "photo picture avatar name" };
+	"autostart login open", "screen off lock sleep suspend idle energy", "photo picture avatar name",
+	"version update upgrade kernel system hardware information author github gitlab processor memory graphics" };
 static const char *page_keys[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound", "taskbar",
-	"keyboard", "mouse", "clipboard", "defaults", "startup", "power", "accounts" };
+	"keyboard", "mouse", "clipboard", "defaults", "startup", "power", "accounts", "about" };
 
 #define NAV_W 224
 #define HEAD_H 48       /* strip with the search field and the page title */
@@ -145,7 +146,7 @@ static struct {
 	bool configured, frame_pending, dirty, closed;
 	/* look */
 	struct xde_theme theme;
-	struct fcft_font *font, *font_semi, *font_big, *font_title, *font_small;
+	struct fcft_font *font, *font_semi, *font_big, *font_title, *font_small, *font_mono;
 	char conf[512], confdir[512];
 	const char *datadir;
 	/* input */
@@ -356,6 +357,12 @@ static void glyph(struct canvas *c, int page, float x, float y, uint32_t col) {
 		paint_rrect(c, x + 4.5f, y, 7, 7, 3.5f, col);
 		paint_rrect(c, x + 1, y + 9, 14, 7, 4, col);
 		paint_rrect(c, x + 2.3f, y + 10.3f, 11.4f, 5.7f, 3, S.theme.menu_bg);
+		break;
+	case P_ABOUT: /* i in a ring */
+		paint_rrect(c, x, y, 16, 16, 8, col);
+		paint_rrect(c, x + 1.3f, y + 1.3f, 13.4f, 13.4f, 6.7f, S.theme.menu_bg);
+		paint_fill(c, (int)x + 7, (int)y + 4, 2, 2, premul(col, 1));
+		paint_fill(c, (int)x + 7, (int)y + 7, 2, 5, premul(col, 1));
 		break;
 	case P_TASKBAR: /* screen with a bar along the bottom */
 		paint_rrect(c, x, y + 1, 16, 13, 1.5f, col);
@@ -1238,10 +1245,29 @@ static int page_sound(struct canvas *c, int x0, int y, int cw) {
 
 const struct ui *ui(void) {
 	static struct ui u;
-	u = (struct ui){ &S.theme, S.font, S.font_semi, S.font_small, S.conf, S.hover, S.h };
+	u = (struct ui){ &S.theme, S.font, S.font_semi, S.font_small, S.font_title, S.font_mono, S.conf, S.hover, S.h };
 	return &u;
 }
 int ui_text(struct canvas *c, struct fcft_font *f, const char *s, int x, int cy, int maxx, uint32_t col) { return text(c, f, s, x, cy, maxx, col); }
+bool ui_display(int i, char *name, size_t nl, char *what, size_t wl) {
+	int n = 0;
+	for (int k = 0; k < S.nheads; k++) {
+		const struct head *h = &S.heads[k];
+		if (!h->enabled || n++ != i) continue;
+		snprintf(name, nl, "Display %s", h->name);
+		int l = 0;
+		if (h->cur >= 0 && h->cur < h->nmodes) {
+			const struct mode *m = &h->modes[h->cur];
+			l = snprintf(what, wl, "%d x %d", m->w, m->h);
+			if (m->refresh) l += snprintf(what + l, wl - l, ", %.0f Hz", m->refresh / 1000.0);
+		}
+		else l = snprintf(what, wl, "on");
+		if (h->scale != 1) l += snprintf(what + l, wl - l, ", %.0f %%", h->scale * 100);
+		if (h->make[0] || h->model[0]) snprintf(what + l, wl - l, "  (%s%s%s)", h->make, h->make[0] ? " " : "", h->model);
+		return true;
+	}
+	return false;
+}
 void ui_hit(int x, int y, int w, int h, int id) { hit(x, y, w, h, id); }
 void ui_card(struct canvas *c, int x, int y, int w, int h) { card(c, x, y, w, h); }
 void ui_button(struct canvas *c, int x, int y, int w, const char *label, bool primary, int id) { button(c, x, y, w, label, primary, id); }
@@ -1317,6 +1343,7 @@ static void draw(void) {
 	case P_STARTUP: y = page_startup(&c, x0, y, cw); break;
 	case P_POWER: y = page_power(&c, x0, y, cw); break;
 	case P_ACCOUNT: y = page_account(&c, x0, y, cw); break;
+	case P_ABOUT: y = page_about(&c, x0, y, cw); break;
 	}
 	S.content_h = y + S.scroll;
 	/* the strip with the search field and the title stays put over scrolled content */
@@ -1375,6 +1402,7 @@ static void set_page(int p) {
 	if (S.page == P_BT) bt_scan(false);
 	S.page = p;
 	pages_leave();
+	about_leave();
 	S.scroll = 0;
 	S.field = -1;
 	S.ip_edit = S.sc_adding = false;
@@ -2652,6 +2680,7 @@ static void click(int id) {
 	else if (id >= H_TB_HIDE && id <= H_TB_LOCK) taskbar_click2(id);
 	else if (id >= H_PIN_UP && id < H_PIN_DEL + 30) pins_click(id); else if (id >= H_SCALE && id < H_SCALE + 5 && S.nheads) S.heads[S.sel_head].sel_scale = scales[id - H_SCALE];
 	else if (id == H_ENABLE && S.nheads) S.heads[S.sel_head].sel_enabled ^= 1;
+	else if (id >= H_ABOUT) about_click(id);
 	else if (id >= H_PAGES) pages_click(id);
 	else if (id == H_APPLY) display_apply();
 	else if (id == H_IDENTIFY) identify_show();
@@ -2916,6 +2945,7 @@ int main(int argc, char **argv) {
 	S.font_semi = paint_font("pixelsize=14:weight=semibold");
 	S.font_title = paint_font("pixelsize=18");
 	S.font_big = paint_font("pixelsize=36");
+	S.font_mono = paint_font("mono:pixelsize=12");
 	S.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 
 	S.dpy = wl_display_connect(NULL);
@@ -2967,7 +2997,7 @@ int main(int argc, char **argv) {
 			fds[5].fd = sd_bus_get_fd(S.ubus);
 			fds[5].events = sd_bus_get_events(S.ubus);
 		}
-		if (poll(fds, 6, -1) < 0) {
+		if (poll(fds, 6, about_busy() ? 150 : -1) < 0) {
 			wl_display_cancel_read(S.dpy);
 			if (errno == EINTR) continue;
 			break;
@@ -2987,6 +3017,7 @@ int main(int argc, char **argv) {
 		audio_dispatch(&fds[3]);
 		if (fds[4].revents & POLLIN) { uint64_t n; (void)!read(S.idfd, &n, sizeof(n)); identify_hide(); }
 		if (S.ubus) while (sd_bus_process(S.ubus, NULL) > 0) {}
+		if (about_tick() && S.page == P_ABOUT) redraw();
 	}
 	if (S.page == P_BT) bt_scan(false);
 	explicit_bzero(S.pw, sizeof(S.pw));

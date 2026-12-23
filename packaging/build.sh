@@ -118,7 +118,7 @@ Version: $VERSION-$REL
 Section: x11
 Priority: optional
 Architecture: amd64
-Depends: $DEB_DEPENDS, xkb-data, dbus
+Depends: $DEB_DEPENDS, xkb-data, dbus, curl
 Recommends: xwayland, papirus-icon-theme, fonts-noto-core, xdg-desktop-portal, foot, polkitd
 Suggests: greetd, wl-clipboard, network-manager, bluez
 Maintainer: $PACKAGER

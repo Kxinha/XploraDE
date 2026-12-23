@@ -274,23 +274,7 @@ uint32_t tile_color(const char *s) {
 /* ---------- drawing ---------- */
 
 static void draw_start(struct canvas *c, int x, int y) {
-	/* Xplora DE mark: an accent diamond with an X cut through it */
-	float cx = x + TILE / 2.0f, cy = y + TILE / 2.0f, r = 11, k = paint_s(c);
-	uint32_t acc = b.theme.accent;
-	int W = paint_pw(c);
-	for (int j = paint_at(c, y); j < paint_at(c, y + TILE); j++) {
-		for (int i = paint_at(c, x); i < paint_at(c, x + TILE); i++) {
-			float cov = 0;
-			for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
-				float fx = (i + (sx + 0.5f) / 4) / k - cx, fy = (j + (sy + 0.5f) / 4) / k - cy;
-				if ((fx < 0 ? -fx : fx) + (fy < 0 ? -fy : fy) <= r) cov += 1.0f / 16;
-			}
-			if (cov > 0) c->px[j * W + i] = over(premul(acc, cov), c->px[j * W + i]);
-		}
-	}
-	float d = 4.2f;
-	paint_line(c, cx - d, cy - d, cx + d, cy + d, 2.2f, look_on_accent(&b.theme));
-	paint_line(c, cx - d, cy + d, cx + d, cy - d, 2.2f, look_on_accent(&b.theme));
+	look_logo(c, x + TILE / 2.0f, y + TILE / 2.0f, 11, &b.theme);
 }
 
 void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name) {

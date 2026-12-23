@@ -157,7 +157,7 @@ void xde_lock_pointer(struct xde_server *server, uint32_t time) {
 		struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(n));
 		if (ss && xde_lock_surface(ss->surface)) surface = ss->surface;
 	}
-	wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+	xde_cursor(server, "default");
 	if (!surface) { wlr_seat_pointer_clear_focus(server->seat); return; }
 	wlr_seat_pointer_notify_enter(server->seat, surface, sx, sy);
 	wlr_seat_pointer_notify_motion(server->seat, time, sx, sy);

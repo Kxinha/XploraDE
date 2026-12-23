@@ -1,4 +1,4 @@
-project('xplora-de', 'c', version: '0.7.1',
+project('xplora-de', 'c', version: '0.8.0',
   default_options: ['c_std=c11', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
 add_project_arguments('-DWLR_USE_UNSTABLE', '-D_POSIX_C_SOURCE=200809L',
   '-Wno-unused-parameter', language: 'c')
@@ -113,12 +113,21 @@ foreach pair : [['xdg-decoration-unstable-v1', xdeco_xml], ['wlr-output-manageme
 endforeach
 proto_settings += custom_target('xdg-shell-client.h', input: xdg_shell_xml, output: 'xdg-shell-client-protocol.h',
   command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
-executable('xde-settings', hidpi, 'src/settings/settings.c', 'src/settings/pages.c', 'src/common/apps.c', 'src/common/icons.c', 'src/bar/audio.c', 'src/bar/net.c', 'src/bar/bt.c',
+executable('xde-settings', hidpi, 'src/settings/settings.c', 'src/settings/pages.c', 'src/settings/about.c', 'src/common/apps.c', 'src/common/icons.c', 'src/bar/audio.c', 'src/bar/net.c', 'src/bar/bt.c',
   'src/common/paint.c', 'src/common/look.c', 'src/common/themefile.c', 'src/common/image.c', proto_cli, proto_settings,
   dependencies: [dependency('wayland-client'), xkb, dependency('libsystemd'), dependency('libpipewire-0.3'),
     dependency('pixman-1'), dependency('fcft'), dependency('fontconfig'), dependency('libpng'),
     dependency('libjpeg'), nanosvg, cc.find_library('m')],
+  c_args: ['-DXDE_VERSION="' + meson.project_version() + '"', '-DXDE_WLROOTS="' + wlroots.version() + '"'],
   install: true)
+conf_update = configuration_data()
+conf_update.set('VERSION', meson.project_version())
+conf_update.set('LIBEXEC', get_option('prefix') / get_option('libexecdir'))
+configure_file(input: 'data/update/xde-update.in', output: 'xde-update', configuration: conf_update,
+  install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
+install_data('data/update/xde-update-root', install_dir: get_option('libexecdir'), install_mode: 'rwxr-xr-x')
+configure_file(input: 'data/update/org.xplorade.update.policy.in', output: 'org.xplorade.update.policy',
+  configuration: conf_update, install_dir: get_option('datadir') / 'polkit-1/actions')
 install_data('data/xplorade-mimeapps.list', install_dir: get_option('datadir') / 'applications')
 install_data('data/xde-settings.desktop', install_dir: get_option('datadir') / 'applications')
 tc_xml = wl_protocol_dir / 'staging/tearing-control/tearing-control-v1.xml'

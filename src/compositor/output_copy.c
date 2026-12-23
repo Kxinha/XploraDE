@@ -176,6 +176,14 @@ bool output_modeset(struct xde_output *o, struct wlr_output_state *st, bool test
 int output_copy_snapshot(struct xde_output *o, int *w, int *h, int *stride, uint32_t *shm_fmt) {
 	struct output_copy *c = o->copy;
 	if (!c || !c->last) return -1;
+	if (pointer_hide(o)) { /* the last frame has the mouse pointer in it: draw one without, not shown */
+		struct wlr_scene_output *so = wlr_scene_get_scene_output(o->server->scene, o->wlr_output);
+		struct wlr_output_state st;
+		wlr_output_state_init(&st);
+		if (so) output_copy_frame(o, so, &st);
+		wlr_output_state_finish(&st);
+		pointer_unhide(o);
+	}
 	void *data;
 	uint32_t fmt;
 	size_t st;

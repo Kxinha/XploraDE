@@ -21,6 +21,7 @@ ExclusiveArch:  x86_64
 Requires:       xkeyboard-config
 Requires:       (dbus or dbus-1)
 Requires:       fontconfig
+Requires:       curl
 # nothing is bundled: without any font the desktop has no text
 Requires:       (google-noto-sans-fonts or font(:lang=en))
 Recommends:     xorg-x11-server-Xwayland
@@ -72,6 +73,7 @@ fi
 /usr/lib/xplora-de
 /usr/share/xplora-de
 /usr/share/applications/xde-settings.desktop
+/usr/share/polkit-1/actions/org.xplorade.update.policy
 /usr/share/applications/xplorade-mimeapps.list
 /usr/share/wayland-sessions/xplora-de.desktop
 /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.xde.service
@@ -82,6 +84,10 @@ fi
 %dir %attr(1777,root,root) /var/lib/xplora-de/users
 
 %changelog
+* Wed Dec 23 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 0.8.0-1
+- The look of KDE Breeze, session services, virtual desktops, night light
+- Snap on every screen, magnet, updates from Settings
+
 * Sun Dec 13 2026 Kxinha <110578985+Kxinha@users.noreply.github.com> - 0.7.1-1
 - Packages for Debian, Ubuntu, Fedora, openSUSE and an AppImage
 - Lock screen PAM file that works on every distro

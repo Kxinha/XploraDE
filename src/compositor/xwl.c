@@ -251,6 +251,19 @@ static void new_surface(struct wl_listener *l, void *data) {
 	else new_managed(server, x);
 }
 
+/* Programs that pick no cursor of their own show the one of the X root window
+ * (Minecraft and every other GLFW game do). The X server starts with it hidden,
+ * and then has a tiny X: giving it our arrow is the window manager's job. wlroots
+ * keeps the picture for the next time Xwayland starts. */
+void xwl_cursor(struct xde_server *server) {
+	if (!server->xwayland || !server->cursor_mgr || !wlr_xcursor_manager_load(server->cursor_mgr, 1)) return;
+	struct wlr_xcursor *c = wlr_xcursor_manager_get_xcursor(server->cursor_mgr, "default", 1);
+	if (!c) return;
+	struct wlr_xcursor_image *im = c->images[0];
+	struct wlr_buffer *buf = wlr_xcursor_image_get_buffer(im);
+	if (buf) wlr_xwayland_set_cursor(server->xwayland, buf, im->hotspot_x, im->hotspot_y);
+}
+
 static void xw_ready(struct wl_listener *l, void *data) {
 	struct xde_server *server = wl_container_of(l, server, xw_ready);
 	wlr_xwayland_set_seat(server->xwayland, server->seat);

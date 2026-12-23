@@ -31,6 +31,8 @@ void look_slider(struct canvas *c, int x0, int x1, int cy, const struct xde_them
 void look_groove(struct canvas *c, int x0, int x1, int cy, const struct xde_theme *t, float v, bool muted);
 /* title bar arrows and lists: chevron pointing up (-1), down (1) or right (2), left (-2) */
 void look_chevron(struct canvas *c, float cx, float cy, float r, int dir, float width, uint32_t color);
+/* Xplora DE mark, r = middle to corner */
+void look_logo(struct canvas *c, float cx, float cy, float r, const struct xde_theme *t);
 /* "show the password" */
 void look_eye(struct canvas *c, float cx, float cy, uint32_t color);
 

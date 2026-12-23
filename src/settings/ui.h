@@ -8,7 +8,7 @@
 
 struct ui {
 	const struct xde_theme *t;
-	struct fcft_font *font, *semi, *small;
+	struct fcft_font *font, *semi, *small, *title, *mono;
 	const char *conf;      /* xde.conf */
 	int hover, h;          /* id under the pointer, window height */
 };
@@ -36,4 +36,14 @@ int night_card(struct canvas *c, int x0, int y, int cw);  /* end of the Display 
 int desks_card(struct canvas *c, int x0, int y, int cw);  /* Taskbar page */
 void pages_click(int id);
 void pages_leave(void);   /* the page changed: drop the lists */
+
+/* about.c; its hit ids are 9000 and up */
+#define H_ABOUT 9000
+int page_about(struct canvas *c, int x0, int y, int cw);
+void about_click(int id);
+void about_leave(void);
+bool about_busy(void);    /* an update runs: call about_tick now and then */
+bool about_tick(void);    /* true: something new to draw */
+/* monitor i: "Display DP-4" and what it is; false after the last one */
+bool ui_display(int i, char *name, size_t nl, char *what, size_t wl);
 #endif

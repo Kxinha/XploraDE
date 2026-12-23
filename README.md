@@ -48,7 +48,10 @@ The screenshots are made by [`docs/screenshots.sh`](docs/screenshots.sh) in a he
 **Windows and shortcuts**
 - Server side title bars with the app icon, minimize, maximize and close; resize from every edge, or
   Alt/Super + right drag.
-- Snap: drag to an edge or a corner (with a preview), Super+Left/Right/Up/Down, halves and quarters.
+- Snap: drag to an edge or a corner (with a preview), Super+Left/Right/Up/Down, halves and quarters. It works
+  on the border between two screens too (stop there for a quarter of a second), and Super+arrow again
+  carries the window to the next screen.
+- Magnet: while you move or resize a window its edges stick to the screen, the taskbar and other windows.
 - Alt+Tab, Super+D (show desktop), Super+E (file manager), Super+L (lock), Super+V (clipboard),
   Super+A (quick settings), Print (screenshot), Alt+F4. Custom shortcuts in Settings > Keyboard.
 - Real fullscreen for games with tearing (`wp_tearing_control_v1`) and VRR, pointer lock and relative
@@ -80,6 +83,8 @@ The screenshots are made by [`docs/screenshots.sh`](docs/screenshots.sh) in a he
 - Night light: always on or by the clock, 2000 K to 6500 K, done by the graphics card.
 - Appearance (theme, wallpaper, lock screen picture), Taskbar, Keyboard, Mouse & touchpad,
   Clipboard and User account (profile photo) pages.
+- About: version, project links, session, kernel and hardware details, and
+  [updates](#updates) with their log on the screen.
 
 **Session**
 - `xde-lock` lock screen and `xde-greeter`, a login screen for greetd (optional). It shows each user
@@ -145,6 +150,21 @@ The AppImage opened inside KDE, GNOME or Sway runs Xplora DE in a window to try 
 text console (Ctrl+Alt+F3) it becomes the whole desktop. Its lock screen uses the system's `login`
 PAM rules, and screenshot/screen share portals need the installed package.
 
+### Updates
+
+From 0.8.0 on you install it once, and updates come from this repository (GitHub, or the GitLab mirror when
+GitHub does not answer).
+
+| You want | Do |
+|---|---|
+| Update from the desktop | Settings > About > **Check for updates**. It shows what is new, waits for **Install now**, asks for the administrator password, shows the log of the package manager and ends with **Restart now** |
+| Update from a terminal | `xde-update` |
+| Only look | `xde-update check` |
+
+Nothing is checked in the background. The packages are in [`update/`](update) next to `update.txt`, which has the
+SHA-256 of each one. The part that runs as root reads that list again by itself and installs nothing but the
+package named there. Copies built from source are told about a new version, but not touched.
+
 ### Safe next to what you already have
 
 * Only new files, all named `xde*`, `xplora-de*` or `xplorade-*`. The tests check every file against every package
@@ -160,9 +180,9 @@ PAM rules, and screenshot/screen share portals need the installed package.
   folder `/var/lib/xplora-de`).
 
 Arch package needs: `wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo
-xcb-util-wm systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme` and any `ttf-font`.
+xcb-util-wm systemd-libs libpipewire pam dbus curl nanosvg papirus-icon-theme` and any `ttf-font`.
 Recommended everywhere: Xwayland (Steam, games), `foot` (terminal), NetworkManager, BlueZ,
-`xdg-desktop-portal`, `polkit` (administrator password window), `wl-clipboard`, `greetd` (login
+`xdg-desktop-portal`, `polkit` (administrator password window, updates from Settings), `wl-clipboard`, `greetd` (login
 screen), Papirus icons, Noto Sans (the font of the screenshots, else your system's sans font is used).
 
 After installing, **Xplora DE** shows up in the session list of SDDM or any display manager.
@@ -213,6 +233,10 @@ Xplora DE is in beta. Known in 0.7.1, already done and coming in the next releas
   `win11-dark` in an old `xde.conf` become White and Dark by themselves.
 - No virtual desktops, middle click paste, media and brightness keys or night light, and a blurry bar
   on screens with fractional scale.
+- Windows do not snap on the border between two screens, and the mouse pointer can show up in screenshots or
+  keep the shape of a window border.
+- No mouse pointer in the menus of some games running through Xwayland (Minecraft and other GLFW games).
+- No updates from Settings: going from 0.7.1 to the next version is the last one to install by hand.
 
 Still missing:
 

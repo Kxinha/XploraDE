@@ -102,6 +102,51 @@ void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out)
 	deco_update(t);
 }
 
+/* When the graphics card cannot show the mouse pointer by itself, wlroots paints it
+ * into the frame, and a screen capture is a copy of the frame. So the pointer has to
+ * stay out of the one frame a screenshot takes. True when there was one to hide. */
+static void damage_all(struct wlr_output *wo) {
+	pixman_region32_t all;
+	pixman_region32_init_rect(&all, 0, 0, wo->width, wo->height);
+	struct wlr_output_event_damage ev = { .output = wo, .damage = &all };
+	wl_signal_emit_mutable(&wo->events.damage, &ev);
+	pixman_region32_fini(&all);
+}
+bool pointer_hide(struct xde_output *o) {
+	struct wlr_output *wo = o->wlr_output;
+	struct wlr_output_cursor *c;
+	int n = 0;
+	wl_list_for_each(c, &wo->cursors, link) {
+		if (n == 4 || !c->enabled || !c->visible || wo->hardware_cursor == c) continue;
+		c->enabled = false;
+		o->hidden[n++] = c;
+	}
+	if (n) damage_all(wo);
+	return n > 0;
+}
+void pointer_unhide(struct xde_output *o) {
+	for (int i = 0; i < 4; i++) {
+		if (o->hidden[i]) o->hidden[i]->enabled = true;
+		o->hidden[i] = NULL;
+	}
+	damage_all(o->wlr_output);
+}
+
+/* Does a capture that asked for no pointer wait for this frame? Screenshots only:
+ * a recording asks for every frame, and hiding it there would hide it for good. */
+static bool bare_capture(struct xde_output *o) {
+	struct wlr_screencopy_frame_v1 *f;
+	wl_list_for_each(f, &o->server->screencopy->frames, link) {
+		if (f->output != o->wlr_output || !f->buffer || f->overlay_cursor) continue;
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, last = o->bare_at;
+		o->bare_at = now;
+		return !last || now - last > 500;
+	}
+	return false;
+}
+
 void game_output_frame(struct xde_output *output) {
 	struct xde_server *server = output->server;
 	struct wlr_output *wo = output->wlr_output;
@@ -123,6 +168,7 @@ void game_output_frame(struct xde_output *output) {
 		wlr_tearing_control_manager_v1_surface_hint_from_surface(server->tearing_mgr,
 			tl_surface(fs)) == WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC;
 
+	bool hidden = bare_capture(output) && pointer_hide(output);
 	if (!vrr_change && !wlr_scene_output_needs_frame(so)) goto done;
 
 	struct wlr_output_state st;
@@ -157,7 +203,8 @@ void game_output_frame(struct xde_output *output) {
 	if (ok && tear) output->tear_frames++;
 	output->tearing_now = ok && tear;
 	wlr_output_state_finish(&st);
-done:;
+done:
+	if (hidden) pointer_unhide(output);
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	wlr_scene_output_send_frame_done(so, &now);

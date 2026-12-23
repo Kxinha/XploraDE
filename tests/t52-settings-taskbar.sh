@@ -31,7 +31,7 @@ grim -o HEADLESS-1 $OUT/t52-display-main.png
 ctl focus Settings; wtype wifi; sleep 0.4; grim -o HEADLESS-1 $OUT/t52-search.png
 check "typing finds the page by its words" "[ \"\$(grep -c '^1[01][0-9] ' $XDE_SETTINGS_HITS)\" = 1 ] && grep -q '^102 ' $XDE_SETTINGS_HITS"
 wtype -k Return; sleep 0.4
-check "Enter opens it and the list is whole again" "grep -q '^600 \|^930 \|^910 \|^102 ' $XDE_SETTINGS_HITS && [ \"\$(grep -c '^1[01][0-9] ' $XDE_SETTINGS_HITS)\" = 13 ]"
+check "Enter opens it and the list is whole again" "grep -q '^600 \|^930 \|^910 \|^102 ' $XDE_SETTINGS_HITS && [ \"\$(grep -c '^1[01][0-9] ' $XDE_SETTINGS_HITS)\" = 14 ]"
 grim -o HEADLESS-1 $OUT/t52-found.png
 ctl quit
 summary

@@ -114,3 +114,24 @@ void look_eye(struct canvas *c, float cx, float cy, uint32_t color) {
 	}
 	paint_dot(c, cx, cy, 2.2f, color);
 }
+
+void look_logo(struct canvas *c, float cx, float cy, float r, const struct xde_theme *t) {
+	/* an accent diamond with an X cut through it */
+	float k = paint_s(c);
+	int W = paint_pw(c), x1 = paint_at(c, cx + r + 1), y1 = paint_at(c, cy + r + 1);
+	if (x1 > W) x1 = W;
+	if (y1 > paint_ph(c)) y1 = paint_ph(c);
+	for (int j = paint_at(c, cy - r - 1) < 0 ? 0 : paint_at(c, cy - r - 1); j < y1; j++) {
+		for (int i = paint_at(c, cx - r - 1) < 0 ? 0 : paint_at(c, cx - r - 1); i < x1; i++) {
+			float cov = 0;
+			for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
+				float fx = (i + (sx + 0.5f) / 4) / k - cx, fy = (j + (sy + 0.5f) / 4) / k - cy;
+				if ((fx < 0 ? -fx : fx) + (fy < 0 ? -fy : fy) <= r) cov += 1.0f / 16;
+			}
+			if (cov > 0) c->px[j * W + i] = over(premul(t->accent, cov), c->px[j * W + i]);
+		}
+	}
+	float d = r * 0.382f;
+	paint_line(c, cx - d, cy - d, cx + d, cy + d, r * 0.2f, look_on_accent(t));
+	paint_line(c, cx - d, cy + d, cx + d, cy - d, r * 0.2f, look_on_accent(t));
+}

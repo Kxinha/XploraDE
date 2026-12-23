@@ -1,0 +1,32 @@
+#!/bin/sh
+# The half of xde-update that runs as root, through pkexec: KIND SITE FILE.
+# It asks the project's own list again and installs FILE only when it is the package
+# named there, so the password typed for "update Xplora DE" can do nothing else.
+# (pkexec clears the environment: the XDE_UPDATE_* below only exist in tests.)
+set -eu
+export PATH="${XDE_UPDATE_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}" LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+umask 022
+kind=$1 file=$3
+case "$2" in
+github) url=${XDE_UPDATE_GITHUB:-https://raw.githubusercontent.com/Kxinha/XploraDE/main/update} ;;
+gitlab) url=${XDE_UPDATE_GITLAB:-https://gitlab.com/kxinha/XploraDE/-/raw/main/update} ;;
+*) echo "unknown site"; exit 2 ;;
+esac
+case "$kind" in pacman|deb|rpm) ;; *) echo "unknown package kind"; exit 2 ;; esac
+set -- $(curl -fsSL --connect-timeout 8 --max-time 20 --max-filesize 65536 "$url/update.txt" | sed -n "s/^$kind=//p" | head -n 1)
+sum=${1:-} name=${3:-}
+echo "$sum" | grep -qxE '[0-9a-f]{64}' && echo "$name" | grep -qxE 'xplora-de[-_][A-Za-z0-9._-]*' ||
+	{ echo "the list of the project could not be read"; exit 1; }
+# a copy nobody else can change between the check and the install
+dir=$(mktemp -d /var/tmp/xde-update.XXXXXXXX)
+trap 'rm -rf "$dir"' EXIT
+chmod 755 "$dir"
+cp -- "$file" "$dir/$name"
+[ "$(sha256sum < "$dir/$name" | cut -d' ' -f1)" = "$sum" ] || { echo "this is not the published package"; exit 1; }
+case "$kind" in
+pacman) pacman -U --noconfirm --noprogressbar "$dir/$name" ;;
+deb) apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$dir/$name" ;;
+rpm)
+	if command -v zypper >/dev/null; then zypper --non-interactive install --allow-unsigned-rpm "$dir/$name"
+	else dnf -y install "$dir/$name"; fi ;;
+esac

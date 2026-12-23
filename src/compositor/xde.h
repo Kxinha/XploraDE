@@ -82,6 +82,7 @@ struct xde_server {
 	struct wl_list toplevels;
 
 	struct wlr_cursor *cursor;
+	const char *cursor_name;         /* shape shown now, "client" = picked by a program */
 	struct wlr_xcursor_manager *cursor_mgr;
 	struct wl_listener cursor_motion;
 	struct wl_listener cursor_motion_absolute;
@@ -169,7 +170,11 @@ struct xde_server {
 	/* drag to an edge: snap preview */
 	struct wlr_scene_tree *snap_tree;
 	struct wlr_scene_rect *snap_rect[5];
-	int snap_zone;
+	int snap_zone;               /* previewed now: a drop takes it */
+	int snap_want;               /* under the mouse, maybe still waiting (border between screens) */
+	struct wlr_box snap_u;       /* free area snap_want belongs to */
+	struct wl_event_source *snap_timer;
+	struct wlr_screencopy_manager_v1 *screencopy;
 	/* implicit pointer grab: while a button is held the pressed surface keeps
 	 * the pointer, even outside its bounds (drags, text selection) */
 	/* Mouse over the wallpaper: motion held back so the shell wakes once per
@@ -245,6 +250,8 @@ struct xde_output {
 	bool vrr_failed;        /* the backend refused adaptive sync, stop asking */
 	unsigned tear_frames, tear_rejected; /* tearing page flips done / refused */
 	bool tearing_now;       /* last frame was a tearing flip */
+	int64_t bare_at;        /* last frame captured without the mouse pointer, ms */
+	struct wlr_output_cursor *hidden[4]; /* pointers left out of the frame being drawn */
 };
 
 struct xde_layer {
@@ -335,6 +342,9 @@ void xde_surface_scale(struct wlr_surface *s, struct wlr_output *o);
 void game_init(struct xde_server *server);
 void game_config(struct xde_server *server);
 void game_output_frame(struct xde_output *output);
+/* leave the mouse pointer out of the next frame / put it back */
+bool pointer_hide(struct xde_output *o);
+void pointer_unhide(struct xde_output *o);
 void xde_set_fullscreen(struct xde_toplevel *t, bool on, struct wlr_output *out);
 struct wlr_output *xde_primary_output(struct xde_server *server);
 void xde_toplevel_request_minimize(struct wl_listener *listener, void *data);
@@ -381,6 +391,7 @@ bool color_apply(struct xde_output *o);
 void color_white(int kelvin, double out[3]);
 void color_brightness(struct xde_server *server, int d);
 void xde_spawn(const char *cmd);
+void xde_cursor(struct xde_server *server, const char *name);
 void xde_bar_send(const char *cmd);
 void xde_focus_next(struct xde_server *server);
 void xde_focus_none(struct xde_server *server);
@@ -399,6 +410,7 @@ void shell_finish(struct xde_server *server);
 void xde_child_signals(void);
 void xwl_init(struct xde_server *server);
 void xwl_finish(struct xde_server *server);
+void xwl_cursor(struct xde_server *server); /* the arrow for X programs, after a theme change too */
 /* shared with xwl.c (defined in xde.c) */
 void xde_toplevel_map(struct wl_listener *listener, void *data);
 void xde_toplevel_unmap(struct wl_listener *listener, void *data);

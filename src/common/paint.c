@@ -200,7 +200,8 @@ static struct face {
 static int nfaces;
 
 static struct fcft_font *open_font(const char *attrs) {
-	const char *names[] = {"Noto Sans", "sans-serif"};
+	const char *names[] = {"Noto Sans", "sans-serif"}, *mono[] = {"Noto Sans Mono", "monospace"};
+	if (!strncmp(attrs, "mono:", 5)) return fcft_from_name(2, mono, attrs + 5);
 	return fcft_from_name(2, names, attrs);
 }
 

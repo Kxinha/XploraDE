@@ -132,6 +132,7 @@ static void spawn(const char *cmd) {
 
 static struct wlr_box frame_box(struct xde_toplevel *t);
 static int frame_th(struct xde_toplevel *t);
+static void toggle_maximize(struct xde_toplevel *t, const struct wlr_box *on);
 static void focus_next(struct xde_server *server);
 
 /* usable area of the screen the window is on (or the cursor's) */
@@ -230,6 +231,24 @@ static void win_shortcut(struct xde_server *server, xkb_keysym_t sym) {
 		if (sym == XKB_KEY_Down) { xde_toggle_maximize(t); return; }
 		if (sym == XKB_KEY_Up) return;
 	}
+	/* already on that side: on to the next screen, on its near side, like KWin */
+	if (cur && !t->maximized && (sym == XKB_KEY_Left ? cur % 2 : cur % 2 == 0) &&
+			(sym == XKB_KEY_Left || sym == XKB_KEY_Right)) {
+		struct wlr_box ob;
+		struct wlr_output *here = wlr_output_layout_output_at(server->output_layout, u.x + u.width / 2.0, u.y + u.height / 2.0);
+		wlr_output_layout_get_box(server->output_layout, here, &ob);
+		struct wlr_output *next = here ? wlr_output_layout_adjacent_output(server->output_layout,
+			sym == XKB_KEY_Left ? WLR_DIRECTION_LEFT : WLR_DIRECTION_RIGHT, here,
+			ob.x + ob.width / 2.0, ob.y + ob.height / 2.0) : NULL;
+		struct xde_output *xo = next ? output_for(server, next) : NULL;
+		if (xo && !wlr_box_empty(&xo->usable)) {
+			t->user_moved = true;
+			t->saved.x += xo->usable.x - u.x; /* its free size and place go along */
+			t->saved.y += xo->usable.y - u.y;
+			snap_in(t, sym == XKB_KEY_Left ? cur + 1 : cur - 1, xo->usable);
+			return;
+		}
+	}
 	if (to == -1) unsnap(t);
 	else if (to == 9) xde_minimize(t);
 	else if (to == 8) {
@@ -243,32 +262,42 @@ static void win_shortcut(struct xde_server *server, xkb_keysym_t sym) {
 }
 
 /* ---- drag to a screen edge: preview, then snap on release ---- */
-static int snap_zone_at(struct xde_server *server, struct wlr_box *u_out) {
+#define SNAP_SIDE 20         /* the mouse this close to the left or right, like KWin */
+#define SNAP_TOP 5
+#define SNAP_CORNER 0.25     /* part of the height that gives a quarter */
+#define SNAP_WAIT 250        /* ms, on a border where the next screen begins */
+
+/* The zone under the mouse. *between: another screen starts right there, so the
+ * mouse may just be passing by. */
+static int snap_zone_at(struct xde_server *server, struct wlr_box *u_out, bool *between) {
 	double cx = server->cursor->x, cy = server->cursor->y;
 	struct wlr_output_layout *L = server->output_layout;
 	struct wlr_output *wo = wlr_output_layout_output_at(L, cx, cy);
+	*between = false;
+	*u_out = (struct wlr_box){0};
 	if (!wo) return 0;
 	struct wlr_box ob;
 	wlr_output_layout_get_box(L, wo, &ob);
 	struct xde_output *xo = output_for(server, wo);
-	*u_out = xo && xo->usable.width > 0 ? xo->usable : ob;
-	const double E = 3, C = ob.height / 6.0 > 60 ? ob.height / 6.0 : 60;
-	/* only outer edges: on a shared edge the cursor just goes to the next monitor */
-	bool left = cx < ob.x + E && !wlr_output_layout_output_at(L, ob.x - 1, cy);
-	bool right = cx > ob.x + ob.width - 1 - E && !wlr_output_layout_output_at(L, ob.x + ob.width + 1, cy);
-	bool top = cy < ob.y + E && !wlr_output_layout_output_at(L, cx, ob.y - 1);
-	bool ntop = cy < ob.y + C, nbot = cy > ob.y + ob.height - C;
-	if (ob.height > ob.width) {
-		/* portrait: the sides give the top or bottom half, the bottom edge too */
-		bool bottom = cy > ob.y + ob.height - 1 - E && !wlr_output_layout_output_at(L, cx, ob.y + ob.height + 1);
-		bool upper = cy < ob.y + ob.height / 2.0;
-		if (left) return ntop ? 3 : nbot ? 5 : upper ? 10 : 11;
-		if (right) return ntop ? 4 : nbot ? 6 : upper ? 10 : 11;
-		if (bottom) return cx < ob.x + C ? 5 : cx > ob.x + ob.width - C ? 6 : 11;
+	struct wlr_box u = xo && xo->usable.width > 0 ? xo->usable : ob;
+	*u_out = u;
+	bool left = cx < u.x + SNAP_SIDE, right = !left && cx >= u.x + u.width - SNAP_SIDE;
+	bool ntop = cy < u.y + u.height * SNAP_CORNER, nbot = cy >= u.y + u.height * (1 - SNAP_CORNER);
+	bool portrait = ob.height > ob.width;
+	if (left || right) {
+		*between = wlr_output_layout_output_at(L, left ? ob.x - 1 : ob.x + ob.width, cy) != NULL;
+		if (ntop || nbot) return (ntop ? 3 : 5) + right;
+		if (portrait) return cy < u.y + u.height / 2.0 ? 10 : 11; /* the sides give the top or bottom half */
+		return left ? 1 : 2;
 	}
-	if (left) return ntop ? 3 : nbot ? 5 : 1;
-	if (right) return ntop ? 4 : nbot ? 6 : 2;
-	if (top) return cx < ob.x + C ? 3 : cx > ob.x + ob.width - C ? 4 : 7;
+	if (cy < u.y + SNAP_TOP) {
+		*between = wlr_output_layout_output_at(L, cx, ob.y - 1) != NULL;
+		return 7;
+	}
+	if (portrait && cy >= u.y + u.height - SNAP_TOP) {
+		*between = wlr_output_layout_output_at(L, cx, ob.y + ob.height) != NULL;
+		return 11;
+	}
 	return 0;
 }
 
@@ -301,16 +330,43 @@ static void snap_preview(struct xde_server *server, int zone, struct wlr_box u) 
 	if (server->grabbed_toplevel) wlr_scene_node_place_below(&server->snap_tree->node, &server->grabbed_toplevel->scene_tree->node);
 }
 
+static int snap_waited(void *data) {
+	struct xde_server *server = data;
+	if (server->cursor_mode == XDE_CURSOR_MOVE) snap_preview(server, server->snap_want, server->snap_u);
+	return 0;
+}
+
+/* the window being dragged moved: show, change or drop the preview */
+static void snap_track(struct xde_server *server) {
+	struct wlr_box u;
+	bool between;
+	int zone = snap_zone_at(server, &u, &between);
+	if (zone == server->snap_want && (!zone || wlr_box_equal(&u, &server->snap_u))) return;
+	server->snap_want = zone;
+	server->snap_u = u;
+	if (!server->snap_timer)
+		server->snap_timer = wl_event_loop_add_timer(wl_display_get_event_loop(server->wl_display), snap_waited, server);
+	bool wait = zone && between && server->snap_timer;
+	if (server->snap_timer) wl_event_source_timer_update(server->snap_timer, wait ? SNAP_WAIT : 0);
+	snap_preview(server, wait ? 0 : zone, u);
+}
+
+static void snap_end(struct xde_server *server) {
+	if (server->snap_timer) wl_event_source_timer_update(server->snap_timer, 0);
+	server->snap_want = 0;
+	if (server->snap_zone) snap_preview(server, 0, server->snap_u);
+}
+
 static void snap_drop(struct xde_server *server) {
 	struct xde_toplevel *t = server->grabbed_toplevel;
 	int zone = server->snap_zone;
-	struct wlr_box u;
-	if (!zone || !t || snap_zone_at(server, &u) != zone) { snap_preview(server, 0, u); return; }
-	snap_preview(server, 0, u);
+	struct wlr_box u = server->snap_u;
+	snap_end(server);
+	if (!zone || !t) return;
 	if (zone == 7) {
 		if (!t->maximized) {
 			/* restore must go back to the size before the drag, not the snapped one */
-			xde_toggle_maximize(t);
+			toggle_maximize(t, &u); /* the screen of the mouse, where the preview was */
 		}
 	} else snap_in(t, zone, u);
 }
@@ -633,8 +689,9 @@ static void mouse_load(struct xde_server *server) {
 		if (server->cursor_mgr) {
 			struct wlr_xcursor_manager *old = server->cursor_mgr;
 			server->cursor_mgr = wlr_xcursor_manager_create(theme[0] ? theme : NULL, sz);
-			wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+			xde_cursor(server, "default");
 			wlr_xcursor_manager_destroy(old);
+			xwl_cursor(server);
 		}
 	}
 }
@@ -819,6 +876,7 @@ static void seat_request_cursor(struct wl_listener *listener, void *data) {
 		 * provided surface as the cursor image. It will set the hardware cursor
 		 * on the output that it's currently on and continue to do so as the
 		 * cursor moves between outputs. */
+		server->cursor_name = "client";
 		wlr_cursor_set_surface(server->cursor, event->surface,
 				event->hotspot_x, event->hotspot_y);
 	}
@@ -827,12 +885,13 @@ static void seat_request_cursor(struct wl_listener *listener, void *data) {
 static void seat_pointer_focus_change(struct wl_listener *listener, void *data) {
 	struct xde_server *server = wl_container_of(
 			listener, server, pointer_focus_change);
-	/* This event is raised when the pointer focus is changed, including when the
-	 * client is closed. We set the cursor image to its default if target surface
-	 * is NULL */
+	/* The pointer went to another program (or to none): start from the plain arrow.
+	 * Programs that never pick a cursor would else keep what was there before, like
+	 * the resize arrows of the window border the mouse just crossed. */
 	struct wlr_seat_pointer_focus_change_event *event = data;
-	if (event->new_surface == NULL) {
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+	if (!event->new_surface || !event->old_surface ||
+			wl_resource_get_client(event->new_surface->resource) != wl_resource_get_client(event->old_surface->resource)) {
+		xde_cursor(server, "default");
 	}
 	xde_constraint_check(server);
 }
@@ -861,7 +920,7 @@ static void request_shape(struct wl_listener *listener, void *data) {
 	struct wlr_cursor_shape_manager_v1_request_set_shape_event *event = data;
 	if (event->device_type == WLR_CURSOR_SHAPE_MANAGER_V1_DEVICE_TYPE_POINTER &&
 			event->seat_client == server->seat->pointer_state.focused_client)
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, wlr_cursor_shape_v1_name(event->shape));
+		xde_cursor(server, wlr_cursor_shape_v1_name(event->shape));
 }
 
 static int frame_th(struct xde_toplevel *t) {
@@ -1013,13 +1072,57 @@ void xde_focus_none(struct xde_server *server) {
 }
 void xde_spawn(const char *cmd) { spawn(cmd); }
 void xde_bar_send(const char *cmd) { bar_send(cmd); }
+void xde_cursor(struct xde_server *server, const char *name) {
+	server->cursor_name = name;
+	wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, name);
+}
 static void begin_interactive(struct xde_toplevel *toplevel,
 		enum xde_cursor_mode mode, uint32_t edges);
 
 static void reset_cursor_mode(struct xde_server *server) {
 	/* Reset the cursor mode to passthrough. */
+	snap_end(server);
 	server->cursor_mode = XDE_CURSOR_PASSTHROUGH;
 	server->grabbed_toplevel = NULL;
+}
+
+/* ---- magnet: window edges stick to the screen and to other windows ---- */
+#define MAGNET 10            /* px, the distance KWin uses */
+
+struct span { int a, b; };   /* where a box starts and ends in one direction */
+static struct span span_of(struct wlr_box b, bool vert) {
+	return vert ? (struct span){ b.y, b.y + b.height } : (struct span){ b.x, b.x + b.width };
+}
+static void pull(int *best, int d) { if (abs(d) < abs(*best)) *best = d; }
+
+/* How far box b of window t has to go, left/right or up/down (vert), for an edge
+ * to touch something near. lo, hi: which of its two edges may stick. */
+static int magnet(struct xde_toplevel *t, struct wlr_box b, bool vert, bool lo, bool hi) {
+	struct xde_server *server = t->server;
+	struct span me = span_of(b, vert), side = span_of(b, !vert);
+	int best = MAGNET + 1;
+	struct xde_output *xo;
+	wl_list_for_each(xo, &server->outputs, link) {
+		if (wlr_box_empty(&xo->usable)) continue;
+		struct span u = span_of(xo->usable, vert), us = span_of(xo->usable, !vert);
+		if (side.a >= us.b || side.b <= us.a) continue; /* not on that screen */
+		if (lo) pull(&best, u.a - me.a);
+		if (hi) pull(&best, u.b - me.b);
+	}
+	struct xde_toplevel *w;
+	wl_list_for_each(w, &server->toplevels, link) {
+		if (w == t || w->minimized || w->fullscreen || w->ws != server->ws) continue;
+		struct wlr_box fb = frame_box(w);
+		struct span o = span_of(fb, vert), os = span_of(fb, !vert);
+		if (side.a > os.b + MAGNET || side.b < os.a - MAGNET) continue; /* passes far from it */
+		if (lo) pull(&best, o.b - me.a);
+		if (hi) pull(&best, o.a - me.b);
+		if (abs(side.a - os.b) <= MAGNET || abs(side.b - os.a) <= MAGNET) { /* next to it: line up */
+			if (lo) pull(&best, o.a - me.a);
+			if (hi) pull(&best, o.b - me.b);
+		}
+	}
+	return abs(best) <= MAGNET ? best : 0;
 }
 
 static void process_cursor_move(struct xde_server *server) {
@@ -1046,13 +1149,13 @@ static void process_cursor_move(struct xde_server *server) {
 		server->grab_x = rel * toplevel->saved.width;
 		server->grab_y = server->press_y - fb.y;
 	}
-	tl_move(toplevel,
-		server->cursor->x - server->grab_x,
-		server->cursor->y - server->grab_y);
+	struct wlr_box b = frame_box(toplevel);
+	b.x = server->cursor->x - server->grab_x;
+	b.y = server->cursor->y - server->grab_y;
+	int dx = magnet(toplevel, b, false, true, true), dy = magnet(toplevel, b, true, true, true);
+	tl_move(toplevel, b.x + dx, b.y + dy);
 	toplevel->user_moved = true;
-	struct wlr_box u;
-	int zone = snap_zone_at(server, &u);
-	if (zone != server->snap_zone) snap_preview(server, zone, u);
+	snap_track(server);
 }
 
 static void process_cursor_resize(struct xde_server *server) {
@@ -1065,6 +1168,14 @@ static void process_cursor_resize(struct xde_server *server) {
 	int new_bottom = server->grab_geobox.y + server->grab_geobox.height;
 	int th = frame_th(toplevel);
 	int min_w = toplevel->ssd ? 3 * XDE_BTN_W + 40 : 1, min_h = th + 1;
+	uint32_t e = server->resize_edges;
+	struct wlr_box b = server->grab_geobox; /* where the mouse alone would put it */
+	if (e & WLR_EDGE_LEFT) { b.x = border_x; b.width = new_right - b.x; }
+	else if (e & WLR_EDGE_RIGHT) b.width = border_x - b.x;
+	if (e & WLR_EDGE_TOP) { b.y = border_y; b.height = new_bottom - b.y; }
+	else if (e & WLR_EDGE_BOTTOM) b.height = border_y - b.y;
+	border_x += magnet(toplevel, b, false, e & WLR_EDGE_LEFT, e & WLR_EDGE_RIGHT);
+	border_y += magnet(toplevel, b, true, e & WLR_EDGE_TOP, e & WLR_EDGE_BOTTOM);
 
 	if (server->resize_edges & WLR_EDGE_TOP) {
 		new_top = border_y;
@@ -1161,8 +1272,8 @@ static void process_cursor_motion(struct xde_server *server, uint32_t time) {
 		low_layer(surface) ? edge_at(server, server->cursor->x, server->cursor->y, &et) : 0;
 	if (edges) {
 		set_hover(server, NULL, XDE_BTN_NONE);
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, edge_cursor(edges));
-		wlr_seat_pointer_clear_focus(seat);
+		wlr_seat_pointer_clear_focus(seat); /* this sets the plain arrow, so it goes first */
+		xde_cursor(server, edge_cursor(edges));
 		return;
 	}
 
@@ -1174,8 +1285,8 @@ static void process_cursor_motion(struct xde_server *server, uint32_t time) {
 		set_hover(server, NULL, XDE_BTN_NONE);
 	}
 	if (!surface) {
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, edge_cursor(edges));
 		wlr_seat_pointer_clear_focus(seat);
+		xde_cursor(server, "default");
 		return;
 	}
 	if (desk_hold(server, surface, time, sx, sy)) return;
@@ -1242,8 +1353,10 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 		}
 		wlr_seat_pointer_notify_button(server->seat,
 				event->time_msec, event->button, event->state);
+		bool was_grab = server->cursor_mode != XDE_CURSOR_PASSTHROUGH;
 		if (server->cursor_mode == XDE_CURSOR_MOVE) snap_drop(server);
 		reset_cursor_mode(server);
+		if (was_grab) process_cursor_motion(server, event->time_msec); /* the right cursor for this place */
 		if (server->grab_surf && server->seat->pointer_state.button_count == 0) {
 			server->grab_surf = NULL; /* hand the pointer to whatever is under it now */
 			process_cursor_motion(server, event->time_msec);
@@ -1589,7 +1702,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 			wlr_cursor_warp(server->cursor, NULL, ob.x + ob.width / 2.0, ob.y + ob.height / 2.0);
 			if (!strcmp(prim, wlr_output->name)) server->cursor_placed = true;
 		}
-		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, "default");
+		xde_cursor(server, "default");
 	}
 	/* Connector enumeration order must not override a saved off switch. */
 	if (!output->temporary) wl_list_for_each(other, &server->outputs, link) {
@@ -1885,7 +1998,7 @@ static void begin_interactive(struct xde_toplevel *toplevel,
 		tl_set_tiled(toplevel, WLR_EDGE_NONE);
 		deco_update(toplevel);
 	}
-	server->snap_zone = 0;
+	snap_end(server);
 	server->press_x = cx;
 	server->press_y = cy;
 	server->grabbed_toplevel = toplevel;
@@ -1917,33 +2030,23 @@ static void xdg_toplevel_request_resize(struct wl_listener *listener, void *data
 	begin_interactive(toplevel, XDE_CURSOR_RESIZE, event->edges);
 }
 
-void xde_toggle_maximize(struct xde_toplevel *t) {
-	struct xde_server *server = t->server;
+/* on: where to maximize, NULL = the screen the window is on */
+static void toggle_maximize(struct xde_toplevel *t, const struct wlr_box *on) {
 	if (!tl_ready(t) || t->fullscreen) return;
-	int th = frame_th(t);
 	if (!t->maximized) {
-		struct wlr_box fb = frame_box(t);
-		t->saved = fb;
-		struct wlr_output *out = wlr_output_layout_output_at(server->output_layout,
-			fb.x + fb.width / 2.0, fb.y + fb.height / 2.0);
-		if (!out) out = wlr_output_layout_output_at(server->output_layout,
-			server->cursor->x, server->cursor->y);
-		struct wlr_box ob = {0};
-		struct xde_output *xo = output_for(server, out);
-		if (xo && xo->usable.width > 0) ob = xo->usable;
-		else wlr_output_layout_get_box(server->output_layout, out, &ob);
+		struct wlr_box u = on ? *on : usable_for(t);
+		t->saved = frame_box(t);
 		t->maximized = true;
-		tl_move(t, ob.x, ob.y);
-		tl_set_size(t, ob.width, ob.height - th);
+		place(t, u);
 	} else {
 		t->maximized = false;
-		tl_move(t, t->saved.x, t->saved.y);
-		tl_set_size(t, t->saved.width, t->saved.height - th);
+		place(t, t->saved);
 	}
 	tl_set_maximized(t, t->maximized);
 	if (t->ftl) wlr_foreign_toplevel_handle_v1_set_maximized(t->ftl, t->maximized);
 	deco_update(t);
 }
+void xde_toggle_maximize(struct xde_toplevel *t) { toggle_maximize(t, NULL); }
 
 /* The usable area changed (bar appeared, resized...): keep maximized windows filling it. */
 void xde_refit_maximized(struct xde_output *output) {
@@ -2246,6 +2349,7 @@ static void ctl_dump(struct xde_server *server, const char *path) {
 	fprintf(f, "mouse\t%.2f\t%s\t%d\t%d\t%.2f\t%d\n", server->mouse.speed, server->mouse.flat ? "flat" : "adaptive",
 		server->mouse.left_handed, server->mouse.natural, server->mouse.scroll, server->mouse.cursor_size);
 	fprintf(f, "cursor\t%.0f\t%.0f\n", server->cursor->x, server->cursor->y);
+	fprintf(f, "pointer\t%s\n", server->cursor_name ? server->cursor_name : "-");
 	fprintf(f, "ws\t%d\t%d\n", server->ws + 1, server->nws);
 	fprintf(f, "idle\t%d\t%d\t%d\t%d\n", server->idle_off / server->idle_unit, server->idle_lock / server->idle_unit,
 		server->idle_suspend / server->idle_unit, server->screens_off);
@@ -2583,7 +2687,7 @@ int main(int argc, char *argv[]) {
 	/* clipboard managers (xde-bar's Super+V history, wl-clipboard, cliphist) */
 	wlr_data_control_manager_v1_create(server.wl_display);
 	wlr_ext_data_control_manager_v1_create(server.wl_display, 1);
-	wlr_screencopy_manager_v1_create(server.wl_display);
+	server.screencopy = wlr_screencopy_manager_v1_create(server.wl_display);
 
 	/* Creates an output layout, which a wlroots utility for working with an
 	 * arrangement of screens in a physical layout. */
@@ -2653,6 +2757,7 @@ int main(int argc, char *argv[]) {
 	 * HiDPI support). */
 	server.cursor_mgr = wlr_xcursor_manager_create(server.mouse.cursor_theme[0] ? server.mouse.cursor_theme : NULL,
 		server.mouse.cursor_size ? server.mouse.cursor_size : 24);
+	xwl_cursor(&server);
 
 	/*
 	 * wlr_cursor *only* displays an image on screen. It does not move around
