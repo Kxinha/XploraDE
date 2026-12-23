@@ -1,17 +1,17 @@
 #ifndef XDE_SHELL_H
 #define XDE_SHELL_H
-/* State shared by the taskbar and the Start menu (same process, one connection). */
+/* State shared by the taskbar and the menu (same process, one connection). */
 #include <stdbool.h>
 #include <stdint.h>
 #include <wayland-client.h>
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
-#include "../common/paint.h"
+#include "../common/look.h"
 #include "../common/themefile.h"
 #include "../common/icons.h"
 #include "../common/hidpi.h"
 
-#define BAR_H 48
+#define BAR_H 44
 #define TILE 40
 #define GAP 4
 #define MAXWIN 64
@@ -76,7 +76,7 @@ void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name
 /* Real icon (Icon= name, else looked up from the app id), letter tile as the last resort. */
 void draw_app_icon(struct canvas *c, int x, int y, int size, const char *app_id, const char *icon);
 
-/* Start menu (menu.c) */
+/* application menu (menu.c) */
 void menu_toggle(void);
 bool menu_is_open(void);
 bool menu_owns(struct wl_surface *s);
@@ -88,7 +88,7 @@ void menu_scroll(double delta);
 void menu_redraw(void);
 extern const struct wl_keyboard_listener menu_kbd_listener;
 
-/* Start menu pick mode: the chosen app goes to cb instead of launching. */
+/* menu pick mode: the chosen app goes to cb instead of launching. */
 void menu_pick(void (*cb)(const char *desktop_path, const char *name));
 /* Modifier state from the shared keyboard. */
 bool kb_ctrl(void);

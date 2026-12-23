@@ -31,68 +31,63 @@ def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zl
 open(os.environ['HOME'] + '/Pictures/c.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 PY
 f(){ IFS=$'\t' read _ _ X Y W H _ <<<"$(win Settings)"; }
-click(){ ctl cursor $1 $2; ctl press 0; ctl release 0; sleep 0.4; }
-at(){ click $((X + $1)) $((Y + 32 + $2)); }   # content coords (title bar is 32 px)
 out(){ dump | awk -F'\t' -v n=$1 '$1=="output"&&$2==n'; }
 ctl cursor 400 300
 /proj/build/xde-settings personalization >/tmp/set.log 2>&1 & SP=$!
 check "Settings opens as a normal window" "wait_win Settings"
 sleep 0.6; f; echo "win $X $Y $W $H"
 grim -o HEADLESS-1 $OUT/t33-perso.png
-CW=$(( W - 340 < 980 ? W - 340 : 980 )); X0=300
-at $((X0 + 20 + 200 + 90)) $((154 + 56)); sleep 0.6
-check "theme card writes theme = win11-dark and the compositor follows" "grep -q '^theme = win11-dark' $XDG_CONFIG_HOME/xplora-de/xde.conf && dump | grep -q $'^theme\twin11-dark'"
-grim -o HEADLESS-1 $OUT/t33-perso-dark.png
-COLS=$(( (CW - 40 + 12) / 164 ))
-TX(){ echo $((X0 + 20 + ($1 % COLS) * 164 + 76)); }; TY(){ echo $((316 + 64 + ($1 / COLS) * 98 + 43)); }
-at $(TX 3) $(TY 3); sleep 0.8    # 0 = solid color, 1 a.jpg, 2 b.png, 3 c.png
+press 201; sleep 0.4   # themes: 200 Dark, 201 White, 202 Void
+check "theme card writes theme = white and the compositor follows" "grep -q '^theme = white' $XDG_CONFIG_HOME/xplora-de/xde.conf && dump | grep -q $'^theme\twhite'"
+grim -o HEADLESS-1 $OUT/t33-perso-white.png
+press 302; sleep 0.6    # 299 = solid color, 300 a.jpg, 301 b.png, 302 c.png
 check "wallpaper thumbnail writes wallpaper = c.png" "grep -q '^wallpaper = .*/c.png' $XDG_CONFIG_HOME/xplora-de/xde.conf && ! grep -q 'cannot read' $OUT/xde.log"
 grim -o HEADLESS-2 $OUT/t33-wall-png.png
-at $(TX 1) $(TY 1); sleep 0.8
+press 300; sleep 0.6
 check "a JPEG wallpaper too" "grep -q '^wallpaper = .*/a.jpg' $XDG_CONFIG_HOME/xplora-de/xde.conf && ! grep -q 'cannot read' $OUT/xde.log"
 grim -o HEADLESS-2 $OUT/t33-wall-jpg.png
-at $(TX 3) $(TY 3); sleep 0.6
+press 302; sleep 0.4
 # Display
-at 150 $((124 + 0 * 40 + 20)); sleep 0.4
+press 100
 grim -o HEADLESS-1 $OUT/t33-display.png
 SEL=$(dump | awk -F'\t' '$1=="output"{print $2}' | head -1)
-at $((X0 + CW - 20 - 320 + 2 * 64 + 30)) $((484 + 32))   # 150%
-at $((X0 + CW - 60)) $((564 + 16)); sleep 0.8               # Apply
+press 432            # 150%
+press 441; sleep 0.5 # Apply
 dump | grep '^output'
 SCALED=$(dump | awk -F'\t' '$1=="output"&&$5==853{print $2}')
 check "scale 150% applied to one monitor (logical width 853: $SCALED)" "[ -n \"$SCALED\" ]"
 check "setup saved to outputs.conf" "grep -q \"^$SCALED 1280 720 .* 1.500\" $XDG_CONFIG_HOME/xplora-de/outputs.conf"
 f; echo "win after scale $X $Y $W $H"; grim -o HEADLESS-1 $OUT/t33-display-150.png; grim -o HEADLESS-2 $OUT/t33-display-150b.png
-at $((X0 + CW - 40)) $((356 + 32)); grim -o HEADLESS-1 $OUT/t33-off-sel.png
-at $((X0 + CW - 60)) $((564 + 16)); sleep 0.8
+press 440; grim -o HEADLESS-1 $OUT/t33-off-sel.png
+press 441; sleep 0.5
 grim -o HEADLESS-1 $OUT/t33-off-applied.png; dump | grep "^output"
 check "turning one monitor off takes it out of the layout" "[ \$(dump | awk -F'\t' '\$1==\"output\"&&\$5>0' | wc -l) = 1 ]"
-f; at $((X0 + CW - 40)) $((356 + 32)); at $((X0 + CW - 60)) $((564 + 16)); sleep 0.8
+press 440; press 441; sleep 0.5
 check "and back on" "[ \$(dump | awk -F'\t' '\$1==\"output\"&&\$5>0' | wc -l) = 2 ]"
 cat $XDG_CONFIG_HOME/xplora-de/outputs.conf
 # Bluetooth
-f; at 150 $((124 + 1 * 40 + 20)); sleep 0.6
+press 101; sleep 0.3
 grim -o HEADLESS-1 $OUT/t33-bt.png
 check "Bluetooth page starts discovery" "busctl --system get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Discovering | grep -q true"
-at 400 $((196 + 0 * 64 + 32)); sleep 0.6
+press 510; sleep 0.3
 check "click on paired Mouse MX connects" "grep -q '^.* Connect$' /tmp/bz.log"
 check "Settings did not register a second pairing agent" "[ \$(grep -c RegisterAgent /tmp/bz.log) = 1 ]"
 # Rede
-at 150 $((124 + 2 * 40 + 20)); sleep 0.6
+press 102; sleep 0.3
 grim -o HEADLESS-1 $OUT/t33-net.png
-at 400 $((196 + 0 * 64 + 32)); sleep 0.4
+press 610
 wtype 'senha 456'; sleep 0.3
 grim -o HEADLESS-1 $OUT/t33-net-pw.png
 wtype -k Return; sleep 0.8
 check "Wi-Fi password from Settings goes out in AddAndActivateConnection" "grep -A40 AddAndActivateConnection /tmp/mon.log | grep -q 'senha 456'"
 # Som
-at 150 $((124 + 4 * 40 + 20)); sleep 0.6
+press 104; sleep 0.3
 grim -o HEADLESS-1 $OUT/t33-sound.png
 D0=$(wpctl inspect @DEFAULT_AUDIO_SINK@ | grep -o 'node.name = "[a-z]*"')
-at 400 $((108 + 64 + 1 * 64 + 32)); sleep 0.8
+press 711; sleep 0.5
 D1=$(wpctl inspect @DEFAULT_AUDIO_SINK@ | grep -o 'node.name = "[a-z]*"')
 check "picking the other output switches the default sink ($D0 -> $D1)" "[ \"$D0\" != \"$D1\" ]"
-for th in win11-light dark; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.5; grim -o HEADLESS-1 $OUT/t33-sound-$th.png; done
+for th in white void; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.5; grim -o HEADLESS-1 $OUT/t33-sound-$th.png; done
 check "Settings is one thread" "[ $(ls /proc/$SP/task | wc -l) = 1 ]"
 sleep 1; T0=$(awk '{print $14+$15}' /proc/$SP/stat); sleep 3; T1=$(awk '{print $14+$15}' /proc/$SP/stat)
 check "Settings idle 0 ticks" "[ $T0 = $T1 ]"

@@ -8,4 +8,4 @@ _own() {
 }
 post_install() { _own; }
 post_upgrade() { _own; }
-pre_remove() { rm -f /var/cache/xde-greeter/state; rm -f /var/lib/xplora-de/users/*.face /var/lib/xplora-de/users/*.lock; }
+pre_remove() { rm -f /var/cache/xde-greeter/state; rm -f /var/lib/xplora-de/users/*.face /var/lib/xplora-de/users/*.lock /var/lib/xplora-de/users/*.theme; }

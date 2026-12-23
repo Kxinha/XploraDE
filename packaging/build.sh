@@ -19,7 +19,7 @@ VERSION=$(sed -n "1s/.*version: '\([^']*\)'.*/\1/p" "$TOP/meson.build")
 REL=1
 URL="https://github.com/Kxinha/XploraDE"
 PACKAGER="Kxinha <110578985+Kxinha@users.noreply.github.com>"
-SUMMARY="Lightweight Wayland desktop in the style of Windows 11"
+SUMMARY="Lightweight pure Wayland desktop with the look of KDE Breeze"
 DIST="$TOP/dist"
 SRC="${XDE_DEPS_CACHE:-$HOME/.cache/xde-pkg/src}"
 UBUNTU=docker.io/library/ubuntu:24.04
@@ -109,7 +109,7 @@ msg "arch      xplora-de-$VERSION-$REL-x86_64.pkg.tar.zst"
 # ---------------------------------------------------------------- deb
 root="$WORK/deb"; cp -a "$STAGE" "$root"
 mkdir -p "$root/usr/share/doc/xplora-de"
-cat "$TOP/LICENSE" "$TOP/data/fonts/OFL.txt" > "$root/usr/share/doc/xplora-de/copyright"
+cat "$TOP/LICENSE" > "$root/usr/share/doc/xplora-de/copyright"
 size=$(du -ks "$root" | cut -f1)
 mkdir -p "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<CONTROL
@@ -119,14 +119,14 @@ Section: x11
 Priority: optional
 Architecture: amd64
 Depends: $DEB_DEPENDS, xkb-data, dbus
-Recommends: xwayland, papirus-icon-theme, xdg-desktop-portal, foot, polkitd
+Recommends: xwayland, papirus-icon-theme, fonts-noto-core, xdg-desktop-portal, foot, polkitd
 Suggests: greetd, wl-clipboard, network-manager, bluez
 Maintainer: $PACKAGER
 Installed-Size: $size
 Homepage: $URL
 Description: $SUMMARY
- Xplora DE is a small Wayland desktop written in C on wlroots that looks and
- works like Windows 11: taskbar, Start menu, snap layouts, Alt+Tab, quick
+ Xplora DE is a small Wayland desktop written in C on wlroots with the look
+ of KDE Breeze: taskbar, application menu, snap layouts, Alt+Tab, quick
  settings, notifications, clipboard history and a lock screen, in about 18 MB.
  It is a new session on the login screen; the desktop you use today stays as it is.
 CONTROL

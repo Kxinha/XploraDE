@@ -12,7 +12,7 @@ lay(){ dump | grep $'^layer\txde-notifications'; }
 ID=$(notify-send -p -a Xplora "Cópia concluída" "3 arquivos copiados para Documentos")
 sleep 0.4
 IFS=$'\t' read _ _ L X Y W H M <<<"$(lay)"
-check "toast bottom right above bar ($X,$Y ${W}x$H layer $L)" "[ $L = 3 ] && [ $X = 904 ] && [ $W = 364 ] && [ $((Y+H)) = 660 ] && [ $M = 1 ]"
+check "toast bottom right above bar ($X,$Y ${W}x$H layer $L)" "[ $L = 3 ] && [ $X = 910 ] && [ $W = 364 ] && [ $((Y+H)) = 670 ] && [ $M = 1 ]"
 grim $OUT/t21-one.png
 ID2=$(notify-send -p -r $ID -a Xplora "Cópia concluída" "Substituída")
 sleep 0.3
@@ -42,7 +42,7 @@ ctl cursor $((X+100)) $((660-40)); sleep 1.5
 check "hover holds the toast" "[ -n \"\$(lay)\" ]"
 ctl cursor 100 100; sleep 2.6
 check "leaves after hover ends" "[ -z \"\$(lay)\" ]"
-for th in win11-dark dark; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
+for th in white void; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
   ( notify-send -t 1500 -a Xplora -A a=Abrir "Tema $th" "Notificação de teste" &); sleep 0.6; grim $OUT/t21-$th.png; done
 BP=$(pgrep -x xde-bar); sleep 2
 check "bar threads still 1" "[ $(ls /proc/$BP/task | wc -l) = 1 ]"

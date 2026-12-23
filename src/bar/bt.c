@@ -125,7 +125,7 @@ static void refresh(void) {
 				t.powered = powered;
 				t.discovering = disc;
 			}
-			/* nameless unpaired devices are just addresses: Win11 hides them too */
+			/* nameless unpaired devices are just addresses */
 			if (dev && nall < MAXDEV * 2 && (has_name || d.paired)) {
 				snprintf(d.path, sizeof(d.path), "%s", path);
 				snprintf(d.name, sizeof(d.name), "%s", alias[0] ? alias : name);
@@ -248,7 +248,7 @@ static int m_display_pin(sd_bus_message *m, void *u, sd_bus_error *e) {
 	return sd_bus_reply_method_return(m, "");
 }
 static int m_service(sd_bus_message *m, void *u, sd_bus_error *e) {
-	/* services of a device the user already paired are fine (like Win11) */
+	/* services of a device the user already paired are fine */
 	const char *dev, *uuid;
 	if (sd_bus_message_read(m, "os", &dev, &uuid) < 0) return -EINVAL;
 	for (int i = 0; i < t.ndev; i++)
@@ -322,7 +322,7 @@ static int on_done(sd_bus_message *m, void *u, sd_bus_error *e) {
 static int on_paired(sd_bus_message *m, void *u, sd_bus_error *e) {
 	char *path = u;
 	if (sd_bus_message_is_method_error(m, NULL)) return on_done(m, u, e);
-	/* trust it (reconnects without asking) and connect, like Win11 does */
+	/* trust it (reconnects without asking) and connect */
 	sd_bus_call_method_async(t.bus, NULL, BZ, path, "org.freedesktop.DBus.Properties", "Set",
 		NULL, NULL, "ssv", BZ ".Device1", "Trusted", "b", 1);
 	sd_bus_call_method_async(t.bus, NULL, BZ, path, BZ ".Device1", "Connect", on_done, path, "");

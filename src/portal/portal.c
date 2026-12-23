@@ -28,6 +28,7 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "../common/paint.h"
 #include "../common/hidpi.h"
+#include "../common/look.h"
 #include "../common/themefile.h"
 
 #ifndef XDE_DATADIR
@@ -590,7 +591,7 @@ static int m_start(sd_bus_message *m, void *ud, sd_bus_error *e) {
 	struct cast *c = cast_at(session);
 	if (!c || !P.nout || P.choosing || P.asking) return reply_empty(m, 2);
 	c->start = sd_bus_message_ref(m);
-	/* one monitor: nothing to ask. More: Win11 style "pick a screen" overlay */
+	/* one monitor: nothing to ask. More: pick a screen by clicking on it */
 	if (P.nout == 1) cast_begin(c, &P.outs[0]);
 	else { P.choosing = c; chooser_show(); }
 	return 1;
@@ -611,6 +612,15 @@ static uint32_t cast_props[3] = { 1, 1 | 2, 4 };
 static uint32_t shot_version = 2;
 
 /* ---------- chooser overlay ---------- */
+#define ASK_W 440
+#define ASK_H 172
+/* grant (0) and deny (1) in the dialog that ends at right: x, and the width that fits both labels */
+static int ask_btn(int right, int i, int *w) {
+	int a = paint_text_width(P.font, P.ask_grant), b = paint_text_width(P.font, P.ask_deny);
+	*w = (a > b ? a : b) + 36;
+	if (*w < 104) *w = 104;
+	return right - 16 - (2 - i) * *w - (1 - i) * 8;
+}
 static void draw_chooser(struct out *o) {
 	if (!o->ls || !o->sw) return;
 	int w = o->sw, h = o->sh;
@@ -624,21 +634,18 @@ static void draw_chooser(struct out *o) {
 	if (P.asking) {
 		paint_fill(&cv, 0, 0, w, h, 0x80000000);
 		if (o == &P.outs[0]) {
-			int cw = 440, ch = 172, cx = (w - cw) / 2, cy = (h - ch) / 2;
-			paint_rrect(&cv, cx - 1, cy - 1, cw + 2, ch + 2, 9, premul(t->menu_border, 1));
-			paint_rrect(&cv, cx, cy, cw, ch, 8, premul(t->menu_bg, 1));
+			int cw = ASK_W, ch = ASK_H, cx = (w - cw) / 2, cy = (h - ch) / 2;
+			look_panel(&cv, cx, cy, cw, ch, t);
 			paint_text(&cv, P.font_big, P.ask_title, cx + 24, cy + 40, cx + cw - 24, premul(t->bar_fg, 1));
 			paint_text(&cv, P.font, P.ask_body, cx + 24, cy + 72, cx + cw - 24, premul(t->bar_fg2, 1));
-			/* footer like a Win11 dialog: primary on the left */
-			paint_fill(&cv, cx + 1, cy + ch - 72, cw - 2, 1, premul(t->menu_border, 1));
-			int bw = (cw - 24 * 2 - 8) / 2, by = cy + ch - 52;
-			paint_rrect(&cv, cx + 24, by, bw, 32, 4, premul(t->accent, P.ask_hit == 1 ? 0.88f : 1));
-			paint_rrect(&cv, cx + 24 + bw + 8 - 1, by - 1, bw + 2, 34, 5, premul(t->menu_field_border, 1));
-			paint_rrect(&cv, cx + 24 + bw + 8, by, bw, 32, 4, premul(P.ask_hit == 2 ? t->bar_hover : t->menu_field, 1));
-			int lw = paint_text_width(P.font, P.ask_grant);
-			paint_text(&cv, P.font, P.ask_grant, cx + 24 + (bw - lw) / 2, by + 20, cx + cw, 0xffffffff);
-			lw = paint_text_width(P.font, P.ask_deny);
-			paint_text(&cv, P.font, P.ask_deny, cx + 24 + bw + 8 + (bw - lw) / 2, by + 20, cx + cw, premul(t->bar_fg, 1));
+			/* buttons at the right, the default one first */
+			paint_fill(&cv, cx + 1, cy + ch - 64, cw - 2, 1, t->menu_field_border);
+			for (int i = 0; i < 2; i++) {
+				int bw, bx = ask_btn(cx + cw, i, &bw), by = cy + ch - 48;
+				const char *l = i ? P.ask_deny : P.ask_grant;
+				look_button(&cv, bx, by, bw, 32, t, P.ask_hit == i + 1, !i);
+				paint_text(&cv, P.font, l, bx + (bw - paint_text_width(P.font, l)) / 2, by + 20, bx + bw, t->bar_fg);
+			}
 		}
 		goto commit;
 	}
@@ -652,15 +659,14 @@ static void draw_chooser(struct out *o) {
 			paint_fill(&cv, 0, h - 1 - k, w, 1, premul(t->accent, 1));
 		}
 	int cw = 360, ch = 112, cx = (w - cw) / 2, cy = (h - ch) / 2;
-	paint_rrect(&cv, cx - 1, cy - 1, cw + 2, ch + 2, 9, premul(t->menu_border, 1));
-	paint_rrect(&cv, cx, cy, cw, ch, 8, premul(t->menu_bg, 1));
+	look_panel(&cv, cx, cy, cw, ch, t);
 	const char *l1 = "Share this screen";
 	char l2[96];
 	snprintf(l2, sizeof(l2), "%s  ·  %dx%d", o->oname, o->w, o->h);
 	const char *l3 = "Click to choose, Esc cancels";
 	paint_text(&cv, P.font_big, l1, cx + (cw - paint_text_width(P.font_big, l1)) / 2, cy + 38, cx + cw, premul(t->bar_fg, 1));
 	paint_text(&cv, P.font, l2, cx + (cw - paint_text_width(P.font, l2)) / 2, cy + 64, cx + cw, premul(t->bar_fg2, 1));
-	paint_text(&cv, P.font, l3, cx + (cw - paint_text_width(P.font, l3)) / 2, cy + 90, cx + cw, premul(t->accent, 1));
+	paint_text(&cv, P.font, l3, cx + (cw - paint_text_width(P.font, l3)) / 2, cy + 90, cx + cw, t->link);
 commit:;
 	struct wl_shm_pool *pool = wl_shm_create_pool(P.shm, fd, size);
 	struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, cv.pw, cv.ph, cv.pw * 4, WL_SHM_FORMAT_ARGB8888);
@@ -724,11 +730,10 @@ static void chooser_hide(void) {
 
 static int ask_hit_at(struct out *o, double x, double y) {
 	if (!P.asking || o != &P.outs[0]) return 0;
-	int cw = 440, ch = 172, cx = (o->sw - cw) / 2, cy = (o->sh - ch) / 2;
-	int bw = (cw - 24 * 2 - 8) / 2, by = cy + ch - 52;
+	int cw = ASK_W, ch = ASK_H, cx = (o->sw - cw) / 2, cy = (o->sh - ch) / 2;
+	int bw, by = cy + ch - 48;
 	if (y < by || y >= by + 32) return 0;
-	if (x >= cx + 24 && x < cx + 24 + bw) return 1;
-	if (x >= cx + 24 + bw + 8 && x < cx + 24 + 2 * bw + 8) return 2;
+	for (int i = 0; i < 2; i++) { int bx = ask_btn(cx + cw, i, &bw); if (x >= bx && x < bx + bw) return i + 1; }
 	return 0;
 }
 
@@ -896,8 +901,8 @@ int main(void) {
 	themefile_paths(confdir, sizeof(confdir), conf, sizeof(conf));
 	themefile_load(&P.theme, conf, P.datadir);
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
-	P.font = paint_font(P.datadir, "pixelsize=12");
-	P.font_big = paint_font(P.datadir, "pixelsize=15:weight=semibold");
+	P.font = paint_font("pixelsize=12");
+	P.font_big = paint_font("pixelsize=15:weight=semibold");
 
 	pw_init(NULL, NULL);
 	P.loop = pw_loop_new(NULL);

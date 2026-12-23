@@ -1,6 +1,6 @@
 # 5.9 Settings: Default apps (what xdg-open really opens), Startup apps, Power & lock, night light, desktops.
 source /proj/tests/lib.sh
-export XDG_CURRENT_DESKTOP=XploraDE XDG_DATA_HOME=/tmp/data XDE_SETTINGS_HITS=/tmp/hits
+export XDG_CURRENT_DESKTOP=XploraDE XDG_DATA_HOME=/tmp/data
 A=$XDG_DATA_HOME/applications; mkdir -p $A $XDG_CONFIG_HOME/autostart
 C=$XDG_CONFIG_HOME/xplora-de/xde.conf
 app(){ printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\nIcon=foot\nMimeType=%s\nCategories=%s\n' "$2" "$3" "$4" "$5" > $A/$1.desktop; }
@@ -19,8 +19,6 @@ for i in $(seq 50); do dump | grep -q "^layer.xde-bar" && break; sleep 0.1; done
 /proj/build/xde-settings defaults >/tmp/set.log 2>&1 & wait_win Settings; sleep 0.5
 f(){ IFS=$'\t' read _ _ X Y _ <<<"$(win Settings)"; }
 f
-# press ID [scrolls first]: clicks the middle of that control
-press(){ read _ hx hy hw hh <<<"$(grep "^$1 " /tmp/hits)"; [ -n "$hw" ] || { echo "no hit $1"; return 1; }; ctl cursor $((X+hx+hw/2)) $((Y+32+hy+hh/2)); ctl press 0; ctl release 0; sleep 0.35; }
 val(){ grep "^$1 " $C | tail -1 | cut -d= -f2 | tr -d ' '; }
 grim $OUT/t75-defaults.png
 press 2000; grim $OUT/t75-browser.png

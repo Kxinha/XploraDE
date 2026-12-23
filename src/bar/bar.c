@@ -1,4 +1,4 @@
-/* xde-bar: Win11 style taskbar for Xplora DE.
+/* xde-bar: the taskbar for Xplora DE.
  * Plain Wayland client, layer-shell surface, pixman + fcft drawing, no toolkit.
  * Idle cost: one poll() sleeping on the display fd, a minute aligned timerfd
  * for the clock and an inotify fd for theme changes. */
@@ -85,7 +85,7 @@ struct buf *surf_buf(struct wl_surface *s, struct buf bufs[2], int w, int h, str
 
 int bar_order[MODULES] = { START, TASKS, DESKS, TRAY, BLUETOOTH, NETWORK, SOUND, CLOCK, BELL };
 bool bar_hidden[MODULES], bar_left, bar_vertical, bar_main_only;
-int bar_align, bar_pos;
+int bar_align = 1, bar_pos;
 bool bar_autohide, bar_transparent, bar_locked;
 int bar_opacity = 75;
 static const char *pos_keys[] = { "bottom", "top", "left", "right" };
@@ -94,7 +94,7 @@ static int first_task;
 static const int hits[] = { 0, 1, HIT_DESK, HIT_TRAY, HIT_BT, HIT_NETWORK, HIT_SOUND, HIT_CLOCK, HIT_BELL };
 static const char *keys[] = { "start", "windows", "desktops", "icons", "bluetooth", "network", "sound", "clock", "bell" };
 
-/* Start and Windows always lead; status icons (tray, clock...) stay at the far end */
+/* The menu and the open apps always lead; status icons (tray, clock...) stay at the far end */
 static void order_fix(void) {
 	int o[MODULES], n = 0;
 	for (int pass = 0; pass < 2; pass++)
@@ -131,7 +131,7 @@ static void bar_load(void) {
 	themefile_conf_get(b.bar_conf, "layout", value, sizeof(value), "");
 	bool seen[MODULES] = {0};
 	int n = 0;
-	bar_align = 0;
+	bar_align = 1; /* left */
 	for (char *v = strtok(value, " "); v; v = strtok(NULL, " ")) {
 		for (int a = 0; a < 3; a++) if (!strcmp(v, align_keys[a])) bar_align = a;
 		bool hidden = *v == '-';
@@ -184,12 +184,12 @@ static void build_ents(void) {
 	for (int w = 0; w < b.nwin; w++) if (!used[w] && b.wins[w].nouts) ents[nent++] = (struct ent){ -1, w };
 }
 
-#define DESK_W 20
+#define DESK_W 26
 struct layout { int x[MODULES], w[MODULES], first, count; };
 static int clock_width;
 
 /* Shared geometry for drawing, clicks and scroll. Reserve status space first.
- * The leading group ends with Start or Windows, whichever comes last. */
+ * The leading group ends with the menu or the open apps, whichever comes last. */
 static int blen(void) { return bar_vertical ? b.h : b.w; }   /* along the bar */
 static int bthick(void) { return bar_vertical ? b.w : b.h; } /* across it */
 static struct layout layout(void) {
@@ -248,8 +248,7 @@ static void mod_rect(const struct layout *l, int m, int *x, int *y, int *w, int 
 
 static int item_at(double px, double py) {
 	double along = bar_vertical ? py : px, across = bar_vertical ? px : py;
-	int top = (bthick() - TILE) / 2;
-	if (bthick() < TILE || across < top || across >= top + TILE) return -1;
+	if (bthick() < TILE || across < 0 || across >= bthick()) return -1;
 	struct layout l = layout();
 	for (int m = 0; m < MODULES; m++) {
 		int dx = (int)along - l.x[m];
@@ -265,8 +264,8 @@ static int item_at(double px, double py) {
 static int tray_x0(void) { return layout().x[TRAY]; }
 
 uint32_t tile_color(const char *s) {
-	static const uint32_t pal[] = { 0xff0067c0, 0xff8a3ffc, 0xff107c10, 0xffc239b3,
-		0xffca5010, 0xff038387, 0xff5c2e91, 0xffb4009e };
+	static const uint32_t pal[] = { 0xff2f7fb8, 0xff8a5cc7, 0xff2f9a5f, 0xffb0508f,
+		0xffc8682c, 0xff2a8f92, 0xff6a5a9e, 0xffb84a5a }; /* same as deco.c */
 	uint32_t hsh = 5381;
 	for (; s && *s; s++) hsh = hsh * 33 + (unsigned char)*s;
 	return pal[hsh % (sizeof(pal) / sizeof(pal[0]))];
@@ -275,8 +274,7 @@ uint32_t tile_color(const char *s) {
 /* ---------- drawing ---------- */
 
 static void draw_start(struct canvas *c, int x, int y) {
-	/* Xplora DE mark: an accent diamond with a light X cut through it.
-	 * Deliberately not the Windows logo. */
+	/* Xplora DE mark: an accent diamond with an X cut through it */
 	float cx = x + TILE / 2.0f, cy = y + TILE / 2.0f, r = 11, k = paint_s(c);
 	uint32_t acc = b.theme.accent;
 	int W = paint_pw(c);
@@ -291,8 +289,8 @@ static void draw_start(struct canvas *c, int x, int y) {
 		}
 	}
 	float d = 4.2f;
-	paint_line(c, cx - d, cy - d, cx + d, cy + d, 2.2f, 0xffffffff);
-	paint_line(c, cx - d, cy + d, cx + d, cy - d, 2.2f, 0xffffffff);
+	paint_line(c, cx - d, cy - d, cx + d, cy + d, 2.2f, look_on_accent(&b.theme));
+	paint_line(c, cx - d, cy + d, cx + d, cy - d, 2.2f, look_on_accent(&b.theme));
 }
 
 void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name) {
@@ -308,17 +306,43 @@ void draw_letter_tile(struct canvas *c, int x, int y, int size, const char *name
 	paint_text(c, f, letter, x + (size - lw) / 2, y + size / 2 + asc / 2 - 1, c->w, 0xffffffff);
 }
 
+/* $XDG_RUNTIME_DIR/xde-icons/APP_ID.EXT. The .png is the window's own icon, saved by
+ * the compositor for games and Wine apps that come through Xwayland. */
+static bool own_icon(const char *app_id, char *out, size_t n, const char *ext) {
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (!rt || !app_id || !*app_id || *app_id == '.' || strchr(app_id, '/') || strlen(app_id) > 200) return false;
+	return snprintf(out, n, "%s/xde-icons/%s.%s", rt, app_id, ext) < (int)n;
+}
+
 void draw_app_icon(struct canvas *c, int x, int y, int size, const char *app_id, const char *icon) {
 	if (icon && *icon && icon_draw(c, x, y, size, icon)) return;
 	if (app_id && *app_id && icon_draw(c, x, y, size, icon_for_app(app_id))) return;
-	/* X11 games and Wine apps: the window's own icon, saved by the compositor */
-	const char *rt = getenv("XDG_RUNTIME_DIR");
-	if (app_id && *app_id && rt && !strchr(app_id, '/') && app_id[0] != '.') {
-		char p[600];
-		snprintf(p, sizeof(p), "%s/xde-icons/%s.png", rt, app_id);
-		if (!access(p, R_OK) && icon_draw(c, x, y, size, p)) return;
-	}
+	char p[600];
+	if (own_icon(app_id, p, sizeof(p), "png") && !access(p, R_OK) && icon_draw(c, x, y, size, p)) return;
 	draw_letter_tile(c, x, y, size, app_id && *app_id ? app_id : "?");
+}
+
+/* Title bars and Alt+Tab show the icon too: leave the ready pixels (16 and 48 px)
+ * for the compositor, which then needs no icon code of its own (deco.c). */
+static void publish_icon(const char *app_id, bool again) {
+	char path[600], tmp[640], png[600];
+	if (!own_icon(app_id, path, sizeof(path), "argb") || (!again && !access(path, F_OK))) return;
+	const char *name = icon_for_app(app_id);
+	if (!icon_get(name, 48)) name = own_icon(app_id, png, sizeof(png), "png") && !access(png, R_OK) ? png : NULL;
+	const uint32_t *small = name ? icon_get(name, 16) : NULL, *big = name ? icon_get(name, 48) : NULL;
+	if (small && big) {
+		snprintf(tmp, sizeof(tmp), "%s.new", path);
+		int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+		if (fd >= 0) {
+			bool ok = write(fd, small, 16 * 16 * 4) == 16 * 16 * 4 && write(fd, big, 48 * 48 * 4) == 48 * 48 * 4;
+			close(fd);
+			if (!ok || rename(tmp, path) < 0) unlink(tmp);
+		}
+	}
+	if (name) { icon_forget(name, 16); icon_forget(name, 48); }
+}
+static void publish_icons(void) {
+	for (int i = 0; i < b.nwin; i++) if (b.wins[i].app_id) publish_icon(b.wins[i].app_id, true);
 }
 
 static void draw_app(struct canvas *c, struct win *w, const struct pin *p, int x, int y) {
@@ -333,10 +357,17 @@ static void draw_app(struct canvas *c, struct win *w, const struct pin *p, int x
 	/* Last dotted component reads best (org.kde.dolphin -> dolphin). */
 	const char *id = w->app_id && *w->app_id ? w->app_id : (w->title ? w->title : "?");
 	draw_app_icon(c, x + 8, y + 8, 24, id, p ? p->icon : NULL);
-	/* Indicator pill: long accent when active, short grey when just open. */
-	int pw = w->activated ? 16 : 6;
-	paint_rrect(c, x + (TILE - pw) / 2, y + TILE - 3, pw, 3, 1.5f,
-		w->activated ? b.theme.accent : b.theme.indicator);
+}
+
+/* A module or app button takes the whole thickness of the bar, so the very edge
+ * of the screen works too. bg = 0 for none; line = the strip facing the desktop. */
+static void bar_cell(struct canvas *c, int along, int len, uint32_t bg, uint32_t line) {
+	int t = bthick();
+	struct { int a, d; } fill = { bar_pos == 0 || bar_pos == 3 ? 1 : 0, t - 1 }, ln = { bar_pos == 0 || bar_pos == 3 ? 0 : t - 2, 2 };
+	if (bg && bar_vertical) paint_fill(c, fill.a, along, fill.d, len, bg);
+	else if (bg) paint_fill(c, along, fill.a, len, fill.d, bg);
+	if (line && bar_vertical) paint_fill(c, ln.a, along, ln.d, len, line);
+	else if (line) paint_fill(c, along, ln.a, len, ln.d, line);
 }
 
 static void update_clock(void) {
@@ -349,7 +380,7 @@ static void update_clock(void) {
 	clock_width = (a > c ? a : c) + 20;
 }
 
-/* One taskbar per monitor (Win11 default: every taskbar lists every window).
+/* One taskbar per monitor (every taskbar lists every window).
  * b.surf/b.w/b.h always describe the "active" bar, the one the pointer was
  * last on; popups (menu, quick settings, tray) open on that monitor. */
 #define MAXOUT 8
@@ -398,8 +429,9 @@ static void draw_one(struct bout *o) {
 	 * strip, no blur, no extra pass */
 	float alpha = bar_transparent ? bar_opacity / 100.0f : 1;
 	if (alpha < 1) memset(x->px, 0, x->size); /* fills blend: drop the old frame */
-	paint_fill(&c, 0, 0, b.w, b.h, premul(b.theme.bar_bg, alpha));
-	if (o->hidden) goto commit;
+	paint_fill(&c, 0, 0, b.w, b.h, (b.theme.bar_bg & 0xffffff) | (uint32_t)(alpha * 255 + 0.5f) << 24);
+	/* hidden, or coming back while the surface is still the 2 px strip: nothing fits */
+	if (o->hidden || (bar_vertical ? o->w : o->h) < BAR_H) goto commit;
 	/* hairline on the edge that faces the desktop */
 	uint32_t line = premul(b.theme.bar_border, 1);
 	if (bar_pos == 0) paint_fill(&c, 0, 0, b.w, 1, line);
@@ -415,10 +447,12 @@ static void draw_one(struct bout *o) {
 		int ix = bar_vertical ? top : along, iy = bar_vertical ? along : top;
 		struct ent *e = i ? &ents[i - 1] : NULL;
 		struct win *w = e && e->win >= 0 ? &b.wins[e->win] : NULL;
+		bool active = w && w->activated, open = !i && menu_is_open() && b.surf == o->surf;
 		uint32_t bg = 0;
 		if (b.press == i && b.hover == i) bg = b.theme.bar_press;
-		else if (b.hover == i || (w && w->activated)) bg = b.theme.bar_hover;
-		if (bg) paint_rrect(&c, ix, iy, TILE, TILE, 4, bg);
+		else if (active || open) bg = b.theme.sel_bg;
+		else if (b.hover == i) bg = b.theme.bar_hover;
+		bar_cell(&c, along, TILE, bg, active || open ? b.theme.accent : w ? b.theme.indicator : 0);
 		if (i == 0) draw_start(&c, ix, iy);
 		else draw_app(&c, w, pins_get(e->pin), ix, iy);
 	}
@@ -428,12 +462,18 @@ static void draw_one(struct bout *o) {
 		if (bar_vertical) { dy += i * DESK_W; dh = DESK_W; }
 		else { dx += i * DESK_W; dw = DESK_W; }
 		bool cur = i == desks_current(), hov = b.hover == HIT_DESK + i;
-		if (cur || hov) paint_rrect(&c, dx + dw / 2 - 9, dy + dh / 2 - 9, 18, 18, 4,
-			cur ? b.theme.accent : b.press == HIT_DESK + i ? b.theme.bar_press : b.theme.bar_hover);
+		int bx = dx + dw / 2 - 11, by = dy + dh / 2 - 11;
+		if (cur) look_sel(&c, bx, by, 22, 22, &b.theme);
+		else {
+			uint32_t bc = b.theme.indicator;
+			paint_fill(&c, bx + 1, by, 20, 1, bc); paint_fill(&c, bx + 1, by + 21, 20, 1, bc);
+			paint_fill(&c, bx, by + 1, 1, 20, bc); paint_fill(&c, bx + 21, by + 1, 1, 20, bc);
+			if (hov) paint_rrect(&c, bx, by, 22, 22, 3, b.press == HIT_DESK + i ? b.theme.bar_press : b.theme.bar_hover);
+		}
 		char num[4];
 		snprintf(num, sizeof(num), "%d", i + 1);
 		paint_text(&c, b.font, num, dx + (dw - paint_text_width(b.font, num)) / 2,
-			dy + dh / 2 + (b.font ? b.font->ascent : 12) / 2 - 1, dx + dw, cur ? 0xffffffff : b.theme.bar_fg2);
+			dy + dh / 2 + (b.font ? b.font->ascent : 12) / 2 - 1, dx + dw, cur ? b.theme.bar_fg : b.theme.bar_fg2);
 	}
 	if (l.w[TRAY]) tray_draw(&c, l.x[TRAY], top, b.hover - HIT_TRAY, b.press - HIT_TRAY);
 	for (int m = BLUETOOTH; m < MODULES; m++) {
@@ -443,9 +483,10 @@ static void draw_one(struct bout *o) {
 		int gx = rx + rw / 2 - 8, gy = ry + rh / 2 - 8;
 		bool open = qs_part() == hits[m] || (m == CLOCK && panel_current() == CALENDAR) ||
 			(m == BELL && panel_current() == HISTORY);
-		if (b.hover == hits[m] || (open && b.surf == o->surf))
-			paint_rrect(&c, rx, ry, rw, rh, 5,
-				b.press == hits[m] ? b.theme.bar_press : b.theme.bar_hover);
+		open = open && b.surf == o->surf;
+		if (b.hover == hits[m] || open)
+			bar_cell(&c, bar_vertical ? ry : rx, bar_vertical ? rh : rw, b.press == hits[m] ? b.theme.bar_press :
+				open ? b.theme.sel_bg : b.theme.bar_hover, open ? b.theme.accent : 0);
 		uint32_t fg = b.theme.bar_fg;
 		if (m == NETWORK) draw_net_glyph(&c, gx, gy, fg);
 		if (m == SOUND) draw_speaker(&c, gx, gy, 16, audio_volume(), audio_muted(), fg);
@@ -453,12 +494,12 @@ static void draw_one(struct bout *o) {
 		if (m == CLOCK) {
 			int asc = b.font ? b.font->ascent : 12;
 			char dm[8];
-			/* vertical bars are 48 px wide: time over day/month */
+			/* vertical bars are narrow: time over day/month */
 			snprintf(dm, sizeof(dm), "%.5s", b.clock_l2);
 			const char *lines[] = { b.clock_l1, bar_vertical ? dm : b.clock_l2 };
 			for (int k = 0; k < 2; k++)
 				paint_text(&c, b.font, lines[k], rx + (rw - paint_text_width(b.font, lines[k])) / 2,
-					ry + 4 + k * 17 + asc, rx + rw, fg);
+					ry + 3 + k * 17 + (17 + asc) / 2 - 1, rx + rw, fg);
 		}
 		if (m == BELL) {
 			paint_rrect(&c, gx + 2, gy + 1, 12, 12, 6, fg);
@@ -553,6 +594,7 @@ static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
 		w->activated != w->pending_activated || w->minimized != w->pending_minimized;
 	w->activated = w->pending_activated;
 	w->minimized = w->pending_minimized;
+	if (w->icon_changed && w->app_id) publish_icon(w->app_id, false);
 	w->icon_changed = w->moved = false;
 	if (change) draw();
 }
@@ -736,7 +778,7 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t,
 		if (is_task(i) && !kb_shift() && (button == BTN_RIGHT || button == BTN_MIDDLE)) {
 			struct ent *e = &ents[i - 1];
 			if (pressed) return;
-			if (button == BTN_MIDDLE) { /* new instance, like Win11 */
+			if (button == BTN_MIDDLE) { /* new instance */
 				if (e->pin >= 0) pins_launch(e->pin);
 				return;
 			}
@@ -966,7 +1008,7 @@ void popup_anchor(struct zwlr_layer_surface_v1 *ls, bool corner) {
 	if (corner) a |= bar_vertical ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM : ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
 	else if (bar_align) a |= bar_vertical ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
 	zwlr_layer_surface_v1_set_anchor(ls, a);
-	bar_margin(ls, 12, 12, 12, 12);
+	bar_margin(ls, 6, 6, 6, 6);
 	bars_reveal();
 }
 void bar_margin(struct zwlr_layer_surface_v1 *ls, int top, int right, int bottom, int left) {
@@ -1064,8 +1106,8 @@ int main(void) {
 	bar_load();
 	themefile_load(&b.theme, b.conf, b.datadir);
 	icons_set_theme(b.conf);
-	b.font = paint_font(b.datadir, "pixelsize=12");
-	b.font_big = paint_font(b.datadir, "pixelsize=15:weight=semibold");
+	b.font = paint_font("pixelsize=13");
+	b.font_big = paint_font("pixelsize=15:weight=semibold");
 	update_clock();
 
 	b.dpy = wl_display_connect(NULL);
@@ -1164,7 +1206,7 @@ int main(void) {
 			if (hit) {
 				clip_reload();
 				themefile_load(&b.theme, b.conf, b.datadir);
-				icons_set_theme(b.conf);
+				if (icons_set_theme(b.conf)) publish_icons();
 				draw();
 				if (desk_ready) desktop_redraw();
 				menu_redraw();

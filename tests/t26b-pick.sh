@@ -1,4 +1,4 @@
-# 2.6 with two screens: the Win11 style picker, cancel, and idle exit.
+# 2.6 with two screens: the screen picker, cancel, and idle exit.
 OUTS=2
 source /proj/tests/lib.sh
 export HOME=/tmp/home; mkdir -p $HOME
@@ -27,7 +27,7 @@ for i in $(seq 40); do dump | grep -q xde-screenpick && break; sleep 0.1; done; 
 wtype -k Escape; sleep 1
 cat /tmp/c2.out
 check "Esc cancels: app gets 'cancelled' (1), picker gone" "grep -q '^start 1' /tmp/c2.out && ! dump | grep -q xde-screenpick"
-for th in win11-dark dark; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; done
+for th in white void; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; done
 sleep 0.3
 check "portal still alive while recently used" "kill -0 $XP"
 for i in $(seq 40); do kill -0 $XP 2>/dev/null || break; sleep 1; done

@@ -21,8 +21,8 @@ hitc(){ local id=$1 n hx hy hw hh
     read hx hy hw hh < <(awk -v i=$id '$1==i{print $2,$3,$4,$5; exit}' /tmp/hits)
     [ -z "$hx" ] && { echo "no hit $id"; return 1; }
     if [ $hy -lt 90 ]; then ctl cursor $((X + 600)) $((Y + 300)); ctl scroll -40; sleep 0.25; continue; fi
-    if [ $((Y + 32 + hy + hh)) -gt $((UB - 4)) ]; then ctl cursor $((X + 600)) $((Y + 300)); ctl scroll 40; sleep 0.25; continue; fi
-    ctl cursor $((X + hx + hw / 2)) $((Y + 32 + hy + hh / 2)); ctl press 0; ctl release 0; sleep 0.5; return 0
+    if [ $((Y + 30 + hy + hh)) -gt $((UB - 4)) ]; then ctl cursor $((X + 600)) $((Y + 300)); ctl scroll 40; sleep 0.25; continue; fi
+    ctl cursor $((X + hx + hw / 2)) $((Y + 30 + hy + hh / 2)); ctl press 0; ctl release 0; sleep 0.5; return 0
   done; return 1; }
 /proj/build/xde-settings network >/tmp/set.log 2>&1 &
 check "Settings opens on Network" "wait_win Settings"

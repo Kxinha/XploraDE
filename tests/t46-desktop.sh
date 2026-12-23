@@ -75,7 +75,7 @@ menu 'New shortcut'; sleep 0.6
 grim $OUT/t46-pick.png
 wtype 'calc'; sleep 0.3; wtype -k Return; sleep 0.6
 check "New shortcut copies the picked app to the desktop" "[ -x $HOME/Desktop/calc.desktop ] && grep -q accessories-calculator $HOME/Desktop/calc.desktop && [ ! -f /tmp/launched-calc ]"
-# clicking the desktop deactivates the active window, like Windows
+# clicking the desktop deactivates the active window
 foot -T Janela sleep 60 & wait_win Janela; sleep 0.4
 check "window active before" '[ "$(win Janela | cut -f7)" = 1 ]' 
 click 1100 600; sleep 0.3

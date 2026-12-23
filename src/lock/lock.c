@@ -1,7 +1,7 @@
-/* xde-lock: Xplora DE lock screen, Windows 11 style.
+/* xde-lock: Xplora DE lock screen.
  * ext-session-lock-v1 client: one lock surface per screen, big clock and
  * date first; any key or click shows the sign in card (avatar, name,
- * password box); the password is checked with PAM (service "xde-lock").
+ * password box) in the colors of the theme; the password is checked with PAM (service "xde-lock").
  * Security lives in the compositor: if this program dies, the session stays
  * locked and the compositor starts it again. */
 #define _GNU_SOURCE
@@ -30,6 +30,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include "ext-session-lock-v1-client-protocol.h"
 #include "../common/paint.h"
+#include "../common/look.h"
 #include "../common/themefile.h"
 #include "../common/image.h"
 #include "../common/hidpi.h"
@@ -59,6 +60,8 @@ struct out {
 	int bgw, bgh, bggen;
 };
 
+enum { HOT_NONE, HOT_GO, HOT_EYE, HOT_SESS, HOT_POWER, HOT_USER = HOT_POWER + 2 };
+
 static struct {
 	struct wl_display *dpy;
 	struct wl_compositor *comp;
@@ -85,11 +88,14 @@ static struct {
 	int pwlen;
 	char user[64], display[128];
 	struct xde_theme theme;
+	const char *datadir;
+	char conf[600];
 	struct fcft_font *f_clock, *f_date, *f_name, *f_txt;
 	int tfd;
 	int px, py;           /* pointer on the current surface */
 	struct out *pout;
-	uint32_t *img;        /* lock picture as decoded, NULL = accent gradient */
+	int hot;              /* what is under it, HOT_* */
+	uint32_t *img;        /* lock picture as decoded, NULL = colors of the theme */
 	int iw, ih, gen;
 	uint32_t *face;       /* AV x AV avatar or NULL (initial letter) */
 #ifdef XDE_GREETER
@@ -198,6 +204,11 @@ static void pick_user(int i) {
 	char p[600];
 	snprintf(p, sizeof(p), "%s/%s.lock", pubdir(), L.users[i].name);
 	set_lock_pic(p, L.users[i].uid);
+	/* and the theme of that user, published the same way */
+	struct stat st;
+	snprintf(p, sizeof(p), "%s/%s.theme", pubdir(), L.users[i].name);
+	bool ok = lstat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == L.users[i].uid && st.st_size < 256;
+	themefile_load(&L.theme, ok ? p : L.conf, L.datadir);
 }
 
 static void load_users(void) {
@@ -429,9 +440,17 @@ static void power(const char *what) {
 struct box { int x, y, w, h; };
 static inline bool inside(struct box b, int x, int y) { return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h; }
 #ifdef XDE_GREETER
-static struct box user_box(struct out *o, int i) { return (struct box){ 24, o->h - 24 - (L.nusers - i) * 56, 260, 52 }; }
-static struct box sess_box(struct out *o) { return (struct box){ o->w - 24 - 2 * 48 - 16 - 200, o->h - 64, 200, 40 }; }
-static struct box pow_box(struct out *o, int i) { return (struct box){ o->w - 24 - 40 - (1 - i) * 48, o->h - 64, 40, 40 }; }
+/* a row under the card; with more users than room it follows the chosen one */
+#define USER_W 116
+static struct box user_box(struct out *o, int i) {
+	int fit = (o->w - 48) / USER_W, n = L.nusers < fit ? L.nusers : fit, first = L.cur - n / 2;
+	if (first > L.nusers - n) first = L.nusers - n;
+	if (first < 0) first = 0;
+	if (i < first || i >= first + n) return (struct box){ 0, 0, 0, 0 };
+	return (struct box){ o->w / 2 - n * USER_W / 2 + (i - first) * USER_W + 4, o->h / 2 + 152, USER_W - 8, 84 };
+}
+static struct box sess_box(struct out *o) { return (struct box){ 24, o->h - 60, 240, 36 }; }
+static struct box pow_box(struct out *o, int i) { return (struct box){ o->w - 24 - (2 - i) * 124 - (1 - i) * 8, o->h - 60, 124, 36 }; }
 #endif
 
 /* ---------- drawing ---------- */
@@ -448,11 +467,9 @@ static long now_ms(void) {
 #define BLINK_MS 530
 #define SHAKE_MS 420
 
-/* background: the lock picture (darker behind the sign in card), or a deep
- * vertical gradient from the accent, like the Win11 bloom */
+/* background: the lock picture (darker behind the sign in card), or the
+ * desktop color of the theme running into its panel color */
 static void paint_bg(struct out *o, struct canvas *c, int x0, int y0, int x1, int y1) {
-	uint32_t a = L.theme.accent;
-	float ar = ((a >> 16) & 0xff) / 255.0f, ag = ((a >> 8) & 0xff) / 255.0f, ab = (a & 0xff) / 255.0f;
 	if (x0 < 0) x0 = 0;
 	if (y0 < 0) y0 = 0;
 	int W = paint_pw(c), H = paint_ph(c);
@@ -478,15 +495,13 @@ static void paint_bg(struct out *o, struct canvas *c, int x0, int y0, int x1, in
 		return;
 	}
 	for (int y = y0; y < y1; y++) {
-		float k = 0.30f - 0.24f * y / (float)H;
-		uint32_t px = 0xff000000 | (uint32_t)(ar * k * 255 + 6) << 16 |
-			(uint32_t)(ag * k * 255 + 8) << 8 | (uint32_t)(ab * k * 255 + 14);
+		uint32_t px = look_mix(L.theme.desktop, L.theme.menu_bg, y / (float)H);
 		uint32_t *row = c->px + (size_t)y * W;
 		for (int x = x0; x < x1; x++) row[x] = px;
 	}
 }
 
-/* round avatar: the picture when there is one, else the initial on a grey disc */
+/* round avatar: the picture when there is one, else the initial on the accent */
 static void draw_avatar(struct canvas *c, int cx, int cy, int r, const uint32_t *face,
 		const char *name, struct fcft_font *f, int base) {
 	int w = paint_pw(c), h = paint_ph(c), ucx = cx;
@@ -498,7 +513,7 @@ static void draw_avatar(struct canvas *c, int cx, int cy, int r, const uint32_t 
 			int px = cx + x, py = cy + y;
 			if (px < 0 || py < 0 || px >= w || py >= h) continue;
 			float cov = d >= 0 ? 1 : 1 + d;
-			uint32_t col = 0xffd0d4dc;
+			uint32_t col = L.theme.accent | 0xff000000;
 			if (face) {
 				int fx = (x + r) * AV / (2 * r + 1), fy = (y + r) * AV / (2 * r + 1);
 				col = face[fy * AV + fx] | 0xff000000;
@@ -508,17 +523,22 @@ static void draw_avatar(struct canvas *c, int cx, int cy, int r, const uint32_t 
 		}
 	if (face) return;
 	char ini[2] = { (char)(name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0]), 0 };
-	text_c(c, f, ini, ucx, base, 0xff3a4250);
+	text_c(c, f, ini, ucx, base, look_on_accent(&L.theme));
 }
 
 /* password field position (without the shake offset) */
 static struct box field_box(struct out *o) { return (struct box){ o->w / 2 - 150, o->h / 2 - 40 + 92, 300, 36 }; }
+/* the sign in card around it */
+static struct box card_box(struct out *o) { return (struct box){ o->w / 2 - 180, o->h / 2 - 168, 360, 304 }; }
 /* everything the field can touch: shake room + the message line below */
 static struct box field_area(struct out *o) {
 	struct box f = field_box(o);
-	return (struct box){ o->w / 2 - 230, f.y - 2, 460, f.h + 46 };
+	return (struct box){ o->w / 2 - 166, f.y - 2, 332, f.h + 46 };
 }
-static struct box eye_box(struct out *o) { struct box f = field_box(o); return (struct box){ f.x + f.w - 66, f.y + 4, 28, f.h - 8 }; }
+/* the arrow next to the text box ends the 300 wide row */
+#define GO_W 36
+static struct box go_box(struct out *o) { struct box f = field_box(o); return (struct box){ f.x + f.w - GO_W, f.y, GO_W, f.h }; }
+static struct box eye_box(struct out *o) { struct box f = field_box(o); return (struct box){ f.x + f.w - GO_W - 6 - 32, f.y + 4, 28, f.h - 8 }; }
 static bool caps_on(void) {
 	return L.xs && xkb_state_mod_name_is_active(L.xs, XKB_MOD_NAME_CAPS, XKB_STATE_MODS_LOCKED) > 0;
 }
@@ -534,63 +554,70 @@ static int shake_dx(void) {
 	return (int)lroundf(sinf(t / 1000.0f * 2 * 3.14159f * 9) * 12 * k);
 }
 
+/* a message that must stay inside the card */
+static void text_card(struct canvas *c, const char *s, int cx, int base, int w, uint32_t col) {
+	char b[200];
+	snprintf(b, sizeof(b) - 4, "%s", s);
+	for (size_t n = strlen(b); n && paint_text_width(L.f_txt, b) > w; ) {
+		do n--; while (n && ((unsigned char)b[n] & 0xc0) == 0x80);
+		strcpy(b + n, "…");
+	}
+	text_c(c, L.f_txt, b, cx, base, col);
+}
+
 static void draw_field(struct canvas *c, struct out *o) {
-	uint32_t a = L.theme.accent;
-	struct box f = field_box(o);
-	int bw = f.w, bh = f.h, bx = f.x + shake_dx(), by = f.y;
-	/* Win11 field: brighter edge and accent underline while focused */
-	paint_rrect(c, bx - 1, by - 1, bw + 2, bh + 2, 5, premul(0x80ffffff, 1));
-	paint_rrect(c, bx, by, bw, bh, 4, premul(0xe0202430, 1));
-	paint_fill(c, bx + 2, by + bh - 2, bw - 4, 2, premul(a, 1));
-	int tx = bx + 12, maxx = bx + bw - 72;
+	const struct xde_theme *t = &L.theme;
+	struct box f = field_box(o), go = go_box(o);
+	int sh = shake_dx(), bw = f.w - GO_W - 6, bh = f.h, bx = f.x + sh, by = f.y;
+	look_field(c, bx, by, bw, bh, t, true);
+	int tx = bx + 12, maxx = bx + bw - 38;
 	int caret_x = tx;
 	if (L.checking) {
-		text_c(c, L.f_txt, "Checking…", bx + bw / 2, by + 23, 0xd0ffffff);
+		paint_text(c, L.f_txt, "Checking…", tx, by + 23, maxx, t->bar_fg2);
 	} else if (L.pwlen == 0) {
-		paint_text(c, L.f_txt, "Password", tx + 4, by + 23, maxx, 0x90ffffff);
+		paint_text(c, L.f_txt, "Password", tx + 4, by + 23, maxx, t->bar_fg2);
 	} else if (L.reveal) {
 		int tw = paint_text_width(L.f_txt, L.pw);
-		paint_text(c, L.f_txt, L.pw, tx, by + 23, maxx, 0xffffffff);
+		paint_text(c, L.f_txt, L.pw, tx, by + 23, maxx, t->bar_fg);
 		caret_x = tx + (tw < maxx - tx ? tw : maxx - tx) + 1;
 	} else {
-		/* one dot per character, the newest ones stay at the end like Windows */
+		/* one dot per character, as many as fit */
 		int n = 0;
 		for (int i = 0; i < L.pwlen; i++) if (((unsigned char)L.pw[i] & 0xc0) != 0x80) n++;
 		int fit = (maxx - tx) / 11;
 		int show = n < fit ? n : fit;
-		for (int i = 0; i < show; i++) {
-			int dx = tx + 4 + i * 11, dy = by + bh / 2;
-			paint_dot(c, dx, dy, 3.4f, 0xffffffff);
-		}
+		for (int i = 0; i < show; i++) paint_dot(c, tx + 4 + i * 11, by + bh / 2, 3.4f, t->bar_fg);
 		caret_x = tx + 4 + show * 11 - 3;
 	}
-	if (caret_visible()) paint_fill(c, caret_x, by + 9, 1, bh - 18, 0xffffffff);
+	if (caret_visible()) paint_fill(c, caret_x, by + 9, 1, bh - 18, t->bar_fg);
 	/* eye: hold to see the password */
 	if (L.pwlen && !L.checking) {
 		struct box e = eye_box(o);
-		e.x += shake_dx();
-		bool hov = L.pout == o && inside(e, L.px, L.py);
-		if (hov || L.reveal) paint_rrect(c, e.x, e.y, e.w, e.h, 4, premul(L.reveal ? 0x50ffffff : 0x28ffffff, 1));
-		float ex = e.x + e.w / 2.0f, ey = e.y + e.h / 2.0f;
-		for (int k = 0; k < 12; k++) {
-			float t0 = -1 + k / 6.0f, t1 = t0 + 1 / 6.0f;
-			paint_line(c, ex + t0 * 8, ey - (1 - t0 * t0) * 5, ex + t1 * 8, ey - (1 - t1 * t1) * 5, 1.2f, 0xffffffff);
-			paint_line(c, ex + t0 * 8, ey + (1 - t0 * t0) * 5, ex + t1 * 8, ey + (1 - t1 * t1) * 5, 1.2f, 0xffffffff);
-		}
-		paint_rrect(c, (int)ex - 2, (int)ey - 2, 5, 5, 2, premul(0xffffffff, 1));
+		if ((L.hot == HOT_EYE && L.pout == o) || L.reveal) look_hover(c, e.x + sh, e.y, e.w, e.h, t);
+		look_eye(c, e.x + sh + e.w / 2.0f, e.y + e.h / 2.0f, t->bar_fg);
 	}
-	/* the arrow button inside the box */
-	paint_rrect(c, bx + bw - 34, by + 4, 30, bh - 8, 4, premul(a, 1));
-	paint_line(c, bx + bw - 26, by + bh / 2.0f, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
-	paint_line(c, bx + bw - 17, by + bh / 2.0f - 5, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
-	paint_line(c, bx + bw - 17, by + bh / 2.0f + 5, bx + bw - 12, by + bh / 2.0f, 1.6f, 0xffffffff);
+	look_button(c, go.x + sh, go.y, go.w, go.h, t, L.hot == HOT_GO && L.pout == o, false);
+	float ax = go.x + sh + go.w / 2.0f, ay = go.y + go.h / 2.0f;
+	paint_line(c, ax - 7, ay, ax + 7, ay, 1.4f, t->bar_fg);
+	paint_line(c, ax + 2, ay - 5, ax + 7, ay, 1.4f, t->bar_fg);
+	paint_line(c, ax + 2, ay + 5, ax + 7, ay, 1.4f, t->bar_fg);
 	const char *msg = NULL;
 	if (L.wrong) msg = "The password is incorrect. Try again.";
 #ifdef XDE_GREETER
 	if (!msg && L.msg[0]) msg = L.msg;
 #endif
-	if (msg) text_c(c, L.f_txt, msg, o->w / 2, by + bh + 30, 0xffffffff);
-	else if (caps_on()) text_c(c, L.f_txt, "Caps Lock is on", o->w / 2, by + bh + 30, 0xe0ffd27a);
+	if (msg) text_card(c, msg, o->w / 2, by + bh + 28, 328, t->close_hover);
+	else if (caps_on()) text_card(c, "Caps Lock is on", o->w / 2, by + bh + 28, 328, t->bar_fg2);
+}
+
+/* text straight on the background: white over a picture (with a soft edge, any
+ * picture works), else the text color that goes with the theme */
+static void text_bg(struct canvas *c, struct fcft_font *f, const char *s, int cx, int base) {
+	if (L.img) {
+		text_c(c, f, s, cx, base + 1, 0x60000000);
+		text_c(c, f, s, cx + 1, base + 2, 0x40000000);
+	}
+	text_c(c, f, s, cx, base, L.img ? 0xffffffff : L.theme.bar_fg);
 }
 
 static void draw(struct out *o);
@@ -601,7 +628,7 @@ static void draw_field_only(struct out *o) {
 	if ((size_t)c.pw * c.ph * 4 != o->size) { draw(o); return; } /* the scale just changed */
 	c.px = o->px;
 	struct box ar = field_area(o);
-	paint_bg(o, &c, ar.x, ar.y, ar.x + ar.w, ar.y + ar.h);
+	paint_fill(&c, ar.x, ar.y, ar.w, ar.h, L.theme.menu_bg | 0xff000000);
 	draw_field(&c, o);
 	wl_surface_attach(o->surf, o->buf, 0, 0);
 	hidpi_damage(o->surf, ar.x, ar.y, ar.w, ar.h);
@@ -654,62 +681,57 @@ static void draw(struct out *o) {
 	static const char *months[] = { "January", "February", "March", "April", "May", "June",
 		"July", "August", "September", "October", "November", "December" };
 	snprintf(date, sizeof(date), "%s, %s %d", days[tm.tm_wday], months[tm.tm_mon], tm.tm_mday);
-	if (!L.signin) {
-		text_c(&c, L.f_clock, hm, w / 2, h / 4 + 64, 0xffffffff);
-		text_c(&c, L.f_date, date, w / 2, h / 4 + 112, 0xf0ffffff);
-		text_c(&c, L.f_txt, "Press any key or click to sign in", w / 2, h - 56, 0xb0ffffff);
-	} else {
-		int cy = h / 2 - 40;
-		draw_avatar(&c, w / 2, cy - 40, 64, L.face, L.display, L.f_clock, cy - 40 + 32);
-		text_c(&c, L.f_name, L.display, w / 2, cy + 64, 0xffffffff);
+	/* the clock keeps its place when the card comes up, small screens get a short one */
+	struct box card = card_box(o);
+	int clock = h / 4 + 64 < card.y - 76 ? h / 4 + 64 : card.y - 76;
+	if (clock >= 88 || !L.signin) {
+		if (clock < 88) clock = h / 4 + 64;
+		text_bg(&c, L.f_clock, hm, w / 2, clock);
+		text_bg(&c, L.f_date, date, w / 2, clock + 48);
+	} else text_bg(&c, L.f_date, hm, w / 2, card.y - 24);
+	if (!L.signin) text_bg(&c, L.f_txt, "Press any key or click to sign in", w / 2, h - 56);
+	else {
+		const struct xde_theme *t = &L.theme;
+		int cy = h / 2 - 80;
+		look_panel(&c, card.x, card.y, card.w, card.h, t);
+		draw_avatar(&c, w / 2, cy, 60, L.face, L.display, L.f_clock, cy + 34);
+		text_c(&c, L.f_name, L.display, w / 2, cy + 102, t->bar_fg);
 		draw_field(&c, o);
-		struct box fb = field_box(o);
-		int by = fb.y, bh = fb.h;
-		(void)by; (void)bh;
-#ifndef XDE_GREETER
-		/* clock stays small at the bottom left, like Windows */
-		paint_text(&c, L.f_date, hm, 40, h - 64, w, 0xe0ffffff);
-		paint_text(&c, L.f_txt, date, 40, h - 36, w, 0xc0ffffff);
-#else
-		/* other users at the bottom left, like the Win11 sign in screen */
+#ifdef XDE_GREETER
 		for (int i = 0; L.nusers > 1 && i < L.nusers; i++) {
 			struct box b = user_box(o, i);
-			bool hov = L.pout == o && inside(b, L.px, L.py);
-			if (i == L.cur || hov) paint_rrect(&c, b.x, b.y, b.w, b.h, 6, premul(i == L.cur ? 0x40ffffff : 0x24ffffff, 1));
-			int acx = b.x + 26, acy = b.y + b.h / 2;
-			draw_avatar(&c, acx, acy, 18, L.users[i].face, L.users[i].display, L.f_txt, acy + 5);
-			paint_text(&c, L.f_txt, L.users[i].display, b.x + 54, acy + 5, b.x + b.w - 8, 0xffffffff);
+			if (!b.w) continue;
+			if (i == L.cur) look_sel(&c, b.x, b.y, b.w, b.h, t);
+			else if (L.pout == o && L.hot == HOT_USER + i) look_hover(&c, b.x, b.y, b.w, b.h, t);
+			draw_avatar(&c, b.x + b.w / 2, b.y + 32, 22, L.users[i].face, L.users[i].display, L.f_name, b.y + 40);
+			/* long names end in the first word */
+			char nm[128];
+			snprintf(nm, sizeof(nm), "%s", L.users[i].display);
+			if (paint_text_width(L.f_txt, nm) > b.w - 8) nm[strcspn(nm, " ")] = 0;
+			text_bg(&c, L.f_txt, nm, b.x + b.w / 2, b.y + 74);
 		}
-		/* session picker and power buttons at the bottom right */
+		/* session at the bottom left, power at the bottom right */
 		if (L.nsess) {
 			struct box b = sess_box(o);
-			bool hov = L.pout == o && inside(b, L.px, L.py);
-			paint_rrect(&c, b.x, b.y, b.w, b.h, 6, premul(hov ? 0x40ffffff : 0x24ffffff, 1));
-			paint_text(&c, L.f_txt, L.sess[L.scur].name, b.x + 12, b.y + 25, b.x + b.w - 28, 0xffffffff);
-			if (L.nsess > 1) {
-				float mx = b.x + b.w - 16, my = b.y + b.h / 2.0f;
-				paint_line(&c, mx - 4, my - 2, mx, my + 2, 1.4f, 0xffffffff);
-				paint_line(&c, mx, my + 2, mx + 4, my - 2, 1.4f, 0xffffffff);
-			}
+			look_button(&c, b.x, b.y, b.w, b.h, t, L.pout == o && L.nsess > 1 && L.hot == HOT_SESS, false);
+			paint_text(&c, L.f_txt, L.sess[L.scur].name, b.x + 14, b.y + 23, b.x + b.w - 30, t->bar_fg);
+			if (L.nsess > 1) look_chevron(&c, b.x + b.w - 18, b.y + b.h / 2.0f, 4, 1, 1.4f, t->bar_fg);
 		}
 		for (int i = 0; i < 2; i++) {
 			struct box b = pow_box(o, i);
-			bool hov = L.pout == o && inside(b, L.px, L.py);
-			paint_rrect(&c, b.x, b.y, b.w, b.h, 6, premul(hov ? 0x40ffffff : 0x24ffffff, 1));
-			float cx = b.x + 20, cy2 = b.y + 20;
-			if (i == 0) { /* restart: open circle with an arrow head */
-				for (int k = 0; k < 20; k++) {
-					float a0 = 0.6f + k * 0.26f, a1 = a0 + 0.26f;
-					paint_line(&c, cx + 8 * cosf(a0), cy2 + 8 * sinf(a0), cx + 8 * cosf(a1), cy2 + 8 * sinf(a1), 1.4f, 0xffffffff);
-				}
-				paint_line(&c, cx + 6, cy2 - 9, cx + 7, cy2 - 4, 1.4f, 0xffffffff);
-				paint_line(&c, cx + 7, cy2 - 4, cx + 2, cy2 - 4, 1.4f, 0xffffffff);
-			} else { /* shutdown: circle open at the top with a bar */
-				for (int k = 0; k < 18; k++) {
-					float a0 = -1.0f + k * 0.29f, a1 = a0 + 0.29f;
-					paint_line(&c, cx + 8 * sinf(a0 + 3.1416f), cy2 - 8 * cosf(a0 + 3.1416f) * -1, cx + 8 * sinf(a1 + 3.1416f), cy2 - 8 * cosf(a1 + 3.1416f) * -1, 1.4f, 0xffffffff);
-				}
-				paint_line(&c, cx, cy2 - 10, cx, cy2 - 1, 1.4f, 0xffffffff);
+			const char *l = i ? "Shut down" : "Restart";
+			look_button(&c, b.x, b.y, b.w, b.h, t, L.pout == o && L.hot == HOT_POWER + i, false);
+			paint_text(&c, L.f_txt, l, b.x + 36, b.y + 23, b.x + b.w, t->bar_fg);
+			float px = b.x + 20, py = b.y + b.h / 2.0f;
+			/* circle open at the top, with an arrow head or a bar in the gap */
+			for (int k = 0; k < 18; k++) {
+				float a0 = -0.9f + k * 0.277f, a1 = a0 + 0.277f;
+				paint_line(&c, px + 7 * cosf(a0), py + 7 * sinf(a0), px + 7 * cosf(a1), py + 7 * sinf(a1), 1.3f, t->bar_fg);
+			}
+			if (i) paint_line(&c, px, py - 9, px, py - 1, 1.3f, t->bar_fg);
+			else {
+				paint_line(&c, px + 5, py - 9.5f, px + 4.4f, py - 5, 1.3f, t->bar_fg);
+				paint_line(&c, px + 4.4f, py - 5, px + 9, py - 4.6f, 1.3f, t->bar_fg);
 			}
 		}
 #endif
@@ -815,7 +837,7 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, u
 		L.signin = true;
 		L.wrong = false;
 		L.caret_t0 = now_ms();
-		/* a printable first key already starts the password, like Windows */
+		/* a printable first key already starts the password */
 		if (sym == XKB_KEY_Return || sym == XKB_KEY_Escape || sym == XKB_KEY_space) { draw_all(); anim_arm(); return; }
 	}
 	if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) { submit(); return; }
@@ -871,20 +893,29 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface
 	for (int i = 0; i < L.nout; i++) if (L.outs[i].surf == su) L.pout = &L.outs[i];
 	L.px = wl_fixed_to_int(x); L.py = wl_fixed_to_int(y);
 }
-static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su) { L.pout = NULL; }
+static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *su) {
+	struct out *o = L.pout;
+	L.pout = NULL;
+	if (L.hot && o) { L.hot = HOT_NONE; draw(o); }
+}
 static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
 	L.px = wl_fixed_to_int(x); L.py = wl_fixed_to_int(y);
-#ifdef XDE_GREETER
-	/* redraw only when the hovered item changes */
-	static int last = -2;
-	int now = -1;
+	/* redraw only when the item under the pointer changes */
+	int now = HOT_NONE;
 	if (L.pout && L.signin) {
-		for (int i = 0; i < L.nusers && L.nusers > 1; i++) if (inside(user_box(L.pout, i), L.px, L.py)) now = i;
-		if (inside(sess_box(L.pout), L.px, L.py)) now = 100;
-		for (int i = 0; i < 2; i++) if (inside(pow_box(L.pout, i), L.px, L.py)) now = 200 + i;
-	}
-	if (now != last) { last = now; if (L.pout) draw(L.pout); }
+		if (inside(go_box(L.pout), L.px, L.py)) now = HOT_GO;
+		if (L.pwlen && inside(eye_box(L.pout), L.px, L.py)) now = HOT_EYE;
+#ifdef XDE_GREETER
+		for (int i = 0; i < L.nusers && L.nusers > 1; i++) if (inside(user_box(L.pout, i), L.px, L.py)) now = HOT_USER + i;
+		if (inside(sess_box(L.pout), L.px, L.py)) now = HOT_SESS;
+		for (int i = 0; i < 2; i++) if (inside(pow_box(L.pout, i), L.px, L.py)) now = HOT_POWER + i;
 #endif
+	}
+	if (now == L.hot) return;
+	int was = L.hot;
+	L.hot = now;
+	if (L.pout && (was > HOT_EYE || now > HOT_EYE)) draw(L.pout);
+	else if (L.pout) draw_field_only(L.pout);
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t st) {
 	if (st != WL_POINTER_BUTTON_STATE_PRESSED) {
@@ -894,10 +925,7 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint
 	if (L.checking) return;
 	if (!L.signin) { L.signin = true; L.caret_t0 = now_ms(); draw_all(); anim_arm(); return; }
 	if (L.pout && L.pwlen && inside(eye_box(L.pout), L.px, L.py)) { L.reveal = true; draw_fields(); return; }
-	if (L.pout) {
-		struct box f = field_box(L.pout);
-		if (inside((struct box){ f.x + f.w - 34, f.y, 34, f.h }, L.px, L.py)) { submit(); return; }
-	}
+	if (L.pout && inside(go_box(L.pout), L.px, L.py)) { submit(); return; }
 #ifdef XDE_GREETER
 	if (!L.pout) return;
 	for (int i = 0; i < L.nusers && L.nusers > 1; i++)
@@ -970,6 +998,10 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
 static const struct wl_registry_listener reg_l = { .global = reg_global, .global_remove = reg_remove };
 
 int main(void) {
+	char confdir[512];
+	L.datadir = getenv("XDE_DATA_DIR");
+	if (!L.datadir) L.datadir = XDE_DATADIR;
+	themefile_paths(confdir, sizeof(confdir), L.conf, sizeof(L.conf));
 #ifdef XDE_GREETER
 	signal(SIGCHLD, SIG_IGN); /* power commands */
 	load_users();
@@ -990,17 +1022,15 @@ int main(void) {
 	}
 #endif
 
-	const char *dd = getenv("XDE_DATA_DIR");
-	if (!dd) dd = XDE_DATADIR;
-	char confdir[512], conf[600];
-	themefile_paths(confdir, sizeof(confdir), conf, sizeof(conf));
-	themefile_load(&L.theme, conf, dd);
-#ifndef XDE_GREETER
+#ifdef XDE_GREETER
+	if (!L.nusers) themefile_load(&L.theme, L.conf, L.datadir); /* else it came with the user */
+#else
+	themefile_load(&L.theme, L.conf, L.datadir);
 	{
-		/* lock picture: lock_wallpaper, empty = same as the desktop, "none" = accent */
+		/* lock picture: lock_wallpaper, empty = same as the desktop, "none" = colors of the theme */
 		char lw[512] = "";
-		themefile_conf_get(conf, "lock_wallpaper", lw, sizeof(lw), "");
-		if (!*lw) themefile_conf_get(conf, "wallpaper", lw, sizeof(lw), "");
+		themefile_conf_get(L.conf, "lock_wallpaper", lw, sizeof(lw), "");
+		if (!*lw) themefile_conf_get(L.conf, "wallpaper", lw, sizeof(lw), "");
 		if (strcmp(lw, "none")) set_lock_pic(lw, -1);
 		char fp[600];
 		const char *hm = getenv("HOME");
@@ -1011,10 +1041,10 @@ int main(void) {
 	}
 #endif
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
-	L.f_clock = paint_font(dd, "pixelsize=96:weight=semibold");
-	L.f_date = paint_font(dd, "pixelsize=24");
-	L.f_name = paint_font(dd, "pixelsize=26:weight=semibold");
-	L.f_txt = paint_font(dd, "pixelsize=14");
+	L.f_clock = paint_font("pixelsize=96");
+	L.f_date = paint_font("pixelsize=24");
+	L.f_name = paint_font("pixelsize=22");
+	L.f_txt = paint_font("pixelsize=14");
 	L.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 
 	L.dpy = wl_display_connect(NULL);

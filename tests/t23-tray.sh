@@ -19,7 +19,7 @@ check "2 real apps registered (CopyQ + nm-applet)" "busctl --user get-property o
 check "nm-applet (Passive, no NetworkManager) hidden behind ^, CopyQ shown" "[ $(g tray 2) = 2 ] && geom | grep -q $'^ti\t1\t.*\t^\t' && geom | grep -qi $'^ti\t0\t.*copyq'"
 check "CopyQ has its real icon" "geom | grep -i copyq | grep -q $'\t1$'"
 grim $OUT/t23-bar.png
-grim -g "1040,672 240x48" $OUT/t23-bar-zoom.png
+grim -g "1040,676 240x44" $OUT/t23-bar-zoom.png
 VX=$(geom | awk -F'\t' '$1=="ti"&&$5=="^"{print $3}')
 CX=$(geom | awk -F'\t' '$1=="ti"&&$5~/[Cc]opy[Qq]/{print $3}')
 # left click on CopyQ = Activate = its main window shows up
@@ -30,7 +30,7 @@ dump | grep "^win" | head -3
 ctl cursor $VX 696; ctl press 0; ctl release 0; sleep 0.6
 IFS=$'\t' read _ _ _ OX OY OW OH _ <<<"$(lay xde-traymenu)"
 geom | grep -E "^to"
-check "^ opens hidden icons flyout ($OX,$OY ${OW}x$OH)" "[ -n \"$OW\" ] && [ $OW = 176 ] && [ $((OY+OH)) = 660 ]"
+check "^ opens hidden icons flyout ($OX,$OY ${OW}x$OH)" "[ -n \"$OW\" ] && [ $OW = 176 ] && [ $((OY+OH)) = 670 ]"
 check "nm-applet icon found by IconName (hicolor PNG)" "geom | grep -q $'^toi\t0\t.*\t1$'"
 grim $OUT/t23-hidden.png
 IFS=$'\t' read _ _ IX IY _ <<<"$(geom | grep $'^toi\t0')"
@@ -43,12 +43,12 @@ check "Esc closes menu" "[ -z \"\$(lay xde-traymenu)\" ]"
 ctl cursor $CX 696; ctl press 1; ctl release 1; sleep 1
 IFS=$'\t' read _ _ _ MX MY MW MH _ <<<"$(lay xde-traymenu)"
 geom | grep -E "^t[mr]"
-check "right click opens CopyQ menu above the icon ($MX,$MY ${MW}x$MH)" "[ -n \"$MW\" ] && [ $((MY+MH)) = 660 ] && [ $((MX+MW/2-CX)) -le 1 ] && [ $((CX-MX-MW/2)) -le 12 ]"
+check "right click opens CopyQ menu above the icon ($MX,$MY ${MW}x$MH)" "[ -n \"$MW\" ] && [ $((MY+MH)) = 670 ] && [ $((MX+MW/2-CX)) -le 1 ] && [ $((CX-MX-MW/2)) -le 12 ]"
 grim $OUT/t23-menu.png
 ctl cursor $((MX+40)) $((MY+$(row 'Show/Hide'))); sleep 0.2
 grim $OUT/t23-menu-hover.png
-for th in win11-dark dark; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.4; grim $OUT/t23-menu-$th.png; done
-echo "theme = win11-light" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
+for th in white void; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.4; grim $OUT/t23-menu-$th.png; done
+echo "theme = dark" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
 ctl cursor $((MX+40)) $((MY+$(row 'Exit'))); ctl press 0; ctl release 0; sleep 0.3
 check "menu closes after a click" "[ -z \"\$(lay xde-traymenu)\" ]"
 wait_win "Exit? — CopyQ"; sleep 0.3; wtype -k Return   # CopyQ asks first

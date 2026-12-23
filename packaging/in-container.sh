@@ -105,7 +105,6 @@ cp /w/d/pixman-0.46.4/COPYING "$L/pixman.COPYING"; cp /w/d/libxkbcommon/LICENSE 
 cp /w/d/libdisplay-info-0.3.0/LICENSE "$L/libdisplay-info.LICENSE"; cp /w/d/libliftoff/LICENSE "$L/libliftoff.LICENSE"
 cp /w/d/fcft/LICENSE "$L/fcft.LICENSE"; cp /w/d/nanosvg/LICENSE.txt "$L/nanosvg.LICENSE"
 cp /usr/share/doc/libjpeg-turbo8/copyright "$L/libjpeg-turbo.copyright"
-cp /w/src/data/fonts/OFL.txt "$L/selawik.OFL.txt"
 ls "$S$P" > /w/private-libs.txt
 
 # Debian dependencies, worked out from the system libraries the programs link to
@@ -129,7 +128,7 @@ cat > "$A/xplora-de.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application
 Name=Xplora DE
-Comment=Lightweight Windows 11 style Wayland desktop
+Comment=Lightweight pure Wayland desktop
 Exec=xde
 Icon=xplora-de
 Categories=System;

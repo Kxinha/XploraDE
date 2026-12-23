@@ -187,7 +187,7 @@ void pins_launch(int i) {
 
 /* ---------- right click menu of a taskbar button ---------- */
 #define TM_W 220
-#define TM_ROW 36
+#define TM_ROW 32
 static struct {
 	struct wl_surface *surf;
 	struct zwlr_layer_surface_v1 *ls;
@@ -214,12 +214,11 @@ static void tm_draw(void) {
 	struct buf *x = surf_buf(tm.surf, tm.bufs, TM_W, h, &c);
 	if (!x) return;
 	memset(x->px, 0, x->size);
-	paint_rrect(&c, 0, 0, TM_W, h, 8, b.theme.menu_border);
-	paint_rrect(&c, 1, 1, TM_W - 2, h - 2, 7, b.theme.menu_bg);
+	look_panel(&c, 0, 0, TM_W, h, &b.theme);
 	int asc = b.font ? b.font->ascent : 10;
 	for (int i = 0; i < tm.n; i++) {
 		int y = 4 + i * TM_ROW;
-		if (tm.hover == i) paint_rrect(&c, 4, y, TM_W - 8, TM_ROW, 4, b.theme.menu_sel);
+		if (tm.hover == i) look_sel(&c, 4, y, TM_W - 8, TM_ROW, &b.theme);
 		paint_text(&c, b.font, tm.label[i], 16, y + TM_ROW / 2 + asc / 2 - 1, TM_W - 8, b.theme.bar_fg);
 	}
 	hidpi_attach(tm.surf, x->wl, TM_W, h);
@@ -273,8 +272,8 @@ void taskmenu_show(int pin, int win, const char *app_id, int along) {
 	zwlr_layer_surface_v1_set_anchor(tm.ls, a);
 	int off = along - (bar_vertical ? (tm.n * TM_ROW + 8) / 2 : TM_W / 2);
 	if (off < 8) off = 8;
-	if (bar_vertical) bar_margin(tm.ls, off, 8, 8, 8);
-	else bar_margin(tm.ls, 8, 8, 8, off);
+	if (bar_vertical) bar_margin(tm.ls, off, 6, 6, 6);
+	else bar_margin(tm.ls, 6, 6, 6, off);
 	zwlr_layer_surface_v1_set_keyboard_interactivity(tm.ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
 	wl_surface_commit(tm.surf);
 }

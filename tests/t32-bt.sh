@@ -69,8 +69,8 @@ sleep 0.6
 busctl --system call $BN /org/xde/btagent org.bluez.Agent1 Cancel >/dev/null; sleep 0.4
 check "Cancel from BlueZ closes the panel" "[ $(g bt 6) = 0 ]"
 sleep 0.3
-for th in win11-dark dark; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.4; grim $OUT/t32-$th.png; done
-echo "theme = win11-light" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
+for th in white void; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.4; grim $OUT/t32-$th.png; done
+echo "theme = dark" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
 IFS=$'\t' read _ _ _ FX FY FW FH _ <<<"$(lay xde-quicksettings)"
 click $((FX + 360 - 40)) $((FY + 36)); sleep 0.6
 check "switch powers the adapter off and hides the list" "[ $(g bt 3) = 0 ] && [ \"\$(busctl --system get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered)\" = 'b false' ]"

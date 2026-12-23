@@ -1,13 +1,14 @@
-# 5.5 Start menu power button: Lock, Sleep, Sign out, Restart, Shut down.
+# 5.5 Leave button of the menu: Lock, Sleep, Sign out, Restart, Shut down.
 source /proj/tests/lib.sh
 export XDE_REBOOT_CMD="touch /tmp/pw-reboot" XDE_POWEROFF_CMD="touch /tmp/pw-off" XDE_LOCK_CMD="touch /tmp/pw-lock" XDE_SUSPEND_CMD="touch /tmp/pw-sleep"
 rm -f /tmp/pw-*
 xde_start
 for i in $(seq 50); do dump | grep -q "^layer.xde-bar" && break; sleep 0.1; done
 menu_up(){ dump | grep -q $'^layer\txde-start.*\t1$'; }
-start(){ ctl cursor $(( (1280-40)/2 + 20 )) 696; ctl press 0; ctl release 0; sleep 0.3; }
-pick(){ start; ctl cursor 908 628; ctl press 0; ctl release 0; sleep 0.3; [ "$1" = shot ] && grim $OUT/t53-power.png
-	ctl cursor 778 $((432 + $2*32 + 16)); ctl press 0; ctl release 0; sleep 0.5; }
+start(){ ctl cursor $(tile 0); ctl press 0; ctl release 0; sleep 0.3; }
+# Leave at the bottom right corner of the 680x580 menu; its list ends above the footer, 200 wide, rows of 32
+pick(){ start; IFS=$'\t' read _ _ _ MX MY _ <<<"$(dump | grep $'^layer\txde-start')"; ctl cursor $((MX+624)) $((MY+555)); ctl press 0; ctl release 0; sleep 0.3; [ "$1" = shot ] && grim $OUT/t53-power.png
+	ctl cursor $((MX+570)) $((MY + 580-50-5*32-8 + 4 + $2*32 + 16)); ctl press 0; ctl release 0; sleep 0.5; }
 pick shot 3
 check "Restart runs the reboot command" "[ -e /tmp/pw-reboot ]"
 check "menu closed after a choice" "! menu_up"

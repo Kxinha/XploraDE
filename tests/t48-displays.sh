@@ -24,32 +24,30 @@ sleep 0.5
 check "three identify overlays" '[ "$(dump | grep -c "^layer.xde-identify")" = 3 ]'
 sleep 3
 IFS=$'\t' read _ _ X Y W H _ <<<"$(win Settings)"
-at(){ ctl cursor $((X+$1)) $((Y+32+$2)); }
-click(){ at $1 $2; ctl press 0; ctl release 0; }
 grim -o HEADLESS-1 "$OUT/t48-display.png"
-# 1000px window, diagram centered at x=570 with three 168px-wide tiles.
-click 738 172
-click 800 388
+# 400+i = tile in the diagram, 443 = rotate, 441 = Apply
+press 402
+press 443
 grim -o HEADLESS-1 "$OUT/t48-portrait.png"
-click 900 580
+press 441
 sleep 0.5
 dump | grep -E "^output|^layer.xde-bar"
 check "only third rotated to portrait" 'dump | grep -q "^output.HEADLESS-3.2560.0.720.1280$"'
-check "bar follows portrait width and height" 'dump | grep -q "^layer.xde-bar.2.2560.1232.720.48.1"'
-check "maximized window fits the portrait screen" 'win Third | grep -q "^win.Third.2560.0.720.1200."'
+check "bar follows portrait width and height" 'dump | grep -q "^layer.xde-bar.2.2560.1236.720.44.1"'
+check "maximized window fits the portrait screen" 'win Third | grep -q "^win.Third.2560.0.720.1206."'
 conf=$XDG_CONFIG_HOME/xplora-de/outputs.conf
 check "transform saved" 'grep -q "^HEADLESS-3 .* 1 1$" "$conf"'
 # Return to landscape and drag display 3 underneath display 2.
-for i in 1 2 3; do click 800 388; done
-at 738 172; ctl press 0; at 570 267; ctl release 0
+for i in 1 2 3; do press 443; done
+spot 401; TX=$SX; TY=$SY; spot 402; ctl cursor $SX $SY; ctl press 0; ctl cursor $TX $((TY+95)); ctl release 0
 grim -o HEADLESS-1 "$OUT/t48-stacked.png"
-click 900 580
+press 441
 sleep 0.4
 dump | grep '^output'
 check "display 3 below display 2" 'dump | grep -q "^output.HEADLESS-3.1280.720.1280.720$"'
-check "maximized window follows the moved connector" 'win Third | grep -q "^win.Third.1280.720.1280.640."'
-click 800 388
-click 900 580
+check "maximized window follows the moved connector" 'win Third | grep -q "^win.Third.1280.720.1280.646."'
+press 443
+press 441
 sleep 0.4
 check "portrait in second row" 'dump | grep -q "^output.HEADLESS-3.1280.720.720.1280$"'
 ctl quit; wait $XDE_PID

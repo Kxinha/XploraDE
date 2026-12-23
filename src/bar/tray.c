@@ -1,6 +1,6 @@
 /* System tray: StatusNotifierWatcher + host (org.kde.* names, which is what
  * KStatusNotifierItem, Qt QSystemTrayIcon, libappindicator, Electron and
- * Chromium actually use) and a com.canonical.dbusmenu client drawn as a Win11
+ * Chromium actually use) and a com.canonical.dbusmenu client drawn as a
  * context menu. Runs on the bar's sd-bus connection, no thread, no toolkit.
  * Icons: IconPixmap (ARGB32 network order) or IconName looked up as PNG in
  * IconThemePath, hicolor and /usr/share/pixmaps; scaled once to 16 px. */
@@ -642,20 +642,19 @@ static void mdraw(void) {
 	if (!x) { t.dirty = true; return; }
 	const struct xde_theme *th = &b.theme;
 	memset(x->px, 0, x->size);
-	paint_rrect(&c, 0, 0, t.w, t.h, 8, th->menu_border);
-	paint_rrect(&c, 1, 1, t.w - 2, t.h - 2, 7, th->menu_bg);
+	look_panel(&c, 0, 0, t.w, t.h, th);
 	int asc = b.font ? b.font->ascent : 10, ry = MPAD, lx = 16;
 	for (int i = 0; t.mode == 0 && i < t.cur->nkids; i++) if (t.cur->kids[i].checkable) lx = 40;
 	if (t.mode == 1) {
 		for (int k = 0; k < nhid(); k++) {
 			int cx = 8 + (k % ocols()) * OCELL, cy = 8 + (k / ocols()) * OCELL;
-			if (t.hover == k) paint_rrect(&c, cx + 2, cy + 2, OCELL - 4, OCELL - 4, 4, th->menu_sel);
+			if (t.hover == k) look_hover(&c, cx + 2, cy + 2, OCELL - 4, OCELL - 4, th);
 			blit_icon(&c, nth(false, k), cx + (OCELL - IC) / 2, cy + (OCELL - IC) / 2);
 		}
 		if (!nhid()) paint_text(&c, b.font, "No hidden icons", 16, 8 + 14 + asc / 2, t.w - 8, th->bar_fg2);
 		int fy = 8 + orows_h();
 		paint_fill(&c, 8, fy, t.w - 16, 1, premul(th->menu_border, 1));
-		if (t.hover == 1000) paint_rrect(&c, 4, fy + 3, t.w - 8, OFOOT - 4, 4, th->menu_sel);
+		if (t.hover == 1000) look_sel(&c, 4, fy + 3, t.w - 8, OFOOT - 4, th);
 		paint_text(&c, b.font, "Manage icons", 16, fy + OFOOT / 2 + asc / 2, t.w - 8, th->bar_fg);
 	}
 	for (int i = 0; t.mode == 0 && i < t.cur->nkids; i++) {
@@ -665,7 +664,7 @@ static void mdraw(void) {
 			ry += MSEP;
 			continue;
 		}
-		if (t.hover == i) paint_rrect(&c, MPAD, ry + 2, t.w - 2 * MPAD, MROW - 4, 4, th->menu_sel);
+		if (t.hover == i) look_sel(&c, MPAD, ry + 1, t.w - 2 * MPAD, MROW - 2, th);
 		uint32_t fg = k->enabled ? th->bar_fg : th->bar_fg2;
 		int cy = ry + MROW / 2;
 		if (k->checkable && k->checked) {
@@ -719,8 +718,8 @@ static void place(void) {
 	if (far < 0) far = 0;
 	zwlr_layer_surface_v1_set_size(t.ls, t.w, t.h);
 	popup_anchor(t.ls, true);
-	if (bar_vertical) bar_margin(t.ls, 12, 12, far, 12);
-	else bar_margin(t.ls, 12, far, 12, 12);
+	if (bar_vertical) bar_margin(t.ls, 6, 6, far, 6);
+	else bar_margin(t.ls, 6, far, 6, 6);
 	t.configured = false;
 	t.hover = -1;
 	wl_surface_commit(t.surf);

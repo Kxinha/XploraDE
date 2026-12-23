@@ -286,12 +286,13 @@ static uint32_t *raster_png(const char *path, int size) {
 	return dst;
 }
 
-void icons_set_theme(const char *conf_path) {
+bool icons_set_theme(const char *conf_path) {
 	char t[64] = "";
 	if (conf_path) themefile_conf_get(conf_path, "icon_theme", t, sizeof(t), "");
-	if (ready && !strcmp(t, want_theme)) return;
+	if (ready && !strcmp(t, want_theme)) return false;
 	snprintf(want_theme, sizeof(want_theme), "%s", t);
 	icons_clear();
+	return true;
 }
 
 void icons_clear(void) {
@@ -337,6 +338,16 @@ const uint32_t *icon_get(const char *name, int size) {
 	} else ncache++;
 	cache[slot] = (struct entry){ strdup(name), size, px, tick };
 	return px;
+}
+
+void icon_forget(const char *name, int size) {
+	for (int i = 0; i < ncache; i++) {
+		if (cache[i].size != size || strcmp(cache[i].name, name)) continue;
+		free(cache[i].name);
+		free(cache[i].px);
+		cache[i] = cache[--ncache];
+		return;
+	}
 }
 
 bool icon_draw(struct canvas *c, int x, int y, int size, const char *name) {

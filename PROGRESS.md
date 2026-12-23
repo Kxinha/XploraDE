@@ -333,3 +333,19 @@ NVIDIA: libglvnd carregava Mesa (LLVM+gallium, 28 MB) junto; xde fixa __EGL_VEND
 - PSS against 0.7.1 (1080p, pixman, idle, two runs each): compositor + bar 28.4 -> 28.7 MB, 0 wakeups in 6 s for all.
 - Not checked on real hardware: night light and screen off on NVIDIA, laptop backlight, real media players.
 - Packaging: xde-auth and the mimeapps list in the rpm file list, XDE_AUTH in AppRun, polkit recommended.
+
+## 5.10 The look: Breeze and Dolphin instead of Windows 11 (2026-12-23, branch rodada-1, not released)
+- Asked by the user: performance and functions are fine, the Windows look is not. Removed for good (no option to bring it back): Win11 grid menu, `menu_style`, caption buttons, cards, accent gradient on the lock screen, Selawik font.
+- Themes: `dark` (Breeze Dark), `white` (Breeze Light), `void` (black, white and grey, from the user's own KDE color scheme). `win11-light` and `win11-dark` in an old xde.conf are read as `white` and `dark`. New theme keys: link, sel_bg, btn_bg, btn_border.
+- src/common/look.c/.h: every frame, button, field, switch, radio, slider, selection and chevron is drawn here, by all programs. Pass plain ARGB colors to paint_*: they premultiply themselves (premul() on a see through color blends twice).
+- Windows: 30 px title bar, centered title, app icon at the left, 28 px arrow buttons, red round close. The shell writes the icons to $XDG_RUNTIME_DIR/xde-icons/APP_ID.argb (16 px then 48 px) and the compositor reads them, so the icon theme code stays in one process.
+- Taskbar: 44 px, left aligned by default, full height tiles with a 2 px line on the side of the desktop. Every popup sits 6 px from it.
+- Menu 680x580: user and search on top, categories at the left, Favorites as a 5x5 grid, lists for the rest, Settings and Leave at the bottom. Left, Right and Tab walk the categories.
+- Settings: grouped sidebar, header with a search field (page names plus `page_words`), lines instead of cards.
+- Lock and login: clock, then a card in the colors of the theme over the picture. Without a picture the background runs from the desktop color to the panel color. The login screen uses each user's theme: Settings publishes NAME.theme next to NAME.face and NAME.lock, trusted by owner uid. Users in a row under the card, session at the bottom left, power at the bottom right.
+- Fonts: "Noto Sans", then the sans-serif of the system. Nothing bundled, so the packages need some font (ttf-font on Arch).
+- Bug found by AddressSanitizer and fixed (also in 0.7.1): opening the menu from the keyboard while the bar was auto hidden painted the menu icon outside the 2 px strip. Test t58.
+- Packages: 21 checks on each of the 7 distros, 147 of 147. Looking at the picture showed what the checks missed: Tumbleweed had no font at all and drew no text, so the rpm now requires one and tests/packages.sh checks it.
+- PSS idle, 1080p, pixman, three runs each: 28.7 MB before and after, 0 ticks. Suite 660 of 660.
+- Same VM, 1280x800, four runs each: 0.7.1 20.9 MB, this branch 21.7 MB (+0.8 MB for everything in 5.8 to 5.10, almost all of it heap of xde-bar). KDE Plasma 6.8.4 there: 690 MB, idle 60 s 213 M cycles against 4 M, mouse 8 s 1665 M against 269 M, scrolling text 10 s 9055 M against 457 M. No GPU, so Plasma runs on llvmpipe.
+- Tests: lib.sh got `tile N`, `spot ID` and `press ID` (clicks a control of Settings by its id, scrolling to it), so a new layout no longer breaks them. New t77-look, theme checks in t13, t42 and t62, search in t52.

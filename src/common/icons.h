@@ -9,7 +9,7 @@
 
 /* Theme name from xde.conf (NULL or "" = automatic). Call before the first lookup;
  * calling again with another name drops the cache. */
-void icons_set_theme(const char *conf_path);
+bool icons_set_theme(const char *conf_path); /* true: another theme than before */
 /* Premultiplied ARGB, size x size, owned by the cache. name may be an absolute path.
  * NULL when nothing was found (also cached, so misses stay cheap). */
 const uint32_t *icon_get(const char *name, int size);
@@ -19,5 +19,7 @@ bool icon_draw(struct canvas *c, int x, int y, int size, const char *name);
 bool icon_draw_any(struct canvas *c, int x, int y, int size, const char *names);
 /* Icon name for an app id (wayland app_id or .desktop id), from its .desktop Icon=. */
 const char *icon_for_app(const char *app_id);
+/* Drops one picture from the cache (used once, for somebody else). */
+void icon_forget(const char *name, int size);
 void icons_clear(void);
 #endif

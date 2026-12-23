@@ -18,6 +18,8 @@ def png(path, rgb, w=64, h=64):
         + ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b''))
 png('/tmp/pub/maria.face', (200, 0, 0)); png('/tmp/pub/tester.face', (0, 200, 0)); png('/tmp/pub/tester.lock', (0, 0, 200))
 PY
+# themes published by Settings: maria white; tester has one planted by maria (ignored)
+echo "theme = white" >/tmp/pub/maria.theme; echo "theme = white" >/tmp/pub/tester.theme; chown maria /tmp/pub/*.theme
 chown maria /tmp/pub/maria.face /tmp/pub/tester.face; chown tester /tmp/pub/tester.lock
 PX="python3 /proj/tests/tools/px.py"
 python3 /proj/tests/fakegreetd.py $GREETD_SOCK /tmp/greetd.log & FG=$!
@@ -36,16 +38,18 @@ wtype 'errada'; wtype -k Return; sleep 1
 check "wrong password: greetd asked, session cancelled, still locked" "grep -q auth_error /dev/null || (grep -q cancel_session /tmp/greetd.log && [ \"$(lk)\" = '1 1' ])"
 grim $OUT/t42-wrong.png
 check "first user is tester (uid order)" "grep -q 'user tester' /tmp/greetd.log"
+check "a theme planted by another user is ignored (dark card)" "[ \"\$($PX $OUT/t42-wrong.png 480 210)\" = '32 35 38' ]"
 wtype -k Down; sleep 0.3; grim $OUT/t42-maria.png
-check "maria's photo on her sign in card and in the user list" "[ \"\$($PX $OUT/t42-maria.png 640 280)\" = '200 0 0' ] && [ \"\$($PX $OUT/t42-maria.png 50 $((720-24-28)))\" = '200 0 0' ]"
+check "maria gets the theme she uses (white card)" "[ \"\$($PX $OUT/t42-maria.png 480 210)\" = '239 240 241' ]"
+check "maria's photo on her sign in card and in the user list" "[ \"\$($PX $OUT/t42-maria.png 640 280)\" = '200 0 0' ] && [ \"\$($PX $OUT/t42-maria.png 698 544)\" = '200 0 0' ]"
 wtype -k F2; sleep 0.3
 check "greeter killed: stays locked and comes back" "pkill -9 -x xde-greeter; sleep 1.5; [ \"$(lk)\" = '1 1' ] && pgrep -x xde-greeter >/dev/null"
-# the restarted greeter forgot the picks: pick again by clicking (user list bottom left, session pill)
+# the restarted greeter forgot the picks: pick again by clicking (users under the card, session bottom left)
 ctl cursor 640 300; ctl press 0; ctl release 0; sleep 0.3
-ctl cursor 100 $((720-24-28)); ctl press 0; ctl release 0; sleep 0.3
-ctl cursor $((1280-24-96-16-100)) $((720-44)); ctl press 0; ctl release 0; sleep 0.3
+ctl cursor 698 544; ctl press 0; ctl release 0; sleep 0.3
+ctl cursor 144 678; ctl press 0; ctl release 0; sleep 0.3
 grim $OUT/t42-picked.png
-ctl cursor $((1280-24-20)) $((720-44)); ctl press 0; ctl release 0; sleep 0.5
+ctl cursor 1194 678; ctl press 0; ctl release 0; sleep 0.5
 check "power button runs poweroff" "grep -qx poweroff /tmp/power"
 wtype 'abc'; wtype -k Return
 for i in $(seq 40); do kill -0 $XDE_PID 2>/dev/null || break; sleep 0.1; done

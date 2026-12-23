@@ -3,7 +3,7 @@
  * Memory: the desktop surface itself is a 1x1 transparent buffer stretched
  * with wp_viewporter (the compositor still paints the wallpaper), so it costs
  * nothing per monitor. Icons live in one subsurface sized to the icon grid
- * on the first monitor (like Windows, icons stay on the main display); the
+ * on the first monitor (icons stay on the main display); the
  * rubber band is another 1x1 buffer stretched. The menu is a TOP layer surface
  * that exists only while open. */
 #define _GNU_SOURCE
@@ -325,45 +325,35 @@ static void draw_item(struct canvas *c, int i, int ox, int oy) {
 	x -= ox; y -= oy;
 	bool hov = i == D.hover;
 	if (it->sel || hov) {
-		uint32_t fill = it->sel ? premul(0x5c9fd0ff, 1) : premul(0x2effffff, 1);
-		paint_rrect(c, x + 2, y + 2, CW - 4, CH - 4, 4, it->sel ? premul(0x90b8dcff, 1) : premul(0x40ffffff, 1));
-		paint_rrect(c, x + 3, y + 3, CW - 6, CH - 6, 3, fill);
+		if (it->sel) look_sel(c, x + 2, y + 2, CW - 4, CH - 4, &b.theme);
+		else look_hover(c, x + 2, y + 2, CW - 4, CH - 4, &b.theme);
 	}
 	int ix = x + (CW - IS) / 2, iy = y + 8;
 	if (!icon_draw_any(c, ix, iy, IS, it->icon) && !icon_draw_any(c, ix, iy, IS, it->dir ? "folder" : "text-x-generic"))
 		draw_letter_tile(c, ix + 4, iy + 4, IS - 8, it->label);
-	/* shortcut arrow, like Windows, on .desktop launchers */
-	if (it->exec || it->url) {
-		int ax = ix, ay = iy + IS - 16;
-		paint_rrect(c, ax, ay, 16, 16, 3, premul(0xf0ffffff, 1));
-		paint_line(c, ax + 4, ay + 12, ax + 11, ay + 5, 1.6f, 0xff1a5fb4);
-		paint_line(c, ax + 6, ay + 5, ax + 11, ay + 5, 1.6f, 0xff1a5fb4);
-		paint_line(c, ax + 11, ay + 5, ax + 11, ay + 10, 1.6f, 0xff1a5fb4);
-	}
 	int asc = D.font ? D.font->ascent : 11, lh = asc + 4, ty = iy + IS + 6;
 	if (i == D.ren) {
 		/* inline rename box */
-		paint_rrect(c, x + 3, ty - 2, CW - 6, lh + 6, 2, premul(0xff0078d4, 1));
-		paint_fill(c, x + 4, ty - 1, CW - 8, lh + 4, premul(0xffffffff, 1));
+		look_field(c, x + 3, ty - 2, CW - 6, lh + 6, &b.theme, true);
 		int tw = paint_text_width(D.font, D.ren_text), avail = CW - 14;
 		int tx = tw <= avail ? x + (CW - tw) / 2 : x + 7 - (tw - avail);
 		if (D.ren_fresh) {
-			/* selected base name: blue highlight like Windows */
+			/* selected base name: highlighted */
 			const char *dot = it->dir ? NULL : strrchr(D.ren_text, '.');
 			char base[256];
 			snprintf(base, sizeof(base), "%.*s", dot && dot != D.ren_text ? (int)(dot - D.ren_text) : (int)strlen(D.ren_text), D.ren_text);
 			int bw = paint_text_width(D.font, base);
 			int sx = tx < x + 5 ? x + 5 : tx;
-			paint_fill(c, sx, ty, bw < CW - 10 ? bw : CW - 10, lh + 2, premul(0xff0078d4, 1));
-			paint_text(c, D.font, base, tx, ty + asc + 1, x + CW - 6, 0xffffffff);
-			paint_text(c, D.font, D.ren_text + strlen(base), tx + bw, ty + asc + 1, x + CW - 6, 0xff000000);
+			paint_fill(c, sx, ty, bw < CW - 10 ? bw : CW - 10, lh + 2, premul(b.theme.accent, 1));
+			paint_text(c, D.font, base, tx, ty + asc + 1, x + CW - 6, look_on_accent(&b.theme));
+			paint_text(c, D.font, D.ren_text + strlen(base), tx + bw, ty + asc + 1, x + CW - 6, b.theme.bar_fg);
 		} else {
-			paint_text(c, D.font, D.ren_text, tx, ty + asc + 1, x + CW - 6, 0xff000000);
+			paint_text(c, D.font, D.ren_text, tx, ty + asc + 1, x + CW - 6, b.theme.bar_fg);
 			char pre[256];
 			snprintf(pre, sizeof(pre), "%.*s", (int)D.ren_caret, D.ren_text);
 			int cx = tx + paint_text_width(D.font, pre) + (D.ren_caret ? 1 : 0);
 			if (cx > x + CW - 6) cx = x + CW - 6;
-			paint_fill(c, cx, ty + 1, 1, lh, 0xff000000);
+			paint_fill(c, cx, ty + 1, 1, lh, b.theme.bar_fg);
 		}
 		return;
 	}
@@ -407,7 +397,14 @@ static void iframe_done(void *data, struct wl_callback *cb, uint32_t t) {
 	if (D.idirty) idraw();
 }
 
-void desktop_redraw(void) { idraw(); }
+static struct wl_buffer *pixel_buffer(uint32_t argb);
+void desktop_redraw(void) {
+	if (D.band_px) { /* the theme may be another one */
+		wl_buffer_destroy(D.band_px);
+		D.band_px = pixel_buffer(premul(b.theme.accent, 0.3f));
+	}
+	idraw();
+}
 
 /* ---------- rubber band ---------- */
 
@@ -579,7 +576,7 @@ static void create_new(bool folder) {
 	start_rename(find_file(name));
 }
 
-/* Start menu pick mode calls this with the chosen app */
+/* menu pick mode calls this with the chosen app */
 static void make_shortcut(const char *desktop_path, const char *name) {
 	FILE *in = fopen(desktop_path, "r");
 	if (!in) return;
@@ -604,7 +601,7 @@ static void make_shortcut(const char *desktop_path, const char *name) {
 	idraw();
 }
 
-/* Start menu "Add to Desktop" */
+/* menu "Add to Desktop" */
 void desktop_add_shortcut(const char *desktop_path) { if (D.dir[0]) make_shortcut(desktop_path, NULL); }
 
 static void copy_path(int i) {
@@ -656,8 +653,7 @@ static void mdraw(void) {
 	if (!x) { mdirty = true; return; }
 	const struct xde_theme *th = &b.theme;
 	memset(x->px, 0, x->size);
-	paint_rrect(&c, 0, 0, D.mw, D.mh, 8, th->menu_border);
-	paint_rrect(&c, 1, 1, D.mw - 2, D.mh - 2, 7, th->menu_bg);
+	look_panel(&c, 0, 0, D.mw, D.mh, th);
 	int asc = D.font ? D.font->ascent : 10;
 	for (int i = 0; i < D.nmi; i++) {
 		int y = mitem_y(i);
@@ -665,7 +661,7 @@ static void mdraw(void) {
 			paint_fill(&c, MPAD + 8, y + MSEP / 2, D.mw - 2 * MPAD - 16, 1, premul(th->menu_border, 1));
 			continue;
 		}
-		if (i == D.mhover) paint_rrect(&c, MPAD, y + 2, D.mw - 2 * MPAD, MROW - 4, 4, th->menu_sel);
+		if (i == D.mhover) look_sel(&c, MPAD, y + 1, D.mw - 2 * MPAD, MROW - 2, th);
 		if (D.mi[i].icon) icon_draw_any(&c, 14, y + (MROW - 16) / 2, 16, D.mi[i].icon);
 		paint_text(&c, D.font, D.mi[i].label, 42, y + MROW / 2 + asc / 2 - 1, D.mw - 12, th->bar_fg);
 	}
@@ -1131,13 +1127,13 @@ void desktop_dispatch(void) {
 }
 
 void desktop_init(void) {
-	D.font = paint_font(b.datadir, "pixelsize=12");
+	D.font = paint_font("pixelsize=12");
 	desktop_dir(D.dir, sizeof(D.dir));
 	mkdir(D.dir, 0755);
 	D.ifd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
 	if (D.ifd >= 0) D.wd = inotify_add_watch(D.ifd, D.dir, IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE | IN_ATTRIB);
 	D.clear = pixel_buffer(0);
-	D.band_px = pixel_buffer(0x40306a9c);
+	D.band_px = pixel_buffer(premul(b.theme.accent, 0.3f));
 	load_items();
 }
 

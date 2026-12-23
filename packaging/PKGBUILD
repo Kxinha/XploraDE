@@ -2,20 +2,20 @@
 pkgname=xplora-de
 pkgver=0.7.1
 pkgrel=1
-pkgdesc='Lightweight Wayland desktop in the style of Windows 11'
+pkgdesc='Lightweight pure Wayland desktop with the look of KDE Breeze'
 arch=(x86_64)
 license=(MIT)
 depends=(wlroots0.20 wayland pixman libxkbcommon fcft fontconfig libdrm libpng libjpeg-turbo xcb-util-wm
-         systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme)
+         systemd-libs libpipewire pam dbus nanosvg papirus-icon-theme ttf-font)
 makedepends=(meson ninja wayland-protocols tllist)
 optdepends=('xdg-desktop-portal: screenshots and screen sharing'
             'foot: default terminal'
             'bluez: Bluetooth panel'
             'networkmanager: network panel'
-            'greetd: Win11 style login screen (xde-greeter)'
+            'greetd: login screen (xde-greeter)'
             'xorg-xwayland: bridge for apps that are not on Wayland yet (Steam, games)'
             'polkit: administrator password window'
-            'papirus-icon-theme: Windows like colorful icons (breeze or Adwaita also work)'
+            'noto-fonts: the font the look was made with'
             'wl-clipboard: Copy as path on desktop icons'
             'xdg-utils: open desktop files and folders')
 backup=(etc/pam.d/xde-lock)

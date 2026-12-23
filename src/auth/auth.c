@@ -24,6 +24,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include "../common/hidpi.h"
 #include "../common/paint.h"
+#include "../common/look.h"
 #include "../common/themefile.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
@@ -85,7 +86,7 @@ struct box { int x, y, w, h; };
 static struct box field_box(void) { return (struct box){ PAD, A.h - 72 - 34 - 44, W - 2 * PAD, 34 }; }
 static struct box eye_box(void) { struct box f = field_box(); return (struct box){ f.x + f.w - 34, f.y + 3, 30, 28 }; }
 static struct box user_box(void) { struct box f = field_box(); return (struct box){ PAD, f.y - 52, W - 2 * PAD, 40 }; }
-static struct box btn_box(int i) { int w = (W - 2 * PAD - 8) / 2; return (struct box){ PAD + i * (w + 8), A.h - 52, w, 32 }; }
+static struct box btn_box(int i) { return (struct box){ W - 16 - (2 - i) * 104 - (1 - i) * 8, A.h - 48, 104, 32 }; }
 static bool in(struct box b) { return A.mx >= b.x && A.my >= b.y && A.mx < b.x + b.w && A.my < b.y + b.h; }
 
 /* ---------- drawing ---------- */
@@ -146,8 +147,7 @@ static void draw(void) {
 	c.px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	const struct xde_theme *t = &A.theme;
 	int asc = A.font ? A.font->ascent : 11;
-	paint_rrect(&c, 0, 0, W, A.h, 10, t->menu_border);
-	paint_rrect(&c, 1, 1, W - 2, A.h - 2, 9, t->menu_bg | 0xff000000);
+	look_panel(&c, 0, 0, W, A.h, t);
 	shield(&c, PAD, 25, t->accent);
 	paint_text(&c, A.title, "Administrator permission", PAD + 32, 42, W - PAD, t->bar_fg);
 	int y = 76;
@@ -155,11 +155,11 @@ static void draw(void) {
 	if (A.command[0]) text_fit(&c, A.small, A.command, PAD, y + 10, W - 2 * PAD, t->bar_fg2);
 	/* who signs */
 	struct box u = user_box();
-	if (A.nuser > 1 && A.hover == H_USER) paint_rrect(&c, u.x - 6, u.y, u.w + 12, u.h, 6, t->menu_sel);
+	if (A.nuser > 1 && A.hover == H_USER) look_hover(&c, u.x - 6, u.y, u.w + 12, u.h, t);
 	paint_rrect(&c, u.x, u.y + 5, 30, 30, 15, t->accent);
 	const char *name = A.users[A.cur];
 	char ini[2] = { (char)(name[0] >= 'a' && name[0] <= 'z' ? name[0] - 32 : name[0]), 0 };
-	paint_text(&c, A.semi, ini, u.x + 15 - paint_text_width(A.semi, ini) / 2, u.y + 25, W, 0xffffffff);
+	paint_text(&c, A.semi, ini, u.x + 15 - paint_text_width(A.semi, ini) / 2, u.y + 25, W, look_on_accent(t));
 	paint_text(&c, A.semi, name, u.x + 42, u.y + 25, W - PAD - 90, t->bar_fg);
 	if (A.nuser > 1) {
 		const char *sw = "Other user";
@@ -167,9 +167,7 @@ static void draw(void) {
 	}
 	/* field */
 	struct box f = field_box();
-	paint_rrect(&c, f.x, f.y, f.w, f.h, 5, t->menu_field_border);
-	paint_rrect(&c, f.x + 1, f.y + 1, f.w - 2, f.h - 2, 4, t->menu_field | 0xff000000);
-	paint_fill(&c, f.x + 2, f.y + f.h - 2, f.w - 4, 2, t->accent);
+	look_field(&c, f.x, f.y, f.w, f.h, t, true);
 	int base = f.y + f.h / 2 + asc / 2 - 1, x = f.x + 12, maxx = f.x + f.w - 40;
 	if (A.checking) paint_text(&c, A.font, "Checking…", x, base, maxx, t->bar_fg2);
 	else if (!A.pwlen) {
@@ -189,29 +187,18 @@ static void draw(void) {
 	if (A.caret && !A.checking) paint_fill(&c, x < maxx ? x : maxx, f.y + 8, 1, f.h - 16, t->bar_fg);
 	if (A.pwlen && !A.checking && !A.echo) {
 		struct box e = eye_box();
-		if (A.hover == H_EYE || A.reveal) paint_rrect(&c, e.x, e.y, e.w, e.h, 4, t->menu_sel);
-		float ex = e.x + e.w / 2.0f, ey = e.y + e.h / 2.0f;
-		for (int k = 0; k < 12; k++) {
-			float a = -1 + k / 6.0f, b = a + 1 / 6.0f;
-			paint_line(&c, ex + a * 8, ey - (1 - a * a) * 5, ex + b * 8, ey - (1 - b * b) * 5, 1.2f, t->bar_fg);
-			paint_line(&c, ex + a * 8, ey + (1 - a * a) * 5, ex + b * 8, ey + (1 - b * b) * 5, 1.2f, t->bar_fg);
-		}
-		paint_dot(&c, ex, ey, 2.2f, t->bar_fg);
+		if (A.hover == H_EYE || A.reveal) look_hover(&c, e.x, e.y, e.w, e.h, t);
+		look_eye(&c, e.x + e.w / 2.0f, e.y + e.h / 2.0f, t->bar_fg);
 	}
 	const char *note = A.note[0] ? A.note : caps_on() ? "Caps Lock is on" : NULL;
-	if (note) text_fit(&c, A.small, note, f.x, f.y + f.h + 20, f.w, A.note[0] && A.bad ? 0xffe05050 : t->bar_fg2);
-	/* buttons, primary first like the other dialogs */
+	if (note) text_fit(&c, A.small, note, f.x, f.y + f.h + 20, f.w, A.note[0] && A.bad ? t->close_hover : t->bar_fg2);
+	/* buttons at the right, the default one first */
+	paint_fill(&c, 1, A.h - 64, W - 2, 1, t->menu_field_border);
 	for (int i = 0; i < 2; i++) {
 		struct box q = btn_box(i);
-		bool hov = A.hover == (i ? H_CANCEL : H_OK);
 		const char *l = i ? "Cancel" : "Allow";
-		if (i) paint_rrect(&c, q.x, q.y, q.w, q.h, 5, t->menu_field_border);
-		paint_rrect(&c, q.x + i, q.y + i, q.w - 2 * i, q.h - 2 * i, 5 - i,
-			i ? (hov ? t->menu_sel : t->menu_field) | 0xff000000 : premul(t->accent, hov ? 0.88f : 1) | 0xff000000);
-		uint32_t a = t->accent;
-		float lum = 0.2126f * ((a >> 16) & 0xff) + 0.7152f * ((a >> 8) & 0xff) + 0.0722f * (a & 0xff);
-		paint_text(&c, A.font, l, q.x + (q.w - paint_text_width(A.font, l)) / 2, q.y + q.h / 2 + asc / 2 - 1, q.x + q.w,
-			i ? t->bar_fg : lum > 150 ? 0xff000000 : 0xffffffff);
+		look_button(&c, q.x, q.y, q.w, q.h, t, A.hover == (i ? H_CANCEL : H_OK), !i);
+		paint_text(&c, A.font, l, q.x + (q.w - paint_text_width(A.font, l)) / 2, q.y + q.h / 2 + asc / 2 - 1, q.x + q.w, t->bar_fg);
 	}
 	munmap(c.px, size);
 	struct wl_shm_pool *pool = wl_shm_create_pool(A.shm, fd, size);
@@ -530,10 +517,10 @@ int main(void) {
 	char dir[512], conf[600];
 	themefile_paths(dir, sizeof(dir), conf, sizeof(conf));
 	themefile_load(&A.theme, conf, dd);
-	A.font = paint_font(dd, "pixelsize=14");
-	A.small = paint_font(dd, "pixelsize=12");
-	A.semi = paint_font(dd, "pixelsize=15:weight=semibold");
-	A.title = paint_font(dd, "pixelsize=20:weight=semibold");
+	A.font = paint_font("pixelsize=14");
+	A.small = paint_font("pixelsize=12");
+	A.semi = paint_font("pixelsize=15:weight=semibold");
+	A.title = paint_font("pixelsize=20:weight=semibold");
 	A.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 	wrap();
 	A.dpy = wl_display_connect(NULL);

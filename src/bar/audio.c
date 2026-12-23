@@ -423,7 +423,7 @@ static void apply(struct sinkx *s, const float *cubic, const bool *mute) {
 void audio_set_vol_of(int kind, int i, float cubic) {
 	struct sinkx *s = nth(kind, i);
 	if (!s) return;
-	bool unmute = false; /* raising the volume unmutes, like Windows */
+	bool unmute = false; /* raising the volume unmutes */
 	apply(s, &cubic, audio_mute_of(kind, i) && cubic > 0 ? &unmute : NULL);
 }
 void audio_set_mute_of(int kind, int i, bool mute) {

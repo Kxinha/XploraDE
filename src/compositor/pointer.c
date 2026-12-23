@@ -102,7 +102,7 @@ static void apply_hint(struct xde_server *server, struct wlr_pointer_constraint_
 }
 
 /* The constraint counts only while its window is active and has the mouse, so
- * Alt+Tab, the Start menu, a drag or the lock screen always free the pointer. */
+ * Alt+Tab, the menu, a drag or the lock screen always free the pointer. */
 void xde_constraint_check(struct xde_server *server) {
 	struct wlr_seat *seat = server->seat;
 	if (!server->constraint && wl_list_empty(&server->constraints->constraints)) return;

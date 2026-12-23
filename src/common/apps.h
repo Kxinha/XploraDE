@@ -13,7 +13,7 @@ struct app {
 	bool terminal;
 	bool on, ours;               /* startup list: starts here, made by autostart_add */
 	int delay;                   /* X-GNOME-Autostart-Delay */
-	int cat;                     /* free for the caller (Start menu category) */
+	int cat;                     /* free for the caller (menu category) */
 };
 
 /* every visible program, by name */

@@ -200,8 +200,8 @@ static struct face {
 static int nfaces;
 
 static struct fcft_font *open_font(const char *attrs) {
-	const char *names[] = {"Segoe UI Variable Text", "Selawik", "sans-serif"};
-	return fcft_from_name(3, names, attrs);
+	const char *names[] = {"Noto Sans", "sans-serif"};
+	return fcft_from_name(2, names, attrs);
 }
 
 static struct fcft_font *font_scaled(struct fcft_font *f, float s) {
@@ -227,14 +227,11 @@ static struct fcft_font *font_scaled(struct fcft_font *f, float s) {
 	return f;
 }
 
-struct fcft_font *paint_font(const char *datadir, const char *attrs) {
+struct fcft_font *paint_font(const char *attrs) {
 	static bool inited;
 	if (!inited) {
 		fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
 		FcInit();
-		char dir[512];
-		snprintf(dir, sizeof(dir), "%s/fonts", datadir);
-		FcConfigAppFontAddDir(NULL, (const FcChar8 *)dir);
 		inited = true;
 	}
 	struct fcft_font *f = open_font(attrs);

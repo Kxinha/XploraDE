@@ -1,4 +1,4 @@
-/* Virtual desktops. One set for all monitors, like Windows. A window lives on
+/* Virtual desktops. One set for all monitors. A window lives on
  * one desktop; windows of the others have their scene node disabled, so they
  * cost nothing to draw. Bars learn about it with standard protocols:
  * ext-workspace-v1 lists the desktops, and a window that is on another desktop
@@ -67,7 +67,7 @@ void ws_move(struct xde_toplevel *t, int n) {
 	xde_pointer_refresh(server);
 }
 
-/* Win+Ctrl+arrows: d is -1 or 1; carry takes the active window along */
+/* Super+Ctrl+arrows: d is -1 or 1; carry takes the active window along */
 void ws_step(struct xde_server *server, int d, bool carry) {
 	int n = server->ws + d;
 	if (n < 0 || n >= server->nws) return;

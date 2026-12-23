@@ -11,7 +11,7 @@
 #include <systemd/sd-bus.h>
 #include "shell.h"
 
-#define TW 364          /* toast width (Win11 toasts are ~364 px) */
+#define TW 364          /* popup width */
 #define TGAP 8
 #define TPAD 16
 #define MAXSHOW 3
@@ -177,16 +177,19 @@ static void draw(void) {
 		struct toast *t = v[i];
 		int ty = toast_y(v, k, i);
 		bool crit = t->urgency == 2;
-		paint_rrect(&c, 0, ty, TW, t->h, 8, crit ? th->accent : th->menu_border);
-		paint_rrect(&c, 1, ty + 1, TW - 2, t->h - 2, 7, th->menu_bg);
+		look_panel(&c, 0, ty, TW, t->h, th);
+		/* header strip with the app, like a small window */
+		paint_rrect(&c, 1, ty + 1, TW - 2, 34, LOOK_R - 1, th->title_active);
+		paint_fill(&c, 1, ty + 20, TW - 2, 15, premul(th->title_active, 1));
+		paint_fill(&c, 1, ty + 35, TW - 2, 1, premul(crit ? th->close_hover : th->menu_field_border, 1));
 		if (hk == HIT_BODY && ht == t && t->has_default)
-			paint_rrect(&c, 1, ty + 1, TW - 2, t->h - 2, 7, th->menu_sel);
+			paint_fill(&c, 1, ty + 36, TW - 2, t->h - 40, th->menu_sel);
 		int y = ty + TPAD;
-		draw_app_icon(&c, TPAD, y + 1, 16, t->app && *t->app ? t->app : "?", NULL);
-		paint_text(&c, b.font, t->app, TPAD + 24, y + 9 + asc12 / 2, TW - 48, th->bar_fg2);
-		if (ht == t && hk == HIT_CLOSE) paint_rrect(&c, TW - 40, ty + 8, 32, 32, 4, th->menu_sel);
-		/* close is always drawn; Win11 shows it on hover but touch users need it */
-		draw_close(&c, TW - 24, ty + 24, ht == t ? th->bar_fg : th->bar_fg2);
+		draw_app_icon(&c, TPAD, ty + 10, 16, t->app && *t->app ? t->app : "?", NULL);
+		paint_text(&c, b.font, t->app, TPAD + 24, ty + 18 + asc12 / 2 - 1, TW - 48, th->fg_active);
+		bool on_close = ht == t && hk == HIT_CLOSE;
+		if (on_close) paint_dot(&c, TW - 20, ty + 18, 9, th->close_hover);
+		draw_close(&c, TW - 20, ty + 18, on_close ? th->close_fg : th->fg_active);
 		y += 28;
 		paint_text(&c, n.f14b, t->summary, TPAD, y + asc14, TW - TPAD, th->bar_fg);
 		y += 20;
@@ -199,10 +202,7 @@ static void draw(void) {
 			int bw = (TW - 2 * TPAD - (t->nact - 1) * 8) / t->nact;
 			for (int a = 0; a < t->nact; a++) {
 				int bx = TPAD + a * (bw + 8);
-				paint_rrect(&c, bx, by, bw, BTN_H, 4, th->menu_field_border);
-				paint_rrect(&c, bx + 1, by + 1, bw - 2, BTN_H - 2, 3, th->menu_field);
-				if (ht == t && hk == HIT_ACTION && aidx == a)
-					paint_rrect(&c, bx + 1, by + 1, bw - 2, BTN_H - 2, 3, th->menu_sel);
+				look_button(&c, bx, by, bw, BTN_H, th, ht == t && hk == HIT_ACTION && aidx == a, false);
 				int lw = paint_text_width(b.font, t->act_label[a]);
 				if (lw > bw - 12) lw = bw - 12;
 				paint_text(&c, b.font, t->act_label[a], bx + (bw - lw) / 2,
@@ -296,7 +296,7 @@ static struct toast *find(uint32_t id) {
 
 static void arm_timer(void) {
 	uint64_t soonest = 0;
-	if (!n.hovered) { /* Win11 keeps toasts up while the pointer is on them */
+	if (!n.hovered) { /* they stay up while the pointer is on them */
 		for (struct toast *t = n.list; t; t = t->next)
 			if (t->expire_at && (!soonest || t->expire_at < soonest)) soonest = t->expire_at;
 	}
@@ -405,8 +405,8 @@ static int m_notify(sd_bus_message *m, void *ud, sd_bus_error *e) {
 	else t->timeout_ms = timeout;
 	t->expire_at = t->timeout_ms ? now_ms() + t->timeout_ms : 0;
 	if (!n.f13) {
-		n.f13 = paint_font(b.datadir, "pixelsize=13");
-		n.f14b = paint_font(b.datadir, "pixelsize=14:weight=semibold");
+		n.f13 = paint_font("pixelsize=13");
+		n.f14b = paint_font("pixelsize=14:weight=semibold");
 	}
 	wrap_body(t);
 

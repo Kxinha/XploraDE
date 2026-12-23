@@ -1,17 +1,15 @@
-/* Server side decorations in the Windows 11 style: 32 px title bar with
- * 46 px caption buttons, 8 px rounded top corners and a 1 px border.
+/* Server side decorations in the style of KDE's Breeze: 30 px title bar with the
+ * app icon on the left, the title in the middle and round arrow buttons, 5 px
+ * rounded top corners and a 1 px border.
  * Drawn on the CPU into a small ARGB buffer, only when something changed
- * (width, focus, title, hovered or pressed button, theme). */
+ * (width, focus, title, hovered or pressed button, theme, icon). */
 #include "xde.h"
-#include "../common/paint.h"
+#include "../common/look.h"
 #include <drm_fourcc.h>
 #include <fontconfig/fontconfig.h>
 #include <math.h>
+#include <sys/inotify.h>
 #include <wlr/interfaces/wlr_buffer.h>
-
-#ifndef XDE_DATADIR
-#define XDE_DATADIR "/usr/share/xplora-de"
-#endif
 
 /* ---- a wlr_buffer backed by plain memory ---- */
 struct pixbuf {
@@ -52,9 +50,61 @@ static struct pixbuf *pixbuf_create(int w, int h) {
 	return p;
 }
 
+/* ---- app icons ----
+ * xde-bar looks icons up anyway (themes, desktop files, SVG). It leaves the ready
+ * pixels in $XDG_RUNTIME_DIR/xde-icons/APP_ID.argb, a 16 x 16 picture followed by
+ * a 48 x 48 one, so the compositor needs no icon code and never waits on a disk. */
+static bool icon_path(char *out, size_t n, const char *app_id) {
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	if (!rt || !app_id || !*app_id || *app_id == '.' || strchr(app_id, '/') || strlen(app_id) > 200) return false;
+	return snprintf(out, n, "%s/xde-icons/%s.argb", rt, app_id) < (int)n;
+}
+/* side = 16 or 48; NULL when there is none (yet) */
+static uint32_t *icon_read(const char *app_id, int side) {
+	char p[700];
+	if (!icon_path(p, sizeof(p), app_id)) return NULL;
+	int fd = open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0) return NULL;
+	size_t len = (size_t)side * side * 4;
+	uint32_t *px = malloc(len);
+	if (px && pread(fd, px, len, side == 16 ? 0 : 16 * 16 * 4) != (ssize_t)len) { free(px); px = NULL; }
+	close(fd);
+	return px;
+}
+static int icons_ready(int fd, uint32_t mask, void *data) {
+	struct xde_server *server = data;
+	char buf[4096] __attribute__((aligned(8)));
+	ssize_t n;
+	while ((n = read(fd, buf, sizeof(buf))) > 0) {
+		for (char *p = buf; p < buf + n;) {
+			struct inotify_event *ev = (struct inotify_event *)p;
+			p += sizeof(*ev) + ev->len;
+			char *dot = ev->len ? strstr(ev->name, ".argb") : NULL;
+			if (!dot || dot[5]) continue;
+			*dot = 0;
+			struct xde_toplevel *t;
+			wl_list_for_each(t, &server->all_toplevels, all_link) {
+				if (!tl_app_id(t) || strcmp(tl_app_id(t), ev->name)) continue;
+				free(t->icon);
+				t->icon = NULL;
+				t->title_w = -1; /* redraw */
+				deco_update(t);
+			}
+		}
+	}
+	return 0;
+}
+
 void deco_init(struct xde_server *server) {
-	const char *d = getenv("XDE_DATA_DIR");
-	server->font = paint_font(d ? d : XDE_DATADIR, "pixelsize=12");
+	server->font = paint_font("pixelsize=13");
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	char dir[600];
+	int fd = rt ? inotify_init1(IN_NONBLOCK | IN_CLOEXEC) : -1;
+	if (fd < 0) return;
+	snprintf(dir, sizeof(dir), "%s/xde-icons", rt);
+	mkdir(dir, 0700);
+	if (inotify_add_watch(fd, dir, IN_MOVED_TO) < 0) { close(fd); return; }
+	wl_event_loop_add_fd(wl_display_get_event_loop(server->wl_display), fd, WL_EVENT_READABLE, icons_ready, server);
 }
 
 /* frame coords: x from the left edge of the content, y from the top of the title */
@@ -94,6 +144,35 @@ static struct canvas canvas_scaled(int w, int h, float k) {
 	return c;
 }
 
+/* s cut with an ellipsis to at most maxw */
+static void fit_text(struct fcft_font *f, char *s, size_t cap, int maxw) {
+	if (paint_text_width(f, s) <= maxw) return;
+	size_t len = strlen(s);
+	int dots = paint_text_width(f, "…");
+	while (len > 0 && paint_text_width(f, s) > maxw - dots) {
+		do len--; while (len > 0 && ((unsigned char)s[len] & 0xc0) == 0x80);
+		s[len] = 0;
+	}
+	if (len + 4 <= cap) strcat(s, "…");
+}
+/* same palette and hash as the taskbar tiles, so a window keeps its color */
+static uint32_t tile_color(const char *s) {
+	static const uint32_t pal[] = { 0xff2f7fb8, 0xff8a5cc7, 0xff2f9a5f, 0xffb0508f,
+		0xffc8682c, 0xff2a8f92, 0xff6a5a9e, 0xffb84a5a };
+	uint32_t h = 5381;
+	for (; s && *s; s++) h = h * 33 + (unsigned char)*s;
+	return pal[h % 8];
+}
+/* no icon: the first letter of the app on a colored tile */
+static void draw_tile(struct canvas *c, struct fcft_font *f, struct xde_toplevel *t, int x, int y, int size) {
+	const char *src = tl_app_id(t) && *tl_app_id(t) ? tl_app_id(t) : tl_title(t) ? tl_title(t) : "";
+	const char *dot = strrchr(src, '.');
+	if (dot && dot[1]) src = dot + 1;
+	char letter[2] = { *src >= 'a' && *src <= 'z' ? *src - 32 : *src > ' ' && *src < 127 ? *src : '?', 0 };
+	paint_rrect(c, x, y, size, size, size / 6.0f, tile_color(src));
+	paint_text(c, f, letter, x + (size - paint_text_width(f, letter)) / 2, y + size / 2 + f->ascent / 2 - 1, x + size, 0xffffffff);
+}
+
 static void draw_title(struct xde_toplevel *t, int w) {
 	struct xde_server *s = t->server;
 	struct xde_theme *th = &s->theme;
@@ -110,41 +189,48 @@ static void draw_title(struct xde_toplevel *t, int w) {
 	paint_fill(&c, 0, 0, W, H, bg);
 
 	for (int i = 0; i < 3; i++) {
-		int bx = b + w - (3 - i) * XDE_BTN_W;
 		bool hov = t->hover_btn == i, prs = t->press_btn == i && hov;
+		float cx = b + w - (3 - i) * XDE_BTN_W + XDE_BTN_W / 2.0f, cy = b + XDE_TITLE_H / 2.0f;
 		uint32_t gc = fg;
-		if (i == XDE_BTN_CLOSE && (hov || prs)) {
-			paint_fill(&c, bx, b, XDE_BTN_W, XDE_TITLE_H, prs ? th->close_press : th->close_hover);
-			gc = th->close_fg;
-		} else if (prs) {
-			paint_fill(&c, bx, b, XDE_BTN_W, XDE_TITLE_H, th->btn_press);
-		} else if (hov) {
-			paint_fill(&c, bx, b, XDE_BTN_W, XDE_TITLE_H, th->btn_hover);
+		if (hov) { /* a filled circle, the arrow is cut out of it */
+			bool close = i == XDE_BTN_CLOSE;
+			paint_dot(&c, cx, cy, 9, close ? (prs ? th->close_press : th->close_hover) : prs ? th->btn_press : th->btn_hover);
+			gc = close ? th->close_fg : bg;
 		}
-		float cx = bx + XDE_BTN_W / 2.0f, cy = b + XDE_TITLE_H / 2.0f;
-		if (i == XDE_BTN_MIN) {
-			paint_line(&c, cx - 5, cy + 0.5f, cx + 5, cy + 0.5f, 1, gc);
-		} else if (i == XDE_BTN_MAX && !t->maximized) {
-			float x0 = cx - 4.5f, y0 = cy - 4.5f, x1 = cx + 4.5f, y1 = cy + 4.5f;
-			paint_line(&c, x0, y0, x1, y0, 1, gc); paint_line(&c, x1, y0, x1, y1, 1, gc);
-			paint_line(&c, x1, y1, x0, y1, 1, gc); paint_line(&c, x0, y1, x0, y0, 1, gc);
-		} else if (i == XDE_BTN_MAX) { /* restore: two overlapping squares */
-			float x0 = cx - 4.5f, y0 = cy - 2.5f, x1 = cx + 2.5f, y1 = cy + 4.5f;
-			paint_line(&c, x0, y0, x1, y0, 1, gc); paint_line(&c, x1, y0, x1, y1, 1, gc);
-			paint_line(&c, x1, y1, x0, y1, 1, gc); paint_line(&c, x0, y1, x0, y0, 1, gc);
-			paint_line(&c, x0 + 2, y0 - 2, x1 + 2, y0 - 2, 1, gc);
-			paint_line(&c, x1 + 2, y0 - 2, x1 + 2, y1 - 2, 1, gc);
+		if (i == XDE_BTN_MIN) look_chevron(&c, cx, cy, 4.5f, 1, 1.3f, gc);
+		else if (i == XDE_BTN_MAX && !t->maximized) look_chevron(&c, cx, cy, 4.5f, -1, 1.3f, gc);
+		else if (i == XDE_BTN_MAX) { /* restore: a diamond */
+			for (int k = 0; k < 4; k++) {
+				static const int px[] = { 0, 1, 0, -1, 0 }, py[] = { -1, 0, 1, 0, -1 };
+				paint_line(&c, cx + px[k] * 4.5f, cy + py[k] * 4.5f, cx + px[k + 1] * 4.5f, cy + py[k + 1] * 4.5f, 1.3f, gc);
+			}
 		} else {
-			paint_line(&c, cx - 5, cy - 5, cx + 5, cy + 5, 1, gc);
-			paint_line(&c, cx + 5, cy - 5, cx - 5, cy + 5, 1, gc);
+			paint_line(&c, cx - 4, cy - 4, cx + 4, cy + 4, 1.3f, gc);
+			paint_line(&c, cx + 4, cy - 4, cx - 4, cy + 4, 1.3f, gc);
 		}
 	}
 
-	if (s->font) {
-		int baseline = b + (XDE_TITLE_H - (s->font->ascent + s->font->descent)) / 2
-			+ s->font->ascent;
-		paint_text(&c, s->font, tl_title(t), b + 12, baseline,
-			b + w - 3 * XDE_BTN_W - 8, fg);
+	int right = 3 * XDE_BTN_W + 8, left = 32;
+	if (s->font && w > right + left) {
+		int iy = b + (XDE_TITLE_H - 16) / 2;
+		if (!t->icon) t->icon = icon_read(tl_app_id(t), 16);
+		if (t->icon && c.pw == W) paint_image(&c, b + 8, iy, 16, 16, t->icon, 16, 16);
+		else {
+			/* scaled screens shrink the big one, sharper than a stretched 16 */
+			uint32_t *big = t->icon ? icon_read(tl_app_id(t), 48) : NULL;
+			if (big) paint_image(&c, b + 8, iy, 16, 16, big, 48, 48);
+			else draw_tile(&c, s->font, t, b + 8, iy, 16);
+			free(big);
+		}
+		char text[512];
+		snprintf(text, sizeof(text), "%s", tl_title(t) ? tl_title(t) : "");
+		int room = w - left - right;
+		fit_text(s->font, text, sizeof(text), room);
+		int tw = paint_text_width(s->font, text), x = (w - tw) / 2;
+		if (x + tw > w - right) x = w - right - tw; /* long title: beside the buttons */
+		if (x < left) x = left;
+		int baseline = b + (XDE_TITLE_H - (s->font->ascent + s->font->descent)) / 2 + s->font->ascent;
+		paint_text(&c, s->font, text, b + x, baseline, b + w - right + 4, fg);
 	}
 
 	if (round) { /* rounded top corners + 1 px border */
@@ -226,21 +312,11 @@ void deco_update(struct xde_toplevel *t) {
 	draw_title(t, g->width);
 }
 
-/* ---- Alt+Tab switcher, Win11 look: blurred-free acrylic panel, one card per
- * window (app tile + title), the chosen one ringed in the accent color ---- */
+/* ---- Alt+Tab switcher: a flat panel, one card per window (icon + title) ---- */
 #define SW_CW 176
-#define SW_CH 132
-#define SW_GAP 8
-#define SW_PAD 16
-
-static uint32_t sw_tile_color(const char *s) {
-	/* same palette and hash as the taskbar tiles, so a window keeps its color */
-	static const uint32_t pal[] = { 0xff0067c0, 0xff8a3ffc, 0xff107c10, 0xffc239b3,
-		0xffca5010, 0xff038387, 0xff5c2e91, 0xffb4009e };
-	uint32_t h = 5381;
-	for (; s && *s; s++) h = h * 33 + (unsigned char)*s;
-	return pal[h % 8];
-}
+#define SW_CH 120
+#define SW_GAP 6
+#define SW_PAD 12
 
 void switcher_hide(struct xde_server *server) {
 	if (server->switcher) wlr_scene_node_destroy(&server->switcher->node);
@@ -249,10 +325,8 @@ void switcher_hide(struct xde_server *server) {
 
 void switcher_draw(struct xde_server *server, struct wlr_box *on) {
 	struct xde_theme *th = &server->theme;
-	if (!server->font_big) {
-		const char *d = getenv("XDE_DATA_DIR");
-		server->font_big = paint_font(d ? d : XDE_DATADIR, "pixelsize=28:weight=semibold");
-	}
+	if (!server->font_big) server->font_big = paint_font("pixelsize=26:weight=semibold");
+	if (!server->font || !server->font_big) return;
 	int n = server->sw_n;
 	int maxn = (on->width - 2 * SW_PAD - 64) / (SW_CW + SW_GAP);
 	if (maxn < 1) maxn = 1;
@@ -262,43 +336,20 @@ void switcher_draw(struct xde_server *server, struct wlr_box *on) {
 	struct canvas c = canvas_scaled(W, H, scale_at(server, on));
 	struct pixbuf *pb = pixbuf_create(c.pw, c.ph);
 	c.px = pb->data;
-	paint_rrect(&c, 0, 0, W, H, 8, premul(th->menu_border, 1));
-	paint_rrect(&c, 1, 1, W - 2, H - 2, 7, premul(th->menu_bg, 0.97f));
+	look_panel(&c, 0, 0, W, H, th);
 	for (int i = 0; i < shown; i++) {
 		struct xde_toplevel *t = server->sw_list[first + i];
-		int x = SW_PAD + i * (SW_CW + SW_GAP), y = SW_PAD;
-		bool sel = first + i == server->sw_sel;
-		if (sel) {
-			paint_rrect(&c, x - 3, y - 3, SW_CW + 6, SW_CH + 6, 9, premul(th->accent, 1));
-			paint_rrect(&c, x, y, SW_CW, SW_CH, 6, premul(th->menu_bg, 1));
-		}
-		paint_rrect(&c, x + 2, y + 2, SW_CW - 4, SW_CH - 4, 5, premul(sel ? th->menu_sel : th->menu_field, 1));
-		const char *app = tl_app_id(t) ? tl_app_id(t) : "";
-		const char *title = tl_title(t) ? tl_title(t) : app;
-		/* app tile with its initial, like the taskbar */
-		int ts = 56, tx = x + (SW_CW - ts) / 2, ty = y + 18;
-		char letter[8] = "?";
-		const char *src = *app ? app : title;
-		const char *dot = strrchr(src, '.');
-		if (dot && dot[1]) src = dot + 1;
-		paint_rrect(&c, tx, ty, ts, ts, 12, premul(sw_tile_color(src), t->minimized ? 0.55f : 1));
-		if (*src) { letter[0] = (*src >= 'a' && *src <= 'z') ? *src - 32 : *src; letter[1] = 0; }
-		int lw = paint_text_width(server->font_big, letter);
-		paint_text(&c, server->font_big, letter, tx + (ts - lw) / 2, ty + ts / 2 + 10, tx + ts, 0xffffffff);
-		/* title, cut with an ellipsis to fit the card */
+		int x = SW_PAD + i * (SW_CW + SW_GAP), y = SW_PAD, ix = x + (SW_CW - 48) / 2, iy = y + 20;
+		if (first + i == server->sw_sel) look_sel(&c, x, y, SW_CW, SW_CH, th);
+		uint32_t *icon = icon_read(tl_app_id(t), 48);
+		if (icon) paint_image(&c, ix, iy, 48, 48, icon, 48, 48);
+		else draw_tile(&c, server->font_big, t, ix, iy, 48);
+		free(icon);
+		if (t->minimized) paint_fill(&c, ix, iy, 48, 48, (th->menu_bg & 0xffffff) | 0x80000000);
 		char buf[256];
-		snprintf(buf, sizeof(buf), "%s", title);
-		int maxw = SW_CW - 20;
-		if (paint_text_width(server->font, buf) > maxw) {
-			size_t len = strlen(buf);
-			while (len > 1 && paint_text_width(server->font, buf) > maxw - 10) {
-				do len--; while (len > 0 && ((unsigned char)buf[len] & 0xc0) == 0x80);
-				buf[len] = 0;
-			}
-			strncat(buf, "…", sizeof(buf) - strlen(buf) - 1);
-		}
-		int tw = paint_text_width(server->font, buf);
-		paint_text(&c, server->font, buf, x + (SW_CW - tw) / 2, y + SW_CH - 24, x + SW_CW - 8,
+		snprintf(buf, sizeof(buf), "%s", tl_title(t) ? tl_title(t) : tl_app_id(t) ? tl_app_id(t) : "");
+		fit_text(server->font, buf, sizeof(buf), SW_CW - 20);
+		paint_text(&c, server->font, buf, x + (SW_CW - paint_text_width(server->font, buf)) / 2, y + SW_CH - 18, x + SW_CW - 8,
 			premul(t->minimized ? th->bar_fg2 : th->bar_fg, 1));
 	}
 	switcher_hide(server);

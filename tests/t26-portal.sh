@@ -14,11 +14,11 @@ foot -T Terminal >/dev/null 2>&1 & wait_win Terminal; sleep 0.5
 sleep 1.5
 OUT=$OUT python3 /proj/tests/portalclient.py shot >/tmp/shot.out 2>&1 &
 for i in $(seq 40); do dump | grep -q $'^layer\txde-screenpick' && break; sleep 0.1; done; sleep 0.4
-check "first non-interactive screenshot asks permission (Win11 style dialog)" "dump | grep -q $'^layer\txde-screenpick' && grep -q asking /tmp/xp.log"
+check "first non-interactive screenshot asks permission (dialog)" "dump | grep -q $'^layer\txde-screenpick' && grep -q asking /tmp/xp.log"
 grim $OUT/t26-ask.png
-# Permitir button: card 440x172 centered, buttons row at cy+ch-52, left half
+# Allow: card 440x172 centered, 104 px buttons at the right, 48 px from the bottom
 click(){ ctl cursor $1 $2; ctl press 0; ctl release 0; sleep 0.3; }
-click $((640-220+24+60)) $((360-86+172-52+16))
+click $((640+220-16-104-8-52)) $((360-86+172-48+16))
 for i in $(seq 40); do grep -q "^shot" /tmp/shot.out && break; sleep 0.1; done
 R=$(cat /tmp/shot.out); echo "$R"
 check "access granted, dialog gone" "grep -q 'access granted' /tmp/xp.log && ! dump | grep -q xde-screenpick"

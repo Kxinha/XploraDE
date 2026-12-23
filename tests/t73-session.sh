@@ -67,7 +67,7 @@ check "media keys go to the player that is playing, and stay on it once paused" 
 # desktops on the taskbar
 g(){ geom | awk -F'\t' -v m=$1 '$1=="module"&&$2==m{print $3,$4}'; }
 read CX CW <<<"$(g desktops)"
-check "taskbar shows 3 desktops (${CW} px)" "[ $CW = 60 ]"
+check "taskbar shows 3 desktops (${CW} px)" "[ $CW = 78 ]"
 foot -T ONE sleep 60 & wait_win ONE; sleep 0.3
 nent(){ geom | awk -F'\t' '$1=="taskbar"{print $6}'; }
 check "a window here has its button" "[ $(nent) = 1 ]"

@@ -57,7 +57,7 @@ check "and off again" "geom | grep -q $'^vpn\t0\tTrabalho VPN\t0'"
 click $((FX+360-20-20)) $((FY+36)); sleep 0.6
 check "Wi-Fi switch turns the radio off (list hidden)" "[ $(g net 4) = 0 ] && [ $(g net 5) = 0 ]"
 grim $OUT/t25-wifi-off.png
-for th in win11-dark dark; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.4; grim $OUT/t25-$th.png; done
+for th in white void; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.4; grim $OUT/t25-$th.png; done
 IFS=$'\t' read _ _ _ FX FY FW FH _ <<<"$(lay xde-quicksettings)"
 click $((FX+360-20-20)) $((FY+36)); sleep 0.6
 check "and back on" "[ $(g net 4) = 1 ] && [ $(g net 5) = 3 ]"

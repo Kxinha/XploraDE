@@ -38,7 +38,7 @@ void xde_kb_restore(struct xde_server *server) {
 		tl_surface(server->focused) : server->desktop_kb);
 }
 
-/* Click on the desktop: like Windows, no window stays active and the
+/* Click on the desktop: no window stays active and the
  * desktop (icons, F2, Delete...) gets the keyboard. */
 static void focus_desktop(struct xde_server *server, struct wlr_surface *s) {
 	struct xde_toplevel *prev = server->focused;
@@ -154,7 +154,7 @@ static void place(struct xde_toplevel *t, struct wlr_box b) {
 	tl_set_size(t, b.width, b.height - frame_th(t));
 }
 
-/* Snap layouts, Win11/KDE style: 1 left half, 2 right half, 3 top left, 4 top right,
+/* Snap layouts: 1 left half, 2 right half, 3 top left, 4 top right,
  * 5 bottom left, 6 bottom right quarter. 7 is only a drag zone (top edge = maximize). */
 static struct wlr_box snap_box(struct wlr_box u, int snap) {
 	int hw = u.width / 2, hh = u.height / 2;
@@ -206,7 +206,7 @@ static void win_shortcut(struct xde_server *server, xkb_keysym_t sym) {
 	struct xde_toplevel *t = server->focused;
 	if (!t || !tl_ready(t)) return;
 	if (t->fullscreen && sym != XKB_KEY_Down) return; /* games: no snapping */
-	/* where each arrow goes from each state, like Windows 11
+	/* where each arrow goes from each state
 	 * (index: 0 free, 1 L, 2 R, 3 TL, 4 TR, 5 BL, 6 BR; -1 unsnap, 8 maximize, 9 minimize) */
 	static const int go_left[7]  = { 1, 1, -1, 3, 3, 5, 5 };
 	static const int go_right[7] = { 2, -1, 2, 4, 4, 6, 6 };
@@ -215,7 +215,7 @@ static void win_shortcut(struct xde_server *server, xkb_keysym_t sym) {
 	int cur = t->snap >= 0 && t->snap <= 6 ? t->snap : 0;
 	int to = sym == XKB_KEY_Left ? go_left[cur] : sym == XKB_KEY_Right ? go_right[cur] :
 		sym == XKB_KEY_Up ? go_up[cur] : go_down[cur];
-	/* portrait screen: halves are top and bottom (Win+Up / Win+Down), like Windows 11 */
+	/* portrait screen: halves are top and bottom (Super+Up / Super+Down) */
 	struct wlr_box u = usable_for(t);
 	bool portrait = u.height > u.width;
 	if (t->snap == 10 || t->snap == 11) {
@@ -315,7 +315,7 @@ static void snap_drop(struct xde_server *server) {
 	} else snap_in(t, zone, u);
 }
 
-/* Win+D: hide every window, press again to bring them back */
+/* Super+D: hide every window, press again to bring them back */
 static void show_desktop(struct xde_server *server) {
 	struct xde_toplevel *t;
 	bool any = false;
@@ -471,7 +471,7 @@ static void keyboard_handle_key(
 		for (int b = 0; b < server->nbinds && !handled; b++)
 			if (server->binds[b].mods == m4 && server->binds[b].sym == ks) { spawn(server->binds[b].cmd); handled = true; }
 		/* Print: Flameshot-style area capture; Shift+Print (or Ctrl+Print): every screen
-		 * at once; Super+Shift+S: area, like Windows */
+		 * at once; Super+Shift+S: area */
 		if (!handled && (ks == XKB_KEY_Print || ks == XKB_KEY_Sys_Req)) {
 			spawn(m4 & (WLR_MODIFIER_SHIFT | WLR_MODIFIER_CTRL) ? "${XDE_SHOT:-xde-shot} -f" : "${XDE_SHOT:-xde-shot}");
 			handled = true;
@@ -905,7 +905,7 @@ static struct xde_toplevel *desktop_toplevel_at(
 }
 
 /* Resize edges when the pointer is in the invisible band just outside an
- * SSD window (Windows 11 has the same grab area). */
+ * SSD window. */
 static uint32_t edge_at(struct xde_server *server, double x, double y,
 		struct xde_toplevel **out) {
 	struct xde_toplevel *t;
@@ -922,7 +922,7 @@ static uint32_t edge_at(struct xde_server *server, double x, double y,
 		if (x >= b.x + b.width) e |= WLR_EDGE_RIGHT;
 		if (y < b.y) e |= WLR_EDGE_TOP;
 		if (y >= b.y + b.height) e |= WLR_EDGE_BOTTOM;
-		/* corners are 16 px long along each edge, easy to hit like Windows 11 */
+		/* corners are 16 px long along each edge, easy to hit */
 		if (!(e & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT))) {
 			if (x < b.x + 16) e |= WLR_EDGE_LEFT;
 			else if (x >= b.x + b.width - 16) e |= WLR_EDGE_RIGHT;
@@ -1025,7 +1025,7 @@ static void reset_cursor_mode(struct xde_server *server) {
 static void process_cursor_move(struct xde_server *server) {
 	struct xde_toplevel *toplevel = server->grabbed_toplevel;
 	if (toplevel->maximized) {
-		/* Like Windows: a maximized window only restores once it is really
+		/* a maximized window only restores once it is really
 		 * dragged, so a plain click or double click on the title stays put. */
 		double dx = server->cursor->x - server->press_x, dy = server->cursor->y - server->press_y;
 		if (dx * dx + dy * dy < 25) return;
@@ -1422,7 +1422,7 @@ static void output_destroy(struct wl_listener *listener, void *data) {
 }
 
 /* Monitors came or went (or moved): recompute every usable area and bring
- * windows that ended up outside every monitor onto one, like Windows does. */
+ * windows that ended up outside every monitor onto one. */
 static void layout_change(struct wl_listener *listener, void *data) {
 	struct xde_server *server = wl_container_of(listener, server, layout_change);
 	/* mid apply the layout passes through odd states (wlroots re-packs auto
@@ -1775,7 +1775,7 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 	struct wlr_xdg_toplevel *xt = toplevel->xdg_toplevel;
 
 	if (xt->base->initial_commit) {
-		/* Ask for server side decorations: Windows 11 style title bars. */
+		/* Ask for server side decorations: our own title bars. */
 		if (toplevel->decoration) {
 			configure_decoration(toplevel->decoration);
 		}
@@ -1835,6 +1835,10 @@ void xde_toplevel_set_app_id(struct wl_listener *listener, void *data) {
 	struct xde_toplevel *t = wl_container_of(listener, t, set_app_id);
 	if (t->ftl && tl_app_id(t))
 		wlr_foreign_toplevel_handle_v1_set_app_id(t->ftl, tl_app_id(t));
+	free(t->icon); /* another app, another icon */
+	t->icon = NULL;
+	t->title_w = -1;
+	deco_update(t);
 }
 
 void xde_toplevel_destroy(struct wl_listener *listener, void *data) {
@@ -1865,6 +1869,7 @@ void xde_toplevel_destroy(struct wl_listener *listener, void *data) {
 	}
 	wlr_scene_node_destroy(&toplevel->scene_tree->node);
 	free(toplevel->title_text);
+	free(toplevel->icon);
 	free(toplevel);
 }
 
@@ -2747,7 +2752,7 @@ int main(int argc, char *argv[]) {
 	/* Set the WAYLAND_DISPLAY environment variable to our socket and run the
 	 * startup command if requested. */
 	setenv("WAYLAND_DISPLAY", socket, true);
-	/* "Sign out" in the Start menu sends SIGTERM to this pid */
+	/* "Sign out" in the menu sends SIGTERM to this pid */
 	char pidbuf[16];
 	snprintf(pidbuf, sizeof(pidbuf), "%d", (int)getpid());
 	setenv("XDE_PID", pidbuf, true);

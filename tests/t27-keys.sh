@@ -1,4 +1,4 @@
-# 2.7 Windows style shortcuts.
+# 2.7 window shortcuts.
 source /proj/tests/lib.sh
 mkdir -p /tmp/bin; printf '#!/bin/sh\nexec foot -T Xplora sh -c "sleep 60"\n' > /tmp/bin/xplora; chmod +x /tmp/bin/xplora
 export PATH=/tmp/bin:$PATH
@@ -45,7 +45,7 @@ wtype -M logo -k Left -m logo; sleep 0.4
 read _ _ X Y W H _ _ _ _ _ SN _ <<<"$(win Lado)"
 check "Win+Left on a right snapped window restores it" "[ $SN = 0 ] && [ $W != 640 ]"
 ctl focus Xplora
-# Win11: Win+Up on a left half goes to the top left quarter, Up again maximizes
+# Super+Up on a left half goes to the top left quarter, Up again maximizes
 wtype -M logo -k Up -m logo; sleep 0.4
 wtype -M logo -k Up -m logo; sleep 0.4
 check "Win+Up maximizes" "[ $(f Xplora 9) = 1 ]"

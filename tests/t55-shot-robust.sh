@@ -10,7 +10,7 @@ check "-f returns a file" "grep -q 'Screenshot' /tmp/o1"
 f=$(ls /tmp/Pictures/Screenshots/*.png | head -1)
 check "both monitors in the -f shot (2560x720)" "python3 -c \"import struct,sys;d=open('$f','rb').read(24);sys.exit(0 if struct.unpack('>II',d[16:24])==(2560,720) else 1)\""
 check "copy output pixels come from the compositor (terminal at 1800,300 is dark)" "[ \$(python3 /proj/tests/tools/px.py \"$f\" 1800 300 | awk '{print (\$1<80)}') = 1 ]"
-check "copy output background is the wallpaper, not black (2400,600)" "[ \$(python3 /proj/tests/tools/px.py \"$f\" 2400 600 | awk '{print (\$1>150)}') = 1 ]"
+check "copy output background is the desktop, not black (2400,600)" "[ \"\$(python3 /proj/tests/tools/px.py \"$f\" 2400 600)\" = '27 42 56' ]"
 # second instance replaces the first (which still owns the clipboard)
 /proj/build/xde-shot & S2=$!; sleep 1.5
 check "new Print kills the old xde-shot" "! kill -0 $S1 2>/dev/null"

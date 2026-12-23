@@ -4,19 +4,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* same colors as data/themes/dark.theme */
 static const struct xde_theme fallback = {
-	.name = "win11-light",
-	.title_active = 0xffeef2f7, .title_inactive = 0xfff9f9f9,
-	.fg_active = 0xff1b1b1b, .fg_inactive = 0xff8a8a8a,
-	.border_active = 0xffc8c8c8, .border_inactive = 0xffe5e5e5,
-	.btn_hover = 0x10000000, .btn_press = 0x1c000000,
-	.close_hover = 0xffc42b1c, .close_press = 0xffc74f44, .close_fg = 0xffffffff,
-	.desktop = 0xffdbe6f2, .accent = 0xff005fb8,
-	.bar_bg = 0xffeef2f7, .bar_fg = 0xff1b1b1b, .bar_fg2 = 0xff5f5f5f,
-	.bar_hover = 0x12000000, .bar_press = 0x0a000000, .bar_border = 0xffd9d9d9,
-	.indicator = 0xff8a8a8a,
-	.menu_bg = 0xfff3f3f3, .menu_border = 0xffd6d6d6, .menu_field = 0xffffffff,
-	.menu_field_border = 0xffe0e0e0, .menu_sel = 0x0f000000,
+	.name = "dark",
+	.title_active = 0xff292c30, .title_inactive = 0xff202326, .fg_active = 0xfffcfcfc,
+	.fg_inactive = 0xffa1a9b1, .border_active = 0xff565c63, .border_inactive = 0xff3a3e43,
+	.btn_hover = 0xfffcfcfc, .btn_press = 0xffa1a9b1, .close_hover = 0xffda4453,
+	.close_press = 0xffb03745, .close_fg = 0xfffcfcfc, .desktop = 0xff1b2a38,
+	.accent = 0xff3daee9, .link = 0xff3daee9, .bar_bg = 0xff202326,
+	.bar_fg = 0xfffcfcfc, .bar_fg2 = 0xffa1a9b1, .bar_hover = 0x2c3daee9,
+	.bar_press = 0x503daee9, .bar_border = 0xff43474c, .indicator = 0xff6d757d,
+	.menu_bg = 0xff202326, .menu_border = 0xff4b5056, .menu_field = 0xff141618,
+	.menu_field_border = 0xff3a3e43, .menu_sel = 0x2a3daee9, .sel_bg = 0x4d3daee9,
+	.btn_bg = 0xff292c30, .btn_border = 0xff5a6067,
 };
 
 static char *trim(char *s) {
@@ -64,13 +64,14 @@ static void theme_kv(void *data, const char *k, const char *v) {
 		{"border_active", &t->border_active}, {"border_inactive", &t->border_inactive},
 		{"btn_hover", &t->btn_hover}, {"btn_press", &t->btn_press},
 		{"close_hover", &t->close_hover}, {"close_press", &t->close_press},
-		{"close_fg", &t->close_fg}, {"desktop", &t->desktop}, {"accent", &t->accent},
+		{"close_fg", &t->close_fg}, {"desktop", &t->desktop}, {"accent", &t->accent}, {"link", &t->link},
 		{"bar_bg", &t->bar_bg}, {"bar_fg", &t->bar_fg}, {"bar_fg2", &t->bar_fg2},
 		{"bar_hover", &t->bar_hover}, {"bar_press", &t->bar_press},
 		{"bar_border", &t->bar_border}, {"indicator", &t->indicator},
 		{"menu_bg", &t->menu_bg}, {"menu_border", &t->menu_border},
 		{"menu_field", &t->menu_field}, {"menu_field_border", &t->menu_field_border},
-		{"menu_sel", &t->menu_sel},
+		{"menu_sel", &t->menu_sel}, {"sel_bg", &t->sel_bg},
+		{"btn_bg", &t->btn_bg}, {"btn_border", &t->btn_border},
 	};
 	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
 		if (strcmp(k, map[i].k) == 0) {
@@ -115,7 +116,10 @@ bool themefile_load_name(struct xde_theme *out, const char *datadir, const char 
 
 void themefile_load(struct xde_theme *out, const char *conf, const char *datadir) {
 	char name[64];
-	themefile_conf_get(conf, "theme", name, sizeof(name), "win11-light");
+	themefile_conf_get(conf, "theme", name, sizeof(name), "dark");
+	/* names up to 0.7.1 */
+	if (!strcmp(name, "win11-light")) snprintf(name, sizeof(name), "white");
+	if (!strcmp(name, "win11-dark")) snprintf(name, sizeof(name), "dark");
 	for (char *p = name; *p; p++) {
 		if (*p == '/') *p = '_'; /* names only, no paths */
 	}

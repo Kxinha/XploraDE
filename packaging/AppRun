@@ -18,7 +18,7 @@ export XDE_AUTH="$HERE/usr/lib/xde-auth"
 case "$1" in
 --install-session)
 	tmp=$(mktemp) || exit 1
-	printf '[Desktop Entry]\nType=Application\nName=Xplora DE (AppImage)\nComment=Lightweight Windows 11 style desktop\nExec="%s" --session\nDesktopNames=XploraDE\n' \
+	printf '[Desktop Entry]\nType=Application\nName=Xplora DE (AppImage)\nComment=Lightweight pure Wayland desktop\nExec="%s" --session\nDesktopNames=XploraDE\n' \
 		"$SELF" > "$tmp"
 	chmod 644 "$tmp"
 	pkexec install -Dm644 "$tmp" "$SESSION_FILE" && echo "Added: log out and pick \"Xplora DE (AppImage)\" on the login screen." \

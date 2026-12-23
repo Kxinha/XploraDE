@@ -12,8 +12,8 @@
 Name:           xplora-de
 Version:        @VERSION@
 Release:        1
-Summary:        Lightweight Wayland desktop in the style of Windows 11
-License:        MIT AND OFL-1.1
+Summary:        Lightweight pure Wayland desktop with the look of KDE Breeze
+License:        MIT
 URL:            https://github.com/Kxinha/XploraDE
 Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-stage.tar
@@ -21,9 +21,12 @@ ExclusiveArch:  x86_64
 Requires:       xkeyboard-config
 Requires:       (dbus or dbus-1)
 Requires:       fontconfig
+# nothing is bundled: without any font the desktop has no text
+Requires:       (google-noto-sans-fonts or font(:lang=en))
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xwayland
 Recommends:     papirus-icon-theme
+Recommends:     google-noto-sans-fonts
 Recommends:     xdg-desktop-portal
 Recommends:     foot
 Recommends:     polkit
@@ -33,8 +36,8 @@ Suggests:       NetworkManager
 Suggests:       bluez
 
 %description
-Xplora DE is a small Wayland desktop written in C on wlroots that looks and
-works like Windows 11: taskbar, Start menu, snap layouts, Alt+Tab, quick
+Xplora DE is a small Wayland desktop written in C on wlroots with the look
+of KDE Breeze: taskbar, application menu, snap layouts, Alt+Tab, quick
 settings, notifications, clipboard history and a lock screen, in about 18 MB.
 It is a new session on the login screen; the desktop you use today stays as it is.
 
@@ -55,7 +58,7 @@ if id greeter >/dev/null 2>&1; then chown greeter:greeter /var/cache/xde-greeter
 
 %preun
 if [ "$1" = 0 ]; then
-  rm -f /var/cache/xde-greeter/state /var/lib/xplora-de/users/*.face /var/lib/xplora-de/users/*.lock
+  rm -f /var/cache/xde-greeter/state /var/lib/xplora-de/users/*.face /var/lib/xplora-de/users/*.lock /var/lib/xplora-de/users/*.theme
 fi
 :
 

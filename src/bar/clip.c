@@ -488,8 +488,7 @@ static void cdraw(void) {
 	if (!x) return;
 	const struct xde_theme *t = &b.theme;
 	memset(x->px, 0, x->size);
-	paint_rrect(&cv, 0, 0, CW, c.h, 8, t->menu_border);
-	paint_rrect(&cv, 1, 1, CW - 2, c.h - 2, 7, t->menu_bg);
+	look_panel(&cv, 0, 0, CW, c.h, t);
 	int asc = b.font ? b.font->ascent : 10;
 	if (!c.enabled || !c.n) {
 		paint_text(&cv, b.font_big, "Clipboard", 16, 32, CW, t->bar_fg);
@@ -503,14 +502,15 @@ static void cdraw(void) {
 		if (ry + rh < HEAD || ry > c.h) continue;
 		struct item *it = &c.it[i];
 		/* rows scroll under the header: draw into the area below it only */
-		uint32_t bg = (c.hover == i || c.hover == HIT_DEL + i || c.hover == HIT_PIN + i || c.sel == i) ? t->menu_sel : t->menu_field;
+		bool hot = c.hover == i || c.hover == HIT_DEL + i || c.hover == HIT_PIN + i || c.sel == i;
 		int top = ry < HEAD ? HEAD : ry, bot = ry + rh > c.h - 4 ? c.h - 4 : ry + rh;
 		if (bot <= top) continue;
 		body.px = cv.px + paint_at(&cv, top) * paint_pw(&cv);
 		body.h = bot - top;
 		body.ph = paint_at(&cv, bot) - paint_at(&cv, top);
 		int oy = ry - top;
-		paint_rrect(&body, 8, oy, CW - 16, rh, 6, bg);
+		look_field(&body, 8, oy, CW - 16, rh, t, false);
+		if (hot) look_sel(&body, 8, oy, CW - 16, rh, t);
 		if (it->image) {
 			int ix = (CW - it->tw) / 2, iy = oy + (rh - it->th) / 2;
 			paint_image(&body, ix, iy, it->tw, it->th, it->thumb, it->tw, it->th);
@@ -530,7 +530,6 @@ static void cdraw(void) {
 				paint_text(&body, b.font, l2, 20, oy + 42 + asc / 2, CW - 16, t->bar_fg2);
 			}
 		}
-		bool hot = c.hover == i || c.hover == HIT_DEL + i || c.hover == HIT_PIN + i || c.sel == i;
 		if (hot || it->pinned) {
 			uint32_t fg = it->pinned ? t->accent : t->bar_fg2;
 			if (c.hover == HIT_PIN + i) paint_rrect(&body, CW - 76, oy + 6, 28, 28, 4, t->bar_hover);
@@ -544,9 +543,9 @@ static void cdraw(void) {
 	}
 	/* header on top of anything scrolled under it */
 	paint_fill(&cv, 1, 8, CW - 2, HEAD - 8, premul(t->menu_bg, 1));
-	paint_rrect(&cv, 1, 1, CW - 2, 14, 7, t->menu_bg);
+	paint_fill(&cv, 4, 1, CW - 8, 8, premul(t->menu_bg, 1));
 	paint_text(&cv, b.font_big, "Clipboard", 16, 32, CW, t->bar_fg);
-	if (c.hover == HIT_CLEAR) paint_rrect(&cv, CW - 104, 12, 92, 28, 4, t->bar_hover);
+	look_button(&cv, CW - 104, 12, 92, 28, t, c.hover == HIT_CLEAR, false);
 	paint_text(&cv, b.font, "Clear all", CW - 104 + (92 - paint_text_width(b.font, "Clear all")) / 2, 26 + asc / 2,
 		CW, t->bar_fg);
 commit:
@@ -609,7 +608,7 @@ void clip_toggle(void) {
 	static const uint32_t edge[] = { ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP,
 		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT };
 	zwlr_layer_surface_v1_set_anchor(c.ls, edge[bar_pos]);
-	bar_margin(c.ls, 12, 12, 12, 12);
+	bar_margin(c.ls, 6, 6, 6, 6);
 	zwlr_layer_surface_v1_set_keyboard_interactivity(c.ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
 	wl_surface_commit(c.surf);
 }
@@ -620,7 +619,7 @@ void clip_motion(double x, double y) {
 	if (h != c.hover) { c.hover = h; cdraw(); }
 }
 void clip_leave(void) { if (c.hover != -1) { c.hover = -1; cdraw(); } }
-/* Clear all: pinned items stay, like Windows */
+/* Clear all: pinned items stay */
 void clip_clear(void) {
 	for (int i = c.n - 1; i >= 0; i--) if (!c.it[i].pinned) remove_at(i);
 	save();

@@ -56,20 +56,21 @@ dump | grep layer; geom | grep -E "^(barsurf|taskbar)"
 check "auto hide shrinks the bar to a strip" '[ "$H" = 2 ] && geom | grep -q $'"'"'^barsurf\t.*\t2\t1$'"'"''
 ctl cursor 640 719; sleep 0.4
 read X Y W H <<<"$(lay xde-bar)"
-check "touching the edge brings it back" '[ "$H" = 48 ]'
+check "touching the edge brings it back" '[ "$H" = 44 ]'
 ctl cursor 640 300; sleep 1.2
 read X Y W H <<<"$(lay xde-bar)"
 check "leaving hides it again" '[ "$H" = 2 ]'
-echo start > $XDG_RUNTIME_DIR/xde-bar.ctl; sleep 0.5
+BP=$(pgrep -x xde-bar); echo start > $XDG_RUNTIME_DIR/xde-bar.ctl; sleep 0.5
 read X Y W H <<<"$(lay xde-bar)"
-check "Start key reveals the bar" '[ "$H" = 48 ]'
+check "Start key reveals the bar" '[ "$H" = 44 ]'
+check "and it is still the same bar" '[ "$BP" = "$(pgrep -x xde-bar)" ]'
 echo start > $XDG_RUNTIME_DIR/xde-bar.ctl; sleep 0.3
 sed -i '/^autohide/d' $B; echo "autohide = 0" >> $B; sleep 0.6
 ctl cursor 640 300; sleep 0.3
-grim -g '0,672 1280x48' /tmp/solid.png
+grim -g '0,676 1280x44' /tmp/solid.png
 P1=$(python3 /proj/tests/tools/px.py /tmp/solid.png 20 30)
 echo "transparent = 1" >> $B; echo "opacity = 40" >> $B; sleep 0.6
-grim -g '0,672 1280x48' /tmp/glass.png
+grim -g '0,676 1280x44' /tmp/glass.png
 P2=$(python3 /proj/tests/tools/px.py /tmp/glass.png 20 30)
 echo "solid=$P1 glass=$P2"
 check "transparent bar lets the background through" '[ "$P1" != "$P2" ] && geom | grep -q $'"'"'^taskbar\t0\t1\t40\t'"'"''

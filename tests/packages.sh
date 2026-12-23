@@ -84,6 +84,7 @@ check "no xplora-de library in the system library path" "! ldconfig -p | grep -q
 check "no wlroots added to the system library path" "[ \"$FAM\" = arch ] || ! ldconfig -p | grep -q libwlroots"
 miss=$(for f in /usr/bin/xde* /usr/lib/xde-* /usr/lib/xplora-de/lib/*; do [ -f "$f" ] && ldd "$f" 2>/dev/null | grep 'not found'; done | sort -u)
 check "every program finds all its libraries ${miss:+[$miss]}" "[ -z \"\$miss\" ]"
+check "a font came along, so there is text ($(fc-match -f %{family} sans-serif))" "fc-list | grep -q ."
 check "lock screen PAM file installed" "[ -f /etc/pam.d/xde-lock ]"
 check "/var/lib/xplora-de/users is 1777" "[ \"\$(stat -c %a /var/lib/xplora-de/users)\" = 1777 ]"
 # ---- 3. session headless, as a normal user

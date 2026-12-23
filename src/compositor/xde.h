@@ -50,9 +50,9 @@
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 
-#define XDE_TITLE_H 32
-#define XDE_BTN_W 46
-#define XDE_RADIUS 8
+#define XDE_TITLE_H 30
+#define XDE_BTN_W 28
+#define XDE_RADIUS 5
 #define XDE_EDGE 6
 #define XDE_MAXWS 9
 
@@ -135,7 +135,7 @@ struct xde_server {
 	struct wlr_layer_shell_v1 *layer_shell;
 	struct wl_listener new_layer_surface;
 	struct wlr_surface *layer_excl; /* password window: keeps the keyboard whatever is clicked */
-	struct wlr_surface *layer_kb; /* layer surface holding keyboard focus (Start menu) */
+	struct wlr_surface *layer_kb; /* layer surface holding keyboard focus (menu) */
 	struct wlr_surface *desktop_kb; /* desktop (bottom layer) clicked last: keyboard goes back here */
 	struct wlr_virtual_keyboard_manager_v1 *vkbd_mgr;
 	struct wl_listener new_vkbd;
@@ -160,7 +160,7 @@ struct xde_server {
 	struct xde_toplevel *last_title_win;
 	char ctl_buf[4096];
 	size_t ctl_len;
-	/* Windows style shortcuts */
+	/* desktop shortcuts */
 	bool super_tap;              /* Super pressed alone so far: release opens Start */
 	bool switching;              /* Alt+Tab switcher on screen */
 	int sw_sel, sw_n;
@@ -277,6 +277,7 @@ struct xde_toplevel {
 	int title_w;              /* width the title bar was drawn at */
 	bool title_active;        /* focus state it was drawn with */
 	char *title_text;         /* title it was drawn with */
+	uint32_t *icon;           /* 16 x 16, left of the title (deco.c) */
 	int drawn_hover, drawn_press;
 	bool drawn_max;
 	int drawn_snap;
@@ -285,7 +286,7 @@ struct xde_toplevel {
 	int snap;                 /* 0 free, 1 left half, 2 right half, 3..6 quarters TL TR BL BR,
 	                             10 top half, 11 bottom half (portrait screens) */
 	bool user_moved;          /* the user dragged it: keep fullscreen on that screen */
-	bool desk_hidden;         /* minimized by Win+D */
+	bool desk_hidden;         /* minimized by Super+D */
 	struct wlr_foreign_toplevel_handle_v1 *ftl;
 	struct wl_listener ftl_activate, ftl_minimize, ftl_maximize, ftl_close;
 	struct wl_listener map;

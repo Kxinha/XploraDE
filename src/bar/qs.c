@@ -1,5 +1,5 @@
 /* Quick settings flyout (volume slider + output picker), volume OSD and the
- * speaker glyph used by the taskbar. Win11 look, pixman only. */
+ * speaker glyph used by the taskbar. pixman only. */
 #define _GNU_SOURCE
 #include <math.h>
 #include <poll.h>
@@ -98,7 +98,7 @@ void draw_speaker(struct canvas *c, float x, float y, float s, float vol, bool m
 	}
 }
 
-/* Wi-Fi: 3 arcs + dot from the bottom center, unlit arcs dimmed (Win11 style) */
+/* Wi-Fi: 3 arcs + dot from the bottom center, unlit arcs dimmed */
 static void draw_wifi(struct canvas *c, float cx, float by, int strength, bool off, uint32_t color) {
 	int lit = strength > 66 ? 3 : strength > 33 ? 2 : strength > 0 ? 1 : 0;
 	uint32_t dim = (color & 0x00ffffff) | 0x50000000;
@@ -140,24 +140,14 @@ void draw_net_glyph(struct canvas *c, float x, float y, uint32_t color) {
 }
 
 static void draw_switch(struct canvas *c, int x, int y, bool on, bool hover) {
-	const struct xde_theme *t = &b.theme;
-	if (on) {
-		paint_rrect(c, x, y, 40, 20, 10, t->accent);
-		paint_rrect(c, x + 24, y + 4, 12, 12, 6, 0xffffffff);
-	} else {
-		paint_rrect(c, x, y, 40, 20, 10, t->bar_fg2);
-		/* menu_sel is translucent: lay it over the panel color, not the ring */
-		paint_rrect(c, x + 1, y + 1, 38, 18, 9, t->menu_bg);
-		if (hover) paint_rrect(c, x + 1, y + 1, 38, 18, 9, t->menu_sel);
-		paint_rrect(c, x + 5, y + 5, 10, 10, 5, t->bar_fg);
-	}
+	look_switch(c, x, y, &b.theme, on, hover);
 }
 
 static int nshown(void) {
 	if (!net_wifi_enabled()) return 0;
 	return net_naps() < NROWS ? net_naps() : NROWS;
 }
-/* network part of the flyout, on top (Win11 puts Wi-Fi/VPN above volume) */
+/* network part of the flyout, on top */
 /* end of the Wi-Fi list: rows start 16 px under the header */
 /* row for the wired connection, under the header */
 static int wired_h(void) { return net_kind() == NET_WIRED ? ROW + 4 : 0; }
@@ -207,7 +197,7 @@ static void draw_net(struct canvas *c) {
 	}
 	if (wired_h()) {
 		int ry = 56, cy = ry + ROW / 2;
-		if (q.hover == 150) paint_rrect(c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
+		if (q.hover == 150) look_hover(c, 8, ry + 2, QW - 16, ROW - 4, t);
 		draw_wired(c, QPAD, cy - 8, t->bar_fg);
 		const char *nm = net_name()[0] ? net_name() : "Ethernet";
 		paint_text(c, b.font, nm, QPAD + 30, cy - 3, QW - QPAD - 10, t->bar_fg);
@@ -219,9 +209,9 @@ static void draw_net(struct canvas *c) {
 	}
 	{
 		int ly = net_h() - 8 - LINK_H;
-		if (q.hover == 151) paint_rrect(c, 8, ly, QW - 16, LINK_H - 4, 4, t->menu_sel);
+		if (q.hover == 151) look_hover(c, 8, ly, QW - 16, LINK_H - 4, t);
 		const char *ls = "Network settings";
-		paint_text(c, b.font, ls, QPAD, ly + (LINK_H - 4) / 2 + asc / 2 - 1, QW, t->accent);
+		paint_text(c, b.font, ls, QPAD, ly + (LINK_H - 4) / 2 + asc / 2 - 1, QW, t->link);
 		float ax = QW - QPAD - 4, ay = ly + (LINK_H - 4) / 2.0f;
 		paint_line(c, ax - 3, ay - 4, ax + 1, ay, 1.3f, t->bar_fg2);
 		paint_line(c, ax + 1, ay, ax - 3, ay + 4, 1.3f, t->bar_fg2);
@@ -229,7 +219,8 @@ static void draw_net(struct canvas *c) {
 	for (int i = 0; i < nshown(); i++) {
 		const struct net_ap *a = net_ap(i);
 		int ry = ap_y(i), cy = ry + ROW / 2;
-		if (q.hover == 200 + i || q.pw_ap == i) paint_rrect(c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
+		if (q.pw_ap == i) look_sel(c, 8, ry + 2, QW - 16, ROW - 4, t);
+		else if (q.hover == 200 + i) look_hover(c, 8, ry + 2, QW - 16, ROW - 4, t);
 		draw_wifi(c, QPAD + 8, cy + 7, a->strength, false, t->bar_fg);
 		int tx = QPAD + 30;
 		tx += paint_text(c, b.font, a->ssid, tx, cy + asc / 2 - 1, QW - QPAD - 90, t->bar_fg);
@@ -248,8 +239,7 @@ static void draw_net(struct canvas *c) {
 		}
 		if (i == q.pw_ap) {
 			int py = ry + ROW + 6, fw = QW - 2 * QPAD - 96;
-			paint_rrect(c, QPAD, py, fw, 32, 4, t->accent);
-			paint_rrect(c, QPAD + 1, py + 1, fw - 2, 30, 3, t->menu_field);
+			look_field(c, QPAD, py, fw, 32, t, true);
 			char dots[3 * 64 + 1] = "";
 			size_t nch = 0;
 			for (const char *p = q.pw; *p; p++) if (((unsigned char)*p & 0xc0) != 0x80) nch++;
@@ -259,10 +249,9 @@ static void draw_net(struct canvas *c) {
 				nch ? t->bar_fg : t->bar_fg2);
 			paint_fill(c, QPAD + 10 + (nch ? ex : 0) + 1, py + 8, 1, 16, premul(t->bar_fg, 1));
 			int bx = QW - QPAD - 88;
-			paint_rrect(c, bx, py, 88, 32, 4, q.hover == 300 ? t->bar_hover : t->accent);
-			if (q.hover == 300) paint_rrect(c, bx, py, 88, 32, 4, t->accent);
+			look_button(c, bx, py, 88, 32, t, q.hover == 300, true);
 			int lw = paint_text_width(b.font, "Connect");
-			paint_text(c, b.font, "Connect", bx + (88 - lw) / 2, py + 16 + asc / 2 - 1, QW, 0xffffffff);
+			paint_text(c, b.font, "Connect", bx + (88 - lw) / 2, py + 16 + asc / 2 - 1, QW, t->bar_fg);
 		}
 	}
 	if (net_nvpn()) {
@@ -271,7 +260,7 @@ static void draw_net(struct canvas *c) {
 		for (int i = 0; i < net_nvpn(); i++) {
 			const struct net_vpn *v = net_vpn(i);
 			int ry = vpn_y0() + i * ROW, cy = ry + ROW / 2;
-			if (q.hover == 400 + i) paint_rrect(c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
+			if (q.hover == 400 + i) look_hover(c, 8, ry + 2, QW - 16, ROW - 4, t);
 			/* shield */
 			float sx = QPAD + 2, sy = cy - 7;
 			paint_line(c, sx, sy + 2, sx + 6, sy, 1.2f, t->bar_fg);
@@ -344,15 +333,9 @@ static int bthit(double x, double y) {
 static void draw_btn(struct canvas *c, int x, int y, const char *label, bool primary, bool hover) {
 	const struct xde_theme *t = &b.theme;
 	int asc = b.font ? b.font->ascent : 10;
-	if (primary) paint_rrect(c, x, y, BTN_W, 32, 4, hover ? t->bar_hover : t->accent);
-	if (primary && hover) paint_rrect(c, x, y, BTN_W, 32, 4, t->accent);
-	if (!primary) {
-		paint_rrect(c, x, y, BTN_W, 32, 4, t->menu_field_border);
-		paint_rrect(c, x + 1, y + 1, BTN_W - 2, 30, 3, hover ? t->menu_sel : t->menu_field);
-	}
+	look_button(c, x, y, BTN_W, 32, t, hover, primary);
 	int lw = paint_text_width(b.font, label);
-	paint_text(c, b.font, label, x + (BTN_W - lw) / 2, y + 16 + asc / 2 - 1, x + BTN_W,
-		primary ? 0xffffffff : t->bar_fg);
+	paint_text(c, b.font, label, x + (BTN_W - lw) / 2, y + 16 + asc / 2 - 1, x + BTN_W, t->bar_fg);
 }
 
 static void draw_bt(struct canvas *c, int oy) {
@@ -367,7 +350,8 @@ static void draw_bt(struct canvas *c, int oy) {
 	for (int i = 0; i < bt_shown(); i++) {
 		const struct bt_dev *d = bt_dev(i);
 		int ry = oy + dev_y(i), cy = ry + ROW / 2;
-		if (q.hover == 700 + i || (req_row() == i)) paint_rrect(c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
+		if (req_row() == i) look_sel(c, 8, ry + 2, QW - 16, ROW - 4, t);
+		else if (q.hover == 700 + i) look_hover(c, 8, ry + 2, QW - 16, ROW - 4, t);
 		draw_bt_rune(c, QPAD + 3, cy - 8, d->connected ? t->accent : t->bar_fg);
 		const char *st = d->busy ? (d->connected ? "Disconnecting..." : d->paired ? "Connecting..." : "Pairing...") :
 			d->failed ? "Couldn't connect" : d->connected ? "Connected" : d->paired ? "Paired" : "";
@@ -392,8 +376,7 @@ static void draw_bt(struct canvas *c, int oy) {
 			paint_text(c, b.font_big, code, QPAD, ry + 16 + (b.font_big ? b.font_big->ascent : 12) / 2 - 1,
 				QPAD + fw + BTN_W, t->bar_fg);
 		} else if (req_typed()) {
-			paint_rrect(c, QPAD, ry, fw, 32, 4, t->accent);
-			paint_rrect(c, QPAD + 1, ry + 1, fw - 2, 30, 3, t->menu_field);
+			look_field(c, QPAD, ry, fw, 32, t, true);
 			int ex = paint_text(c, b.font, q.bt_entry, QPAD + 10, ry + 16 + asc / 2 - 1, QPAD + fw - 8, t->bar_fg);
 			paint_fill(c, QPAD + 10 + ex + 1, ry + 8, 1, 16, premul(t->bar_fg, 1));
 		}
@@ -463,13 +446,7 @@ static const struct wl_callback_listener qframe_listener = { .done = qframe_done
 static void qslider(struct canvas *c, int sy, float vol, bool muted, bool hot, bool pct) {
 	const struct xde_theme *t = &b.theme;
 	int x0 = slider_x0(), x1 = slider_x1();
-	paint_rrect(c, x0, sy - 2, x1 - x0, 4, 2, t->menu_field_border);
-	int tx = x0 + (int)((x1 - x0) * vol + 0.5f);
-	paint_rrect(c, x0, sy - 2, tx - x0, 4, 2, muted ? t->bar_fg2 : t->accent);
-	paint_rrect(c, tx - 10, sy - 10, 20, 20, 10, t->menu_field_border);
-	paint_rrect(c, tx - 9, sy - 9, 18, 18, 9, t->menu_field);
-	float inner = hot ? 7 : 5;
-	paint_rrect(c, tx - inner, sy - inner, 2 * inner, 2 * inner, inner, muted ? t->bar_fg2 : t->accent);
+	look_slider(c, x0, x1, sy, t, vol, muted, hot);
 	char v[8];
 	snprintf(v, sizeof(v), "%d", (int)(vol * 100 + 0.5f));
 	struct fcft_font *f = pct ? b.font_big : b.font;
@@ -496,23 +473,22 @@ static void qdraw(void) {
 	if (!x) { q.dirty = true; return; }
 	const struct xde_theme *t = &b.theme;
 	memset(x->px, 0, x->size);
-	paint_rrect(&c, 0, 0, QW, q.h, 8, t->menu_border);
-	paint_rrect(&c, 1, 1, QW - 2, q.h - 2, 7, t->menu_bg);
+	look_panel(&c, 0, 0, QW, q.h, t);
 	int asc = b.font ? b.font->ascent : 10;
 	if (net_h()) draw_net(&c);
 	if (bt_h()) draw_bt(&c, net_h());
 	if (!audio_ok() || (q.part && q.part != HIT_SOUND)) goto commit;
 	float vol = audio_volume();
 	bool muted = audio_muted();
-	/* mute button + slider + percent (Win11 quick settings volume row) */
+	/* mute button + slider + percent */
 	int sy = SLIDER_Y + 20;
-	if (q.hover == -2) paint_rrect(&c, QPAD - 4, SLIDER_Y + 4, 36, 32, 4, t->menu_sel);
+	if (q.hover == -2) look_hover(&c, QPAD - 4, SLIDER_Y + 4, 36, 32, t);
 	draw_speaker(&c, QPAD + 4, sy - 8, 16, vol, muted, t->bar_fg);
 	qslider(&c, sy, vol, muted, q.hover == -3 || (q.dragging && q.drag == -3), true);
 	if (mic_h()) {
 		int d = audio_default_of(AK_SOURCE), my = sy + 40;
 		bool mm = audio_mute_of(AK_SOURCE, d);
-		if (q.hover == -4) paint_rrect(&c, QPAD - 4, SLIDER_Y + 44, 36, 32, 4, t->menu_sel);
+		if (q.hover == -4) look_hover(&c, QPAD - 4, SLIDER_Y + 44, 36, 32, t);
 		draw_mic(&c, QPAD + 4, my - 8, mm ? t->bar_fg2 : t->bar_fg, mm);
 		qslider(&c, my, audio_vol_of(AK_SOURCE, d), mm, q.hover == -5 || (q.dragging && q.drag == -5), true);
 	}
@@ -529,7 +505,7 @@ static void qdraw(void) {
 			const struct audio_sink *nd = audio_node(k, i);
 			if (k == 2) { /* app: icon (click = mute), slider, percent */
 				bool am = audio_mute_of(AK_STREAM, i);
-				if (q.hover == 1000 + i) paint_rrect(&c, QPAD - 4, ry + 4, 36, 32, 4, t->menu_sel);
+				if (q.hover == 1000 + i) look_hover(&c, QPAD - 4, ry + 4, 36, 32, t);
 				draw_app_icon(&c, QPAD + 2, ry + 8, 24, nd->icon && *nd->icon ? nd->icon : nd->name, nd->icon);
 				if (am) paint_line(&c, QPAD, ry + 8, QPAD + 28, ry + 32, 2, t->bar_fg);
 				qslider(&c, ry + ROW / 2 + 6, audio_vol_of(AK_STREAM, i), am,
@@ -540,15 +516,9 @@ static void qdraw(void) {
 				continue;
 			}
 			int hv = k == 0 ? i : 900 + i;
-			if (q.hover == hv) paint_rrect(&c, 8, ry + 2, QW - 16, ROW - 4, 4, t->menu_sel);
+			if (q.hover == hv) look_hover(&c, 8, ry + 2, QW - 16, ROW - 4, t);
 			float rcx = QPAD + 8, rcy = ry + ROW / 2.0f;
-			if (i == def) {
-				paint_rrect(&c, rcx - 8, rcy - 8, 16, 16, 8, t->accent);
-				paint_rrect(&c, rcx - 3.5f, rcy - 3.5f, 7, 7, 3.5f, t->menu_field);
-			} else {
-				paint_rrect(&c, rcx - 8, rcy - 8, 16, 16, 8, t->bar_fg2);
-				paint_rrect(&c, rcx - 7, rcy - 7, 14, 14, 7, t->menu_bg);
-			}
+			look_radio(&c, rcx, rcy, t, i == def);
 			paint_text(&c, b.font, nd->desc, QPAD + 28, ry + ROW / 2 + asc / 2 - 1, QW - QPAD, t->bar_fg);
 		}
 	}
@@ -677,7 +647,7 @@ void qs_button(bool pressed) {
 			if (a && a->active) net_disconnect(i);
 			else if (q.pw_ap == i) { q.pw_ap = -1; qs_resize(); }
 			else if (!net_connect(i, NULL)) {
-				/* secured and never used: ask for the key inline, like Win11 */
+				/* secured and never used: ask for the key inline */
 				q.pw_ap = i;
 				memset(q.pw, 0, sizeof(q.pw));
 				qs_resize();
@@ -761,8 +731,7 @@ static void odraw(void) {
 	if (!x) { q.odirty = true; return; }
 	const struct xde_theme *t = &b.theme;
 	memset(x->px, 0, x->size);
-	paint_rrect(&c, 0, 0, OSD_W, OSD_H, OSD_H / 2.0f, t->menu_border);
-	paint_rrect(&c, 1, 1, OSD_W - 2, OSD_H - 2, OSD_H / 2.0f - 1, t->menu_bg);
+	look_panel(&c, 0, 0, OSD_W, OSD_H, t);
 	float vol = audio_volume();
 	bool muted = audio_muted();
 	float iy = OSD_H / 2.0f - 8;
@@ -785,8 +754,7 @@ static void odraw(void) {
 		if (muted) paint_line(&c, 19, iy + 1, 33, iy + 15, 1.6f, t->bar_fg);
 	} else draw_speaker(&c, 18, iy, 16, vol, muted, t->bar_fg);
 	int x0 = 48, x1 = OSD_W - 48, cy = OSD_H / 2;
-	paint_rrect(&c, x0, cy - 2, x1 - x0, 4, 2, t->menu_field_border);
-	if (!muted) paint_rrect(&c, x0, cy - 2, (int)((x1 - x0) * vol + 0.5f), 4, 2, t->accent);
+	look_groove(&c, x0, x1, cy, t, muted ? 0 : vol, muted);
 	char pct[8];
 	snprintf(pct, sizeof(pct), "%d", (int)(vol * 100 + 0.5f));
 	int pw = paint_text_width(b.font, pct);

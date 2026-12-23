@@ -1,5 +1,6 @@
-/* xde-settings: the Xplora DE Settings app, Windows 11 look, no toolkit.
- * A normal xdg toplevel (the compositor draws its Win11 frame) painted with
+/* xde-settings: the Xplora DE Settings app, no toolkit. Laid out like KDE's
+ * file manager and System Settings: places on the left, flat rows on the right.
+ * A normal xdg toplevel (the compositor draws its frame) painted with
  * pixman + fcft. Pages: Sistema > Tela (wlr-output-management), Bluetooth,
  * Rede (NetworkManager), Personalização (theme + wallpaper via xde.conf) and
  * Som (PipeWire). Reuses the bar's D-Bus/PipeWire modules; runs only while
@@ -34,6 +35,7 @@
 #include "../common/hidpi.h"
 #include "../common/themefile.h"
 #include "../common/image.h"
+#include "../common/look.h"
 #include "ui.h"
 #include "../bar/audio.h"
 #include "../bar/net.h"
@@ -45,15 +47,29 @@
 
 enum { P_DISPLAY, P_BT, P_NET, P_PERSO, P_SOUND, P_TASKBAR, P_KEYBOARD, P_MOUSE, P_CLIP, P_DEFAULTS, P_STARTUP, P_POWER, P_ACCOUNT, NPAGES };
 static const char *page_names[NPAGES] = {
-	"System", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar", "Keyboard",
-	"Mouse & touchpad", "Clipboard", "Default apps", "Startup apps", "Power & lock", "Accounts" };
-static const char *page_titles[NPAGES] = {
-	"Display", "Bluetooth & devices", "Network & internet", "Personalization", "Sound", "Taskbar", "Keyboard",
-	"Mouse & touchpad", "Clipboard", "Default apps", "Startup apps", "Power & lock", "Your info" };
+	"Display", "Bluetooth", "Network", "Appearance", "Sound", "Taskbar", "Keyboard",
+	"Mouse & touchpad", "Clipboard", "Default apps", "Startup apps", "Power & lock", "User account" };
+/* sidebar order; a NULL key starts a group */
+static const struct { int page; const char *group; } nav[] = {
+	{ -1, "Look" }, { P_PERSO, 0 }, { P_TASKBAR, 0 },
+	{ -1, "Hardware" }, { P_DISPLAY, 0 }, { P_SOUND, 0 }, { P_KEYBOARD, 0 }, { P_MOUSE, 0 }, { P_POWER, 0 },
+	{ -1, "Connections" }, { P_NET, 0 }, { P_BT, 0 },
+	{ -1, "Apps" }, { P_DEFAULTS, 0 }, { P_STARTUP, 0 }, { P_CLIP, 0 },
+	{ -1, "System" }, { P_ACCOUNT, 0 } };
+#define NNAV ((int)(sizeof(nav) / sizeof(nav[0])))
+/* what the search field finds besides the names */
+static const char *page_words[NPAGES] = {
+	"monitor screen resolution refresh rate hz scale rotate orientation arrange night light warm color",
+	"pair device headset wireless", "wifi wi-fi ethernet vpn hotspot ip dns internet cable",
+	"theme dark white void wallpaper background lock screen picture color", "volume output input microphone mixer speaker headphones",
+	"panel bar dock hide transparent pinned virtual desktops workspaces position alignment", "layout repeat shortcuts keys typing",
+	"pointer cursor speed acceleration scroll natural tap", "history copy paste", "browser email file manager terminal editor music video pdf",
+	"autostart login open", "screen off lock sleep suspend idle energy", "photo picture avatar name" };
 static const char *page_keys[NPAGES] = { "display", "bluetooth", "network", "personalization", "sound", "taskbar",
 	"keyboard", "mouse", "clipboard", "defaults", "startup", "power", "accounts" };
 
-#define NAV_W 288
+#define NAV_W 224
+#define HEAD_H 48       /* strip with the search field and the page title */
 #define MAXHIT 512
 #define MAXHEAD 8
 #define MAXMODE 48
@@ -69,7 +85,7 @@ enum {
 	H_HEAD = 400,        /* +i: pick monitor in the diagram */
 	H_MODE_PREV = 420, H_MODE_NEXT, H_SCALE = 430 /* +k */, H_ENABLE = 440, H_APPLY = 441, H_IDENTIFY = 442, H_ROTATE,
 	H_HZ_PREV, H_HZ_NEXT, H_MAIN,
-	H_TB_POS = 800 /* +k */, H_TB_ALIGN = 810 /* +k */, H_TB_SCREENS = 820 /* +k */, H_TB_STYLE = 830 /* +k */,
+	H_TB_POS = 800 /* +k */, H_TB_ALIGN = 810 /* +k */, H_TB_SCREENS = 820 /* +k */,
 	H_BT_SWITCH = 500, H_BT_DEV = 510,   /* +i */
 	H_WIFI_SWITCH = 600, H_AP = 610 /* +i */, H_VPN = 650 /* +i */, H_PW = 670, H_PW_GO = 671,
 	H_SLIDER = 700, H_MUTE = 701, H_SINK = 710, /* +i */
@@ -82,14 +98,14 @@ enum {
 	H_TB_HIDE = 840, H_TB_TRANS, H_TB_OP_M, H_TB_OP_P, H_TB_LOCK,
 	H_MIC_SLIDER = 1200, H_MIC_MUTE, H_SRC = 1210 /* +i */, H_APP_SL = 1250 /* +i */, H_APP_MUTE = 1300 /* +i */,
 	H_PIN_UP = 1100 /* +i */, H_PIN_DN = 1130 /* +i */, H_PIN_DEL = 1160 /* +i */,
-	H_FACE = 1400 /* +i */, H_FACE_BROWSE = 1420, H_FACE_DEL, H_USER_CARD,
+	H_FACE = 1400 /* +i */, H_FACE_BROWSE = 1420, H_FACE_DEL, 
 	H_LOCKW = 1431 /* +i, 1430 same as desktop */, H_LOCK_NONE = 1441, H_LOCK_BROWSE,
 	H_CL_HIST = 1450, H_CL_IMG, H_CL_PERSIST, H_CL_MAX_M, H_CL_MAX_P, H_CL_CLEAR,
 	H_HID_OPEN = 1480, H_HID_GO, H_HID_CANCEL, H_HOT = 1485, H_IP6 = 1490,
 	H_KN_AUTO = 1500 /* +i */, H_KN_IP = 1570 /* +i */, H_KN_FORGET = 1640 /* +i */, H_KN_CONN = 1710 /* +i */,
 };
 /* one line text fields (network IPv4 editor, shortcut editor) */
-enum { F_ADDR, F_PREFIX, F_GW, F_DNS, F_SC_KEYS, F_SC_CMD, F_HSSID, F_HPSK, F_HOT_SSID, F_HOT_PSK, NFIELDS };
+enum { F_ADDR, F_PREFIX, F_GW, F_DNS, F_SC_KEYS, F_SC_CMD, F_HSSID, F_HPSK, F_HOT_SSID, F_HOT_PSK, F_SEARCH, NFIELDS };
 
 struct buf { struct wl_buffer *wl; uint32_t *px; size_t size; int w, h; bool busy; };
 
@@ -230,57 +246,30 @@ static int hit_at(double x, double y) {
 				y >= S.hits[i].y && y < S.hits[i].y + S.hits[i].h) return S.hits[i].id;
 	return -1;
 }
-/* text on the accent color: white on dark accents, black on light ones (Win11 dark) */
-static uint32_t on_accent(void) {
-	uint32_t a = S.theme.accent;
-	float l = 0.2126f * ((a >> 16) & 0xff) + 0.7152f * ((a >> 8) & 0xff) + 0.0722f * (a & 0xff);
-	return l > 150 ? 0xff000000 : 0xffffffff;
-}
 static int asc(struct fcft_font *f) { return f ? f->ascent : 10; }
 static int text(struct canvas *c, struct fcft_font *f, const char *s, int x, int cy, int maxx, uint32_t col) {
 	/* cy = vertical center of the line */
 	return paint_text(c, f, s, x, cy + asc(f) / 2 - 1, maxx, col);
 }
+/* a group of rows: no box, just the line that ends it */
 static void card(struct canvas *c, int x, int y, int w, int h) {
-	paint_rrect(c, x, y, w, h, 6, S.theme.menu_field_border);
-	paint_rrect(c, x + 1, y + 1, w - 2, h - 2, 5, S.theme.menu_field);
+	paint_fill(c, x, y + h - 1, w, 1, premul(S.theme.menu_field_border, 1));
 }
 static void toggle(struct canvas *c, int x, int y, bool on, bool hover) {
-	const struct xde_theme *t = &S.theme;
-	if (on) {
-		paint_rrect(c, x, y, 40, 20, 10, t->accent);
-		paint_rrect(c, x + 24, y + 4, 12, 12, 6, on_accent());
-	} else {
-		paint_rrect(c, x, y, 40, 20, 10, t->bar_fg2);
-		paint_rrect(c, x + 1, y + 1, 38, 18, 9, t->menu_field);
-		if (hover) paint_rrect(c, x + 1, y + 1, 38, 18, 9, t->menu_sel);
-		paint_rrect(c, x + 5, y + 5, 10, 10, 5, t->bar_fg);
-	}
+	look_switch(c, x, y, &S.theme, on, hover);
 }
 static void button(struct canvas *c, int x, int y, int w, const char *label, bool primary, int id) {
-	const struct xde_theme *t = &S.theme;
-	bool hv = S.hover == id;
-	if (primary) {
-		paint_rrect(c, x, y, w, 32, 4, t->accent);
-		if (hv) paint_rrect(c, x, y, w, 32, 4, 0x20ffffff);
-	} else {
-		paint_rrect(c, x, y, w, 32, 4, t->menu_field_border);
-		paint_rrect(c, x + 1, y + 1, w - 2, 30, 3, t->menu_field);
-		if (hv) paint_rrect(c, x + 1, y + 1, w - 2, 30, 3, t->menu_sel);
+	look_button(c, x, y, w, 32, &S.theme, S.hover == id, primary);
+	hit(x, y, w, 32, id);
+	if (!strcmp(label, "^") || !strcmp(label, "v")) { /* move up, move down */
+		look_chevron(c, x + w / 2.0f, y + 16, 4, *label == '^' ? -1 : 1, 1.4f, S.theme.bar_fg);
+		return;
 	}
 	int lw = paint_text_width(S.font, label);
-	text(c, S.font, label, x + (w - lw) / 2, y + 16, x + w, primary ? on_accent() : t->bar_fg);
-	hit(x, y, w, 32, id);
+	text(c, S.font, label, x + (w - lw) / 2, y + 16, x + w, S.theme.bar_fg);
 }
 static void radio(struct canvas *c, float cx, float cy, bool on) {
-	const struct xde_theme *t = &S.theme;
-	if (on) {
-		paint_rrect(c, cx - 9, cy - 9, 18, 18, 9, t->accent);
-		paint_rrect(c, cx - 4, cy - 4, 8, 8, 4, 0xffffffff);
-	} else {
-		paint_rrect(c, cx - 9, cy - 9, 18, 18, 9, t->bar_fg2);
-		paint_rrect(c, cx - 8, cy - 8, 16, 16, 8, t->menu_field);
-	}
+	look_radio(c, cx, cy, &S.theme, on);
 }
 
 /* nav glyphs, 16x16 at x,y */
@@ -447,28 +436,36 @@ static void load_look(void) {
 	themefile_conf_get(S.conf, "lock_wallpaper", S.lockw, sizeof(S.lockw), "");
 }
 
+/* frame around a picture: the chosen one, or the one under the pointer */
+static void pick_frame(struct canvas *c, int x, int y, int w, int h, bool sel, bool hover) {
+	if (sel) paint_rrect(c, x - 3, y - 3, w + 6, h + 6, LOOK_R + 2, S.theme.accent);
+	else if (hover) paint_rrect(c, x - 2, y - 2, w + 4, h + 4, LOOK_R + 1, S.theme.bar_fg2);
+	if (sel || hover) paint_rrect(c, x - 1, y - 1, w + 2, h + 2, LOOK_R, S.theme.menu_field);
+}
 static void draw_theme_card(struct canvas *c, int x, int y, int i) {
-	const struct xde_theme *t = &S.themes[i], *me = &S.theme;
-	bool sel = !strcmp(S.theme.name, S.theme_names[i]);
+	const struct xde_theme *t = &S.themes[i];
+	static const char *labels[] = { "Dark", "White", "Void" };
 	int w = 180, h = 112;
-	if (sel) paint_rrect(c, x - 3, y - 3, w + 6, h + 6, 9, me->accent);
-	else if (S.hover == H_THEME + i) paint_rrect(c, x - 2, y - 2, w + 4, h + 4, 8, me->bar_fg2);
-	paint_rrect(c, x, y, w, h, 6, t->desktop);
-	/* a tiny window + taskbar painted with that theme's colors */
-	paint_rrect(c, x + 22, y + 14, 120, 66, 5, t->border_active);
-	paint_rrect(c, x + 23, y + 15, 118, 64, 4, t->menu_field);
-	paint_rrect(c, x + 23, y + 15, 118, 16, 4, t->title_active);
-	paint_fill(c, x + 23, y + 27, 118, 4, premul(t->title_active, 1));
-	paint_fill(c, x + 30, y + 38, 60, 5, premul(t->fg_active, 0.8f));
-	paint_fill(c, x + 30, y + 48, 90, 4, premul(t->fg_inactive, 0.7f));
-	paint_fill(c, x + 30, y + 57, 70, 4, premul(t->fg_inactive, 0.7f));
-	paint_rrect(c, x + 110, y + 64, 26, 10, 3, t->accent);
-	paint_rrect(c, x, y + h - 16, w, 16, 6, t->bar_bg);
-	paint_fill(c, x, y + h - 16, w, 8, premul(t->bar_bg, 1));
-	paint_rrect(c, x + w / 2 - 5, y + h - 12, 10, 8, 2, t->accent);
+	pick_frame(c, x, y, w, h, !strcmp(S.theme.name, S.theme_names[i]), S.hover == H_THEME + i);
+	paint_rrect(c, x, y, w, h, LOOK_R, t->border_inactive);
+	paint_rrect(c, x + 1, y + 1, w - 2, h - 2, LOOK_R - 1, t->desktop);
+	/* a tiny window (title, places, files) and a taskbar in that theme's colors */
+	paint_rrect(c, x + 24, y + 12, 132, 74, 4, t->border_active);
+	paint_rrect(c, x + 25, y + 13, 130, 72, 3, t->menu_field);
+	paint_rrect(c, x + 25, y + 13, 130, 13, 3, t->title_active);
+	paint_fill(c, x + 25, y + 20, 130, 6, premul(t->title_active, 1));
+	paint_fill(c, x + 72, y + 18, 36, 3, premul(t->fg_active, 0.8f));
+	for (int k = 0; k < 3; k++) paint_dot(c, x + 134 + k * 7, y + 19.5f, 1.8f, t->fg_active);
+	paint_fill(c, x + 25, y + 26, 38, 58, premul(t->menu_bg, 1));
+	look_sel(c, x + 27, y + 38, 34, 10, t);
+	for (int k = 0; k < 4; k++) paint_fill(c, x + 31, y + 32 + k * 11, 22, 2, premul(t->bar_fg2, 1));
+	for (int k = 0; k < 6; k++) paint_rrect(c, x + 73 + k % 3 * 27, y + 34 + k / 3 * 25, 18, 14, 2, k == 1 ? t->accent : t->btn_border);
+	paint_fill(c, x + 1, y + h - 15, w - 2, 1, premul(t->bar_border, 1));
+	paint_fill(c, x + 1, y + h - 14, w - 2, 13, premul(t->bar_bg, 1));
+	for (int k = 0; k < 3; k++) paint_rrect(c, x + 7 + k * 14, y + h - 11, 8, 8, 2, k ? t->bar_fg2 : t->accent);
+	paint_fill(c, x + 18, y + h - 15, 14, 2, premul(t->accent, 1));
 	hit(x, y, w, h, H_THEME + i);
-	const char *label = i == 0 ? "Windows light" : i == 1 ? "Windows dark" : "Dark";
-	text(c, S.font, label, x, y + h + 16, x + w, me->bar_fg);
+	text(c, S.font, labels[i], x, y + h + 16, x + w, S.theme.bar_fg);
 }
 
 static int page_lockpic(struct canvas *c, int x0, int y, int cw);
@@ -497,8 +494,7 @@ static int page_perso(struct canvas *c, int x0, int y, int cw) {
 		const struct thumb *th = none ? NULL : &S.thumbs[i - 1];
 		bool sel = none ? !S.wall[0] : !strcmp(S.wall, th->path);
 		int id = none ? H_WALL - 1 : H_WALL + i - 1;
-		if (sel) paint_rrect(c, tx - 3, ty - 3, TH_W + 6, TH_H + 6, 7, t->accent);
-		else if (S.hover == id) paint_rrect(c, tx - 2, ty - 2, TH_W + 4, TH_H + 4, 6, t->bar_fg2);
+		pick_frame(c, tx, ty, TH_W, TH_H, sel, S.hover == id);
 		if (none || !th->px) {
 			paint_rrect(c, tx, ty, TH_W, TH_H, 4, t->desktop);
 			const char *l = none ? "Solid color" : "?";
@@ -636,9 +632,7 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 		if (rw < 6) rw = 6;
 		if (rh < 6) rh = 6;
 		bool sel = i == S.sel_head;
-		if (sel) paint_rrect(c, rx - 2, ry - 2, rw + 4, rh + 4, 6, t->accent);
-		paint_rrect(c, rx, ry, rw, rh, 4, h->sel_enabled ? t->bar_fg2 : t->menu_field_border);
-		paint_rrect(c, rx + 1, ry + 1, rw - 2, rh - 2, 3, S.hover == H_HEAD + i ? t->menu_bg : t->desktop);
+		look_button(c, rx, ry, rw, rh, t, S.hover == H_HEAD + i, sel);
 		char num[8];
 		snprintf(num, sizeof(num), "%d", i + 1);
 		int nw = paint_text_width(S.font_title, num);
@@ -651,11 +645,10 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 		}
 		hit(rx, ry, rw, rh, H_HEAD + i);
 	}
-	/* Identify: big numbers on every monitor for 3 s, like Windows */
+	/* Identify: big numbers on every monitor for 3 s */
 	{
 		int bw = 96, bx = x0 + cw - bw - 12, by = y + dh - 40;
-		paint_rrect(c, bx, by, bw, 30, 4, t->menu_field_border);
-		paint_rrect(c, bx + 1, by + 1, bw - 2, 28, 3, S.hover == H_IDENTIFY ? t->menu_sel : t->menu_bg);
+		look_button(c, bx, by, bw, 30, t, S.hover == H_IDENTIFY, false);
 		int iw = paint_text_width(S.font, "Identify");
 		text(c, S.font, "Identify", bx + (bw - iw) / 2, by + 15, bx + bw, t->bar_fg);
 		hit(bx, by, bw, 30, H_IDENTIFY);
@@ -676,11 +669,9 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 		if (is_main) {
 			const char *l = "Main display";
 			int lw = paint_text_width(S.font, l);
-			paint_rrect(c, x0 + cw - lw - 52, y, lw + 52, 32, 16, t->menu_field_border);
-			paint_rrect(c, x0 + cw - lw - 51, y + 1, lw + 50, 30, 15, t->menu_field);
 			float cx = x0 + cw - lw - 34, cy = y + 16; /* check mark */
-			paint_line(c, cx - 5, cy, cx - 1.5f, cy + 4, 1.6f, t->accent);
-			paint_line(c, cx - 1.5f, cy + 4, cx + 5, cy - 4, 1.6f, t->accent);
+			paint_line(c, cx - 5, cy, cx - 1.5f, cy + 4, 1.6f, t->link);
+			paint_line(c, cx - 1.5f, cy + 4, cx + 5, cy - 4, 1.6f, t->link);
 			text(c, S.font, l, x0 + cw - lw - 20, y + 16, x0 + cw, t->bar_fg);
 		} else button(c, x0 + cw - 220, y, 220, "Make this my main display", false, H_MAIN);
 	}
@@ -722,17 +713,13 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 			{ x0 + cw - 20 - 150, 150, H_HZ_PREV, H_HZ_NEXT, hz } };
 		for (int k = 0; k < 2; k++) {
 			int bx = st[k].x, bw = st[k].w;
-			paint_rrect(c, bx, ry + 16, bw, 32, 4, t->menu_field_border);
-			paint_rrect(c, bx + 1, ry + 17, bw - 2, 30, 3, t->menu_bg);
+			look_button(c, bx, ry + 16, bw, 32, t, false, false);
 			int tw = paint_text_width(S.font, st[k].s);
 			text(c, S.font, st[k].s, bx + (bw - tw) / 2, ry + 32, bx + bw - 34, t->bar_fg);
 			for (int sd = 0; sd < 2; sd++) {
 				int ax = sd ? bx + bw - 34 : bx + 2, id = sd ? st[k].next : st[k].prev;
-				if (S.hover == id) paint_rrect(c, ax, ry + 18, 32, 28, 3, t->menu_sel);
-				float cx = ax + 16, cy = ry + 32;
-				float d = sd ? 3 : -3;
-				paint_line(c, cx - d, cy - 5, cx + d, cy, 1.4f, t->bar_fg);
-				paint_line(c, cx + d, cy, cx - d, cy + 5, 1.4f, t->bar_fg);
+				if (S.hover == id) look_hover(c, ax, ry + 18, 32, 28, t);
+				look_chevron(c, ax + 16, ry + 32, 5, sd ? 2 : -2, 1.4f, t->bar_fg);
 				hit(ax, ry + 16, 32, 32, id);
 			}
 		}
@@ -744,13 +731,11 @@ static int page_display(struct canvas *c, int x0, int y, int cw) {
 	for (int s = 0; s < 5; s++) {
 		bool on = fabs(h->sel_scale - scales[s]) < 0.01;
 		int bx = sx + s * 64;
-		paint_rrect(c, bx, ry + 16, 60, 32, 4, on ? t->accent : t->menu_field_border);
-		paint_rrect(c, bx + 1, ry + 17, 58, 30, 3, on ? t->accent : t->menu_field);
-		if (S.hover == H_SCALE + s && !on) paint_rrect(c, bx + 1, ry + 17, 58, 30, 3, t->menu_sel);
+		look_button(c, bx, ry + 16, 60, 32, t, S.hover == H_SCALE + s && !on, on);
 		char l[8];
 		snprintf(l, sizeof(l), "%d%%", (int)(scales[s] * 100 + 0.5));
 		int lw = paint_text_width(S.font, l);
-		text(c, S.font, l, bx + (60 - lw) / 2, ry + 32, bx + 60, on ? on_accent() : t->bar_fg);
+		text(c, S.font, l, bx + (60 - lw) / 2, ry + 32, bx + 60, t->bar_fg);
 		hit(bx, ry + 16, 60, 32, H_SCALE + s);
 	}
 	y += rh * 3 + 16;
@@ -898,7 +883,7 @@ static void display_apply(void) {
 
 static int list_row(struct canvas *c, int x0, int y, int cw, int id, bool first) {
 	if (!first) paint_fill(c, x0 + 1, y, cw - 2, 1, premul(S.theme.menu_field_border, 1));
-	if (S.hover == id) paint_rrect(c, x0 + 4, y + 3, cw - 8, 58, 4, S.theme.menu_sel);
+	if (S.hover == id) look_hover(c, x0 + 4, y + 3, cw - 8, 58, &S.theme);
 	hit(x0, y, cw, 64, id);
 	return y + 32;
 }
@@ -938,7 +923,7 @@ static int page_bt(struct canvas *c, int x0, int y, int cw) {
 		text(c, S.font_small, st, x0 + 52, cy + 10, x0 + cw - 180, t->bar_fg2);
 		const char *act = d->connected ? "Disconnect" : d->paired ? "Connect" : "Pair";
 		int aw = paint_text_width(S.font, act);
-		text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->accent);
+		text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->link);
 	}
 	return y + n * 64;
 }
@@ -960,8 +945,7 @@ static void wifi_glyph(struct canvas *c, float cx, float by, int strength, uint3
 static void field(struct canvas *c, int x, int y, int w, int f, const char *ph) {
 	const struct xde_theme *t = &S.theme;
 	bool on = S.field == f;
-	paint_rrect(c, x, y, w, 32, 4, on ? t->accent : t->menu_field_border);
-	paint_rrect(c, x + 1, y + 1, w - 2, on ? 29 : 30, 3, t->menu_field);
+	look_field(c, x, y, w, 32, t, on);
 	const char *v = S.fb[f];
 	char dots[3 * 64 + 1] = "";
 	if (f == F_HPSK && *v) { /* secret: one dot per character */
@@ -1060,7 +1044,7 @@ static int page_wired(struct canvas *c, int x0, int y, int cw) {
 			text(c, S.font_small, e->active[0] ? "Connected" : "Not connected", x0 + 20, cy + 10, x0 + cw - 160, t->bar_fg2);
 			const char *act = e->active[0] ? "Disconnect" : "Connect";
 			int aw = paint_text_width(S.font, act);
-			text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->accent);
+			text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->link);
 		}
 		y += n * 64 + 24;
 	}
@@ -1111,12 +1095,11 @@ static int page_net(struct canvas *c, int x0, int y, int cw) {
 			text(c, S.font_small, sub, x0 + 52, cy + 10, x0 + cw - 160, t->bar_fg2);
 			const char *act = a->active ? "Disconnect" : "Connect";
 			int aw = paint_text_width(S.font, act);
-			text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->accent);
+			text(c, S.font, act, x0 + cw - 20 - aw, cy, x0 + cw, t->link);
 			ry += 64;
 			if (i == S.pw_ap) {
 				int fw = cw - 40 - 128;
-				paint_rrect(c, x0 + 20, ry + 4, fw, 32, 4, t->accent);
-				paint_rrect(c, x0 + 21, ry + 5, fw - 2, 30, 3, t->menu_field);
+				look_field(c, x0 + 20, ry + 4, fw, 32, t, true);
 				char dots[3 * 64 + 1] = "";
 				size_t k = 0;
 				for (const char *p = S.pw; *p && k < 64; p++)
@@ -1152,14 +1135,7 @@ static int slider_x0, slider_x1;
 static int drag_id = H_SLIDER; /* which slider the drag moves */
 /* slider track + thumb from slider_x0 to slider_x1 at height sy */
 static void vslider(struct canvas *c, int sy, float vol, bool muted, int id) {
-	const struct xde_theme *t = &S.theme;
-	paint_rrect(c, slider_x0, sy - 2, slider_x1 - slider_x0, 4, 2, t->menu_field_border);
-	int tx = slider_x0 + (int)((slider_x1 - slider_x0) * vol + 0.5f);
-	paint_rrect(c, slider_x0, sy - 2, tx - slider_x0, 4, 2, muted ? t->bar_fg2 : t->accent);
-	paint_rrect(c, tx - 10, sy - 10, 20, 20, 10, t->menu_field_border);
-	paint_rrect(c, tx - 9, sy - 9, 18, 18, 9, t->menu_field);
-	float in = (S.hover == id || (S.dragging && drag_id == id)) ? 7 : 5;
-	paint_rrect(c, tx - in, sy - in, 2 * in, 2 * in, in, muted ? t->bar_fg2 : t->accent);
+	look_slider(c, slider_x0, slider_x1, sy, &S.theme, vol, muted, S.hover == id || (S.dragging && drag_id == id));
 	hit(slider_x0 - 10, sy - 14, slider_x1 - slider_x0 + 20, 28, id);
 }
 /* Input + Volume mixer cards under Output */
@@ -1179,7 +1155,7 @@ static int sound_more(struct canvas *c, int x0, int y, int cw) {
 		vslider(c, sy, v, mm, H_MIC_SLIDER);
 		snprintf(pct, sizeof(pct), "%d", (int)(v * 100 + 0.5f));
 		text(c, S.font_semi, pct, x0 + cw - 60, sy, x0 + cw, t->bar_fg);
-		if (S.hover == H_MIC_MUTE) paint_rrect(c, x0 + 116, sy - 16, 32, 32, 4, t->menu_sel);
+		if (S.hover == H_MIC_MUTE) look_hover(c, x0 + 116, sy - 16, 32, 32, t);
 		uint32_t fg = mm ? t->bar_fg2 : t->bar_fg;
 		paint_rrect(c, x0 + 127, sy - 9, 8, 12, 4, fg);
 		paint_line(c, x0 + 124, sy - 1, x0 + 131, sy + 5, 1.2f, fg);
@@ -1210,11 +1186,11 @@ static int sound_more(struct canvas *c, int x0, int y, int cw) {
 		if (i) paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
 		bool am = audio_mute_of(AK_STREAM, i);
 		float v = audio_vol_of(AK_STREAM, i);
-		if (S.hover == H_APP_MUTE + i) paint_rrect(c, x0 + 12, sy - 18, 36, 36, 4, t->menu_sel);
+		if (S.hover == H_APP_MUTE + i) look_hover(c, x0 + 12, sy - 18, 36, 36, t);
 		/* letter tile: Settings links no icon theme code */
 		paint_rrect(c, x0 + 18, sy - 12, 24, 24, 5, t->accent);
 		char l[2] = { (char)toupper((unsigned char)nd->name[0]), 0 };
-		text(c, S.font_semi, l, x0 + 30 - paint_text_width(S.font_semi, l) / 2, sy, x0 + 42, on_accent());
+		text(c, S.font_semi, l, x0 + 30 - paint_text_width(S.font_semi, l) / 2, sy, x0 + 42, look_on_accent(&S.theme));
 		if (am) paint_line(c, x0 + 14, sy - 14, x0 + 46, sy + 14, 2, t->bar_fg);
 		hit(x0 + 12, sy - 18, 36, 36, H_APP_MUTE + i);
 		text(c, S.font, nd->name, x0 + 56, sy - 6, x0 + 156, t->bar_fg);
@@ -1241,19 +1217,12 @@ static int page_sound(struct canvas *c, int x0, int y, int cw) {
 	slider_x0 = x0 + 160;
 	slider_x1 = x0 + cw - 80;
 	int sy = y + 32;
-	paint_rrect(c, slider_x0, sy - 2, slider_x1 - slider_x0, 4, 2, t->menu_field_border);
-	int tx = slider_x0 + (int)((slider_x1 - slider_x0) * vol + 0.5f);
-	paint_rrect(c, slider_x0, sy - 2, tx - slider_x0, 4, 2, audio_muted() ? t->bar_fg2 : t->accent);
-	paint_rrect(c, tx - 10, sy - 10, 20, 20, 10, t->menu_field_border);
-	paint_rrect(c, tx - 9, sy - 9, 18, 18, 9, t->menu_field);
-	float in = (S.hover == H_SLIDER || S.dragging) ? 7 : 5;
-	paint_rrect(c, tx - in, sy - in, 2 * in, 2 * in, in, t->accent);
-	hit(slider_x0 - 10, sy - 14, slider_x1 - slider_x0 + 20, 28, H_SLIDER);
+	vslider(c, sy, vol, audio_muted(), H_SLIDER);
 	char pct[16];
 	snprintf(pct, sizeof(pct), "%d", (int)(vol * 100 + 0.5f));
 	text(c, S.font_semi, pct, x0 + cw - 60, sy, x0 + cw, t->bar_fg);
 	/* mute on the speaker glyph */
-	if (S.hover == H_MUTE) paint_rrect(c, x0 + 116, sy - 16, 32, 32, 4, t->menu_sel);
+	if (S.hover == H_MUTE) look_hover(c, x0 + 116, sy - 16, 32, 32, t);
 	glyph(c, P_SOUND, x0 + 124, sy - 8, audio_muted() ? t->bar_fg2 : t->bar_fg);
 	if (audio_muted()) paint_line(c, x0 + 122, sy - 9, x0 + 142, sy + 9, 1.4f, t->bar_fg);
 	hit(x0 + 116, sy - 16, 32, 32, H_MUTE);
@@ -1288,6 +1257,16 @@ void ui_sep(struct canvas *c, int x0, int y, int cw) { paint_fill(c, x0 + 1, y, 
 static void frame_done(void *d, struct wl_callback *cb, uint32_t t);
 static const struct wl_callback_listener frame_l = { .done = frame_done };
 
+/* pages whose name or words contain what was typed in the search field */
+static int nav_filter(int *out) {
+	int n = 0;
+	for (int k = 0; k < NNAV; k++) {
+		int p = nav[k].page;
+		if (p >= 0 && (strcasestr(page_names[p], S.fb[F_SEARCH]) || strcasestr(page_words[p], S.fb[F_SEARCH]))) out[n++] = p;
+	}
+	return n;
+}
+
 static void draw(void) {
 	if (!S.configured) return;
 	if (S.frame_pending) { S.dirty = true; return; }
@@ -1298,30 +1277,32 @@ static void draw(void) {
 	const struct xde_theme *t = &S.theme;
 	S.nhits = 0;
 	paint_fill(&c, 0, 0, S.w, S.h, premul(t->menu_bg | 0xff000000, 1));
-	/* left nav: app title + pages */
-	text(&c, S.font_small, "Settings", 20, 22, NAV_W, t->bar_fg2);
-	const char *user = getenv("USER");
-	if (!user || !*user) user = me();
-	/* the user card opens Accounts, like Windows */
-	if (S.hover == H_USER_CARD) paint_rrect(&c, 12, 40, NAV_W - 24, 64, 4, t->menu_sel);
-	avatar(&c, 48, 72, 28, t->accent);
-	text(&c, S.font_semi, user ? user : "User", 90, 64, NAV_W - 8, t->bar_fg);
-	text(&c, S.font_small, "Local account", 90, 84, NAV_W - 8, t->bar_fg2);
-	hit(12, 40, NAV_W - 24, 64, H_USER_CARD);
-	int step = (S.h - 132) / NPAGES < 40 ? (S.h - 132) / NPAGES : 40; /* low windows: closer rows */
-	for (int p = 0; p < NPAGES; p++) {
-		int y = 124 + p * step;
-		bool sel = p == S.page;
-		if (sel || S.hover == H_NAV + p) paint_rrect(&c, 12, y + 2, NAV_W - 24, step - 4, 4, t->menu_sel);
-		if (sel) paint_rrect(&c, 12, y + step / 2 - 9, 3, 18, 1.5f, t->accent);
-		glyph(&c, p, 28, y + step / 2 - 8, t->bar_fg);
-		text(&c, S.font, page_names[p], 56, y + step / 2, NAV_W - 16, t->bar_fg);
-		hit(12, y + 2, NAV_W - 24, step - 4, H_NAV + p);
+	/* places: the pages in groups, or what the search found */
+	paint_fill(&c, NAV_W, 0, S.w - NAV_W, S.h, premul(t->menu_field, 1));
+	int found[NPAGES], nf = nav_filter(found);
+	int step = (S.h - HEAD_H - 16) / NNAV, gh = 26; /* low windows: closer rows */
+	if (step > 30) step = 30;
+	if (step < 26) gh = step;
+	for (int k = 0, y = HEAD_H + 6; k < (S.fb[F_SEARCH][0] ? nf : NNAV); k++) {
+		int pg = S.fb[F_SEARCH][0] ? found[k] : nav[k].page;
+		if (pg < 0) {
+			text(&c, S.font_small, nav[k].group, 14, y + gh / 2 + 2, NAV_W - 8, t->bar_fg2);
+			y += gh;
+			continue;
+		}
+		if (pg == S.page) look_sel(&c, 6, y, NAV_W - 13, step - 1, t);
+		else if (S.hover == H_NAV + pg) look_hover(&c, 6, y, NAV_W - 13, step - 1, t);
+		glyph(&c, pg, 18, y + (step - 1) / 2 - 8, t->bar_fg);
+		text(&c, S.font, page_names[pg], 44, y + (step - 1) / 2 + 1, NAV_W - 12, t->bar_fg);
+		hit(6, y, NAV_W - 13, step, H_NAV + pg);
+		y += step;
 	}
+	if (S.fb[F_SEARCH][0] && !nf) text(&c, S.font_small, "Nothing found", 14, HEAD_H + 22, NAV_W - 8, t->bar_fg2);
+	paint_fill(&c, NAV_W - 1, HEAD_H, 1, S.h - HEAD_H, premul(t->menu_field_border, 1));
 	/* content */
-	int x0 = NAV_W + 12, cw = S.w - x0 - 40;
+	int x0 = NAV_W + 16, cw = S.w - x0 - 24;
 	if (cw > 980) cw = 980;
-	int y = 92 - S.scroll;
+	int y = HEAD_H + 16 - S.scroll;
 	switch (S.page) {
 	case P_PERSO: y = page_perso(&c, x0, y, cw); break;
 	case P_DISPLAY: y = page_display(&c, x0, y, cw); break;
@@ -1338,6 +1319,12 @@ static void draw(void) {
 	case P_ACCOUNT: y = page_account(&c, x0, y, cw); break;
 	}
 	S.content_h = y + S.scroll;
+	/* the strip with the search field and the title stays put over scrolled content */
+	paint_fill(&c, 0, 0, S.w, HEAD_H, premul(t->title_active, 1));
+	paint_fill(&c, 0, HEAD_H - 1, S.w, 1, premul(t->menu_field_border, 1));
+	hit(NAV_W, 0, S.w - NAV_W, HEAD_H, -1);
+	field(&c, 8, 8, NAV_W - 16, F_SEARCH, "Search");
+	text(&c, S.font_title, page_names[S.page], x0, HEAD_H / 2, x0 + cw, t->bar_fg);
 	/* tests: where every clickable thing is (surface coords) */
 	static const char *hits_out = (const char *)1;
 	if (hits_out == (const char *)1) hits_out = getenv("XDE_SETTINGS_HITS");
@@ -1349,10 +1336,6 @@ static void draw(void) {
 			fclose(hf);
 		}
 	}
-	/* the title stays put over scrolled content */
-	paint_fill(&c, NAV_W, 0, S.w - NAV_W, 84, premul(t->menu_bg | 0xff000000, 1));
-	text(&c, S.font_title, page_titles[S.page], x0, 52, x0 + cw, t->bar_fg);
-	hit(NAV_W, 0, S.w - NAV_W, 84, -1);
 	hidpi_attach(S.surf, x->wl, S.w, S.h);
 	struct wl_callback *cb = wl_surface_frame(S.surf);
 	wl_callback_add_listener(cb, &frame_l, NULL);
@@ -1403,6 +1386,13 @@ static void set_page(int p) {
 	redraw();
 }
 
+/* Up and Down follow the sidebar */
+static void nav_step(int d) {
+	int k = 0;
+	while (nav[k].page != S.page) k++;
+	do k = (k + d + NNAV) % NNAV; while (nav[k].page < 0);
+	set_page(nav[k].page);
+}
 static void slide(double x) {
 	float v = (float)((x - slider_x0) / (double)(slider_x1 - slider_x0));
 	v = roundf((v < 0 ? 0 : v > 1 ? 1 : v) * 100) / 100;
@@ -1466,14 +1456,13 @@ static void id_configure(void *d, struct zwlr_layer_surface_v1 *ls, uint32_t ser
 	S.idf[i].buf.size = size;
 	struct canvas c = { px, ID_W, ID_H };
 	memset(px, 0, size);
-	paint_rrect(&c, 0, 0, ID_W, ID_H, 12, premul(0xe0202020, 1));
-	paint_rrect(&c, 1, 1, ID_W - 2, ID_H - 2, 11, premul(0xf0303030, 1));
+	look_panel(&c, 0, 0, ID_W, ID_H, &S.theme);
 	char n[16];
 	snprintf(n, sizeof(n), "%d", num);
 	int nw = paint_text_width(S.font_huge, n);
-	paint_text(&c, S.font_huge, n, (ID_W - nw) / 2, ID_H / 2 + (S.font_huge ? S.font_huge->ascent / 2 - 6 : 30), ID_W, 0xffffffff);
+	paint_text(&c, S.font_huge, n, (ID_W - nw) / 2, ID_H / 2 + (S.font_huge ? S.font_huge->ascent / 2 - 6 : 30), ID_W, S.theme.bar_fg);
 	int cw = paint_text_width(S.font_small, S.idf[i].name);
-	paint_text(&c, S.font_small, S.idf[i].name, (ID_W - cw) / 2, ID_H - 16, ID_W, 0xc0ffffff);
+	paint_text(&c, S.font_small, S.idf[i].name, (ID_W - cw) / 2, ID_H - 16, ID_W, S.theme.bar_fg2);
 	wl_surface_attach(S.idf[i].surf, S.idf[i].buf.wl, 0, 0);
 	wl_surface_damage_buffer(S.idf[i].surf, 0, 0, ID_W, ID_H);
 	wl_surface_commit(S.idf[i].surf);
@@ -1484,7 +1473,7 @@ static const struct zwlr_layer_surface_v1_listener id_l = { .configure = id_conf
 static void identify_show(void) {
 	if (!S.ls || !S.nidf) return;
 	identify_hide();
-	if (!S.font_huge) S.font_huge = paint_font(S.datadir, "pixelsize=120:weight=semibold");
+	if (!S.font_huge) S.font_huge = paint_font("pixelsize=120:weight=semibold");
 	for (int i = 0; i < S.nidf; i++) {
 		S.idf[i].surf = wl_compositor_create_surface(S.comp);
 		S.idf[i].lsurf = zwlr_layer_shell_v1_get_layer_surface(S.ls, S.idf[i].surf, S.idf[i].o,
@@ -1550,7 +1539,7 @@ static void bar_get(const char *key, char *out, int n, const char *def) {
 /* layout = "<align> <modules...>": only the first word changes here */
 static void set_align(const char *word) {
 	char v[256], out[300];
-	bar_get("layout", v, sizeof(v), "center start windows icons bluetooth network sound clock bell");
+	bar_get("layout", v, sizeof(v), "left start windows icons bluetooth network sound clock bell");
 	char *rest = v;
 	if (!strncmp(v, "center", 6) || !strncmp(v, "left", 4) || !strncmp(v, "startleft", 9)) {
 		rest = strchr(v, ' ');
@@ -1562,12 +1551,11 @@ static void set_align(const char *word) {
 static const char *tb_pos[] = { "bottom", "top", "left", "right" };
 static const char *tb_pos_l[] = { "Bottom", "Top", "Left", "Right" };
 static const char *tb_align[] = { "center", "left", "startleft" };
-static const char *tb_align_l[] = { "Center", "Left", "Start left, apps centered" };
+static const char *tb_align_l[] = { "Center", "Left", "Menu left, apps centered" };
 static void taskbar_click(int id) {
 	if (id >= H_TB_POS && id < H_TB_POS + 4) themefile_conf_set(bar_conf, "position", tb_pos[id - H_TB_POS]);
 	else if (id >= H_TB_ALIGN && id < H_TB_ALIGN + 3) set_align(tb_align[id - H_TB_ALIGN]);
 	else if (id >= H_TB_SCREENS && id < H_TB_SCREENS + 2) themefile_conf_set(bar_conf, "screens", id == H_TB_SCREENS ? "all" : "main");
-	else if (id >= H_TB_STYLE && id < H_TB_STYLE + 2) themefile_conf_set(S.conf, "menu_style", id == H_TB_STYLE ? "win11" : "kde");
 }
 /* one card row: label on the left, choice pills on the right */
 static int choice_row(struct canvas *c, int x0, int y, int cw, const char *label, const char *sub,
@@ -1581,10 +1569,8 @@ static int choice_row(struct canvas *c, int x0, int y, int cw, const char *label
 		int w = paint_text_width(S.font, opts[k]) + 28;
 		x -= w;
 		bool on = k == cur;
-		paint_rrect(c, x, y + 16, w, 32, 4, on ? t->accent : t->menu_field_border);
-		paint_rrect(c, x + 1, y + 17, w - 2, 30, 3, on ? t->accent : t->menu_field);
-		if (S.hover == id0 + k && !on) paint_rrect(c, x + 1, y + 17, w - 2, 30, 3, t->menu_sel);
-		text(c, S.font, opts[k], x + 14, y + 32, x + w, on ? on_accent() : t->bar_fg);
+		look_button(c, x, y + 16, w, 32, t, S.hover == id0 + k && !on, on);
+		text(c, S.font, opts[k], x + 14, y + 32, x + w, t->bar_fg);
 		hit(x, y + 16, w, 32, id0 + k);
 		x -= 8;
 	}
@@ -1667,30 +1653,25 @@ static void taskbar_click2(int id) {
 static int page_taskbar(struct canvas *c, int x0, int y, int cw) {
 	const struct xde_theme *t = &S.theme;
 	char v[256];
-	int pos = 0, align = 0, scr, style;
+	int pos = 0, align = 1, scr;
 	bar_get("position", v, sizeof(v), "bottom");
 	for (int k = 0; k < 4; k++) if (!strcmp(v, tb_pos[k])) pos = k;
-	bar_get("layout", v, sizeof(v), "center");
+	bar_get("layout", v, sizeof(v), "left");
 	v[strcspn(v, " ")] = 0;
 	for (int k = 0; k < 3; k++) if (!strcmp(v, tb_align[k])) align = k;
 	bar_get("screens", v, sizeof(v), "all");
 	scr = !strcmp(v, "main");
-	themefile_conf_get(S.conf, "menu_style", v, sizeof(v), "kde");
-	style = !strcmp(v, "kde");
 	static const char *scr_l[] = { "All displays", "Main display only" };
-	static const char *style_l[] = { "Windows 11", "KDE (Favorites first)" };
 	int rh = 64;
-	card(c, x0, y, cw, rh * 4);
+	card(c, x0, y, cw, rh * 3);
 	int ry = y;
 	ry = choice_row(c, x0, ry, cw, "Taskbar position", "Screen edge it sticks to", tb_pos_l, 4, pos, H_TB_POS);
 	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
-	ry = choice_row(c, x0, ry, cw, "Taskbar alignment", "Where Start and the apps sit", tb_align_l, 3, align, H_TB_ALIGN);
+	ry = choice_row(c, x0, ry, cw, "Taskbar alignment", "Where the menu and the apps sit", tb_align_l, 3, align, H_TB_ALIGN);
 	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
-	ry = choice_row(c, x0, ry, cw, "Show taskbar on", "Main display: System > Display", scr_l, 2, scr, H_TB_SCREENS);
-	paint_fill(c, x0 + 1, ry, cw - 2, 1, premul(t->menu_field_border, 1));
-	ry = choice_row(c, x0, ry, cw, "Start menu style", "KDE: categories, Favorites first", style_l, 2, style, H_TB_STYLE);
+	ry = choice_row(c, x0, ry, cw, "Show taskbar on", "The main one is picked on the Display page", scr_l, 2, scr, H_TB_SCREENS);
 	text(c, S.font_small, "Right click the taskbar to hide, reorder or show its icons.", x0 + 4, ry + 24, x0 + cw, t->bar_fg2);
-	y = ry + 48;
+	y = ry + 64;
 	text(c, S.font_semi, "Taskbar behaviors", x0 + 4, y, x0 + cw, t->bar_fg);
 	y += 16;
 	bool trans = bar_int("transparent", 0);
@@ -1714,7 +1695,7 @@ static int page_taskbar(struct canvas *c, int x0, int y, int cw) {
 	int n = pins_read(ids, 24);
 	if (!n) {
 		card(c, x0, y, cw, 64);
-		text(c, S.font_small, "Nothing pinned. Right click an app on the taskbar or in Start and pick Pin to taskbar.",
+		text(c, S.font_small, "Nothing pinned. Right click an app on the taskbar or in the menu and pick Pin to taskbar.",
 			x0 + 20, y + 36, x0 + cw - 20, t->bar_fg2);
 		return y + 80;
 	}
@@ -1784,9 +1765,9 @@ static int stepper(struct canvas *c, int x0, int y, int cw, const char *label, c
 	return y + 64;
 }
 static const char *builtin_sc[][2] = {
-	{ "Super", "Open Start" }, { "Print", "Screenshot of an area (Flameshot style)" },
+	{ "Super", "Open the menu" }, { "Print", "Screenshot of an area (Flameshot style)" },
 	{ "Shift+Print", "Screenshot of every screen" }, { "Super+Shift+S", "Screenshot of an area" },
-	{ "Super+E", "File explorer" }, { "Super+D", "Show desktop" }, { "Super+L", "Lock" },
+	{ "Super+E", "File manager" }, { "Super+D", "Show desktop" }, { "Super+L", "Lock" },
 	{ "Super+Arrows", "Snap, maximize, restore" }, { "Super+Ctrl+Left / Right", "Previous or next desktop" },
 	{ "Super+Ctrl+1 to 9", "Go to that desktop" }, { "Super+Ctrl+Shift+...", "The same, taking the window along" }, { "Alt+Tab", "Switch windows" }, { "Alt+F4", "Close window" },
 };
@@ -1829,7 +1810,7 @@ static int page_keyboard(struct canvas *c, int x0, int y, int cw) {
 	for (int i = 0; i < n; i++) {
 		char *sp = strchr(keys[i], ' ');
 		*sp = 0;
-		paint_rrect(c, x0 + 20, ry2 + 12, paint_text_width(S.font_semi, keys[i]) + 20, 32, 4, t->menu_field_border);
+		look_field(c, x0 + 20, ry2 + 12, paint_text_width(S.font_semi, keys[i]) + 20, 32, t, false);
 		text(c, S.font_semi, keys[i], x0 + 30, ry2 + 28, x0 + 300, t->bar_fg);
 		text(c, S.font, sp + 1, x0 + 260, ry2 + 28, x0 + cw - 130, t->bar_fg2);
 		button(c, x0 + cw - 20 - 96, ry2 + 12, 96, "Remove", false, H_SC_DEL + idx[i]);
@@ -2065,6 +2046,13 @@ static void field_submit(void) {
 	else if (S.field >= F_ADDR && S.field <= F_DNS) ip_save();
 	else if (S.field == F_HSSID || S.field == F_HPSK) hidden_go();
 	else if (S.field == F_HOT_SSID || S.field == F_HOT_PSK) hotspot_go();
+	else if (S.field == F_SEARCH) { /* opens the first page found */
+		int f[NPAGES], n = nav_filter(f);
+		if (!n || !S.fb[F_SEARCH][0]) return;
+		S.fb[F_SEARCH][0] = 0;
+		S.field = -1;
+		set_page(f[0]);
+	}
 }
 
 /* ---------- Network: Wi-Fi properties, hidden network, hotspot, known networks ---------- */
@@ -2143,11 +2131,11 @@ static int known_nets(struct canvas *c, int x0, int y, int cw) {
 	for (int i = 0; i < n; i++) {
 		const struct net_conn *k = net_conn(i);
 		if (i) sep(c, x0, ry, cw);
-		if (S.hover == H_KN_CONN + i) paint_rrect(c, x0 + 4, ry + 4, cw / 2 - 8, 56, 4, t->menu_sel);
+		if (S.hover == H_KN_CONN + i) look_hover(c, x0 + 4, ry + 4, cw / 2 - 8, 56, t);
 		text(c, S.font, k->id, x0 + 20, ry + 26, x0 + cw / 2, t->bar_fg);
 		char sub[96];
 		snprintf(sub, sizeof(sub), "%s, %s", type_label(k->type), k->active[0] ? "connected (click to disconnect)" : "click to connect");
-		text(c, S.font_small, sub, x0 + 20, ry + 44, x0 + cw / 2, k->active[0] ? t->accent : t->bar_fg2);
+		text(c, S.font_small, sub, x0 + 20, ry + 44, x0 + cw / 2, k->active[0] ? t->link : t->bar_fg2);
 		hit(x0 + 4, ry + 4, cw / 2 - 8, 56, H_KN_CONN + i);
 		int bx = x0 + cw - 20 - 84;
 		button(c, bx, ry + 16, 84, "Forget", false, H_KN_FORGET + i);
@@ -2223,7 +2211,7 @@ static bool net_click(int id) {
 
 #define FACE_PX 256
 /* the greeter runs as its own user and can not read private homes: a sticky,
- * world writable dir holds NAME.face and NAME.lock, trusted by owner uid */
+ * world writable dir holds NAME.face, NAME.lock and NAME.theme, trusted by owner uid */
 static const char *pub_dir(void) {
 	const char *d = getenv("XDE_USERS_DIR");
 	return d && *d ? d : "/var/lib/xplora-de/users";
@@ -2307,6 +2295,23 @@ static void lock_publish(void) {
 	const char *p = S.lockw[0] ? S.lockw : S.wall;
 	publish(*p && strcmp(p, "none") ? p : NULL, "lock");
 }
+/* the theme of the sign in screen follows the user too: one line, "theme = NAME" */
+static void theme_publish(void) {
+	char dst[600], tmp[640], name[64];
+	snprintf(dst, sizeof(dst), "%s/%s.theme", pub_dir(), me());
+	if (access(pub_dir(), W_OK) < 0) return;
+	themefile_conf_get(S.conf, "theme", name, sizeof(name), "dark");
+	struct stat st;
+	char old[64] = "";
+	if (lstat(dst, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid()) themefile_conf_get(dst, "theme", old, sizeof(old), "");
+	if (!strcmp(old, name)) return;
+	snprintf(tmp, sizeof(tmp), "%s.%d.tmp", dst, (int)getpid());
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0) return;
+	fchmod(fd, 0644);
+	bool ok = dprintf(fd, "theme = %s\n", name) > 0;
+	if (close(fd) < 0 || !ok || rename(tmp, dst) < 0) unlink(tmp);
+}
 static void lock_set(const char *path) {
 	themefile_conf_set(S.conf, "lock_wallpaper", path);
 	load_look();
@@ -2320,9 +2325,9 @@ static void avatar(struct canvas *c, int cx, int cy, int r, uint32_t bg) {
 		const char *user = getenv("USER");
 		if (!user || !*user) user = me();
 		char ini[4] = { user && user[0] ? (char)(user[0] & ~0x20) : 'U', 0 };
-		struct fcft_font *f = r >= 28 ? S.font_title : S.font_semi;
+		struct fcft_font *f = r >= 28 ? S.font_big : S.font_semi;
 		int iw = paint_text_width(f, ini);
-		text(c, f, ini, cx - iw / 2, cy + (r >= 28 ? 0 : 0), cx + r, on_accent());
+		text(c, f, ini, cx - iw / 2, cy + (r >= 28 ? 0 : 0), cx + r, look_on_accent(&S.theme));
 		return;
 	}
 	int W = paint_pw(c), H = paint_ph(c);
@@ -2348,8 +2353,7 @@ static void label_tile(struct canvas *c, int tx, int ty, const char *l, uint32_t
 	text(c, S.font, l, tx + (TH_W - lw) / 2, ty + TH_H / 2, tx + TH_W, S.theme.bar_fg);
 }
 static void sel_frame(struct canvas *c, int tx, int ty, bool sel, int id) {
-	if (sel) paint_rrect(c, tx - 3, ty - 3, TH_W + 6, TH_H + 6, 7, S.theme.accent);
-	else if (S.hover == id) paint_rrect(c, tx - 2, ty - 2, TH_W + 4, TH_H + 4, 6, S.theme.bar_fg2);
+	pick_frame(c, tx, ty, TH_W, TH_H, sel, S.hover == id);
 }
 
 /* ---- portal file chooser (whatever backend the session has: KDE, GTK, ...) ---- */
@@ -2462,9 +2466,7 @@ static int page_lockpic(struct canvas *c, int x0, int y, int cw) {
 			hit(tx, ty, TH_W, TH_H, H_LOCKW - 1);
 		} else if (i == 1) {
 			sel_frame(c, tx, ty, !strcmp(S.lockw, "none"), H_LOCK_NONE);
-			paint_rrect(c, tx, ty, TH_W, TH_H, 4, t->accent);
-			int lw = paint_text_width(S.font, "Accent color");
-			text(c, S.font, "Accent color", tx + (TH_W - lw) / 2, ty + TH_H / 2, tx + TH_W, on_accent());
+			label_tile(c, tx, ty, "Theme colors", look_mix(t->desktop, t->menu_bg, 0.5f));
 			hit(tx, ty, TH_W, TH_H, H_LOCK_NONE);
 		} else {
 			const struct thumb *th = &S.thumbs[i - 2];
@@ -2527,7 +2529,7 @@ static int page_clip(struct canvas *c, int x0, int y, int cw) {
 	bool on = conf_int("clip_history", 1);
 	int rows = on ? 4 : 1;
 	card(c, x0, y, cw, 64 * rows);
-	int ry = toggle_row(c, x0, y, cw, "Clipboard history", "Win+V shows what you copied, paste any item again", on, H_CL_HIST);
+	int ry = toggle_row(c, x0, y, cw, "Clipboard history", "Super+V shows what you copied, paste any item again", on, H_CL_HIST);
 	if (on) {
 		sep(c, x0, ry, cw);
 		ry = toggle_row(c, x0, ry, cw, "Pictures", "Keep copied images too (PNG, up to 8192 px)", conf_int("clip_images", 1), H_CL_IMG);
@@ -2560,8 +2562,7 @@ static void bar_ctl(const char *cmd) {
 }
 static bool account_click(int id) {
 	char v[16];
-	if (id == H_USER_CARD) set_page(P_ACCOUNT);
-	else if (id >= H_FACE && id < H_FACE + S.nthumbs) { S.pick_target = 0; face_set(S.thumbs[id - H_FACE].path); }
+	if (id >= H_FACE && id < H_FACE + S.nthumbs) { S.pick_target = 0; face_set(S.thumbs[id - H_FACE].path); }
 	else if (id == H_FACE_BROWSE || id == H_LOCK_BROWSE) pick_file(id);
 	else if (id == H_FACE_DEL) face_remove();
 	else if (id == H_LOCKW - 1) lock_set("");
@@ -2581,7 +2582,7 @@ static bool account_click(int id) {
 
 static void click(int id) {
 	if (id != -1 && (id < H_FIELD || id >= H_FIELD + NFIELDS)) S.field = -1;
-	if (id >= H_NAV && id < H_NAV + NPAGES) set_page(id - H_NAV);
+	if (id >= H_NAV && id < H_NAV + NPAGES) { S.fb[F_SEARCH][0] = 0; set_page(id - H_NAV); redraw(); }
 	else if (id >= H_FIELD && id < H_FIELD + NFIELDS) S.field = id - H_FIELD;
 	else if (id >= H_ETH && id < H_ETH + 8) net_eth_toggle(id - H_ETH);
 	else if (id == H_IP_EDIT) { int e = active_eth(); if (e >= 0) ip_open(net_eth(e)->path, false); }
@@ -2622,6 +2623,7 @@ static void click(int id) {
 	else if (id >= H_NAV && id < H_NAV + NPAGES) set_page(id - H_NAV);
 	else if (id >= H_THEME && id < H_THEME + 3) {
 		themefile_conf_set(S.conf, "theme", S.theme_names[id - H_THEME]);
+		theme_publish();
 		load_look(); /* the compositor and bar follow through their inotify watch */
 	} else if (id >= H_WALL - 1 && id < H_WALL + MAXTHUMB) {
 		const char *p = id == H_WALL - 1 ? "" : S.thumbs[id - H_WALL].path;
@@ -2646,7 +2648,7 @@ static void click(int id) {
 		redraw();
 		return;
 	}
-	else if (id >= H_TB_POS && id < H_TB_STYLE + 10) taskbar_click(id);
+	else if (id >= H_TB_POS && id < H_TB_SCREENS + 10) taskbar_click(id);
 	else if (id >= H_TB_HIDE && id <= H_TB_LOCK) taskbar_click2(id);
 	else if (id >= H_PIN_UP && id < H_PIN_DEL + 30) pins_click(id); else if (id >= H_SCALE && id < H_SCALE + 5 && S.nheads) S.heads[S.sel_head].sel_scale = scales[id - H_SCALE];
 	else if (id == H_ENABLE && S.nheads) S.heads[S.sel_head].sel_enabled ^= 1;
@@ -2754,9 +2756,13 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, u
 	xkb_keysym_t sym = xkb_state_key_get_one_sym(S.xks, key + 8);
 	if (S.field >= 0) {
 		char *fbuf = S.fb[S.field];
-		if (sym == XKB_KEY_Escape) S.field = -1;
-		else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) field_submit();
-		else if (sym == XKB_KEY_Tab) {
+		if (sym == XKB_KEY_Escape) {
+			if (S.field == F_SEARCH) fbuf[0] = 0;
+			S.field = -1;
+		} else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) field_submit();
+		else if (S.field == F_SEARCH && (sym == XKB_KEY_Down || sym == XKB_KEY_Up || sym == XKB_KEY_Tab)) {
+			S.field = -1;
+		} else if (sym == XKB_KEY_Tab) {
 			int f = S.field + 1;
 			if (S.field <= F_DNS) { if (f > F_DNS) f = S.ip_manual ? F_ADDR : F_DNS; if (!S.ip_manual) f = F_DNS; }
 			else if (S.field <= F_SC_CMD) { if (f > F_SC_CMD) f = F_SC_KEYS; }
@@ -2776,10 +2782,19 @@ static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, u
 		return;
 	}
 	if (S.pw_ap < 0) {
-		/* Ctrl+W / Esc close like any Win11 app; Ctrl+Tab style page keys */
+		/* Ctrl+W / Esc close; Ctrl+Tab style page keys */
 		if (sym == XKB_KEY_Escape) S.closed = true;
-		else if (sym == XKB_KEY_Down) set_page((S.page + 1) % NPAGES);
-		else if (sym == XKB_KEY_Up) set_page((S.page + NPAGES - 1) % NPAGES);
+		else if (sym == XKB_KEY_Down) nav_step(1);
+		else if (sym == XKB_KEY_Up) nav_step(-1);
+		else { /* just start typing to search */
+			char u[8];
+			int n = xkb_state_key_get_utf8(S.xks, key + 8, u, sizeof(u));
+			if (n > 0 && (unsigned char)u[0] > 0x20 && u[0] != 0x7f) {
+				S.field = F_SEARCH;
+				memcpy(S.fb[F_SEARCH], u, n + 1);
+				redraw();
+			}
+		}
 		return;
 	}
 	if (sym == XKB_KEY_Escape) { S.pw_ap = -1; explicit_bzero(S.pw, sizeof(S.pw)); }
@@ -2883,8 +2898,9 @@ int main(int argc, char **argv) {
 	face_load();
 	hotspot_defaults();
 	lock_publish(); /* keeps the sign in screen in step with older configs */
+	theme_publish();
 	/* the three built in themes, for the preview cards */
-	const char *names[3] = { "win11-light", "win11-dark", "dark" };
+	const char *names[3] = { "dark", "white", "void" };
 	for (int i = 0; i < 3; i++) {
 		snprintf(S.theme_names[i], sizeof(S.theme_names[i]), "%s", names[i]);
 		themefile_load_name(&S.themes[i], S.datadir, names[i]);
@@ -2895,10 +2911,11 @@ int main(int argc, char **argv) {
 		for (int p = 0; p < NPAGES; p++) if (!strcmp(argv[i], page_keys[p])) S.page = p;
 	}
 	fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
-	S.font = paint_font(S.datadir, "pixelsize=14");
-	S.font_small = paint_font(S.datadir, "pixelsize=12");
-	S.font_semi = paint_font(S.datadir, "pixelsize=15:weight=semibold");
-	S.font_title = paint_font(S.datadir, "pixelsize=28:weight=semibold");
+	S.font = paint_font("pixelsize=14");
+	S.font_small = paint_font("pixelsize=12");
+	S.font_semi = paint_font("pixelsize=14:weight=semibold");
+	S.font_title = paint_font("pixelsize=18");
+	S.font_big = paint_font("pixelsize=36");
 	S.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 
 	S.dpy = wl_display_connect(NULL);

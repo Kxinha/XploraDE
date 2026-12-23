@@ -66,9 +66,9 @@ static void label(struct canvas *c, const char *s, int x, int y, int end, bool l
 }
 
 static void button(struct canvas *c, int id, int x, int y, int w, const char *s) {
-	paint_rrect(c, x, y, w, 28, 5, b.theme.menu_field);
-	if (p.hover == id) paint_rrect(c, x, y, w, 28, 5, b.theme.menu_sel);
-	paint_text(c, b.font, s, x + (w - paint_text_width(b.font, s)) / 2, y + 18, x + w, b.theme.bar_fg);
+	look_button(c, x, y, w, 28, &b.theme, p.hover == id, false);
+	if (*s == '<' || *s == '>') look_chevron(c, x + w / 2.0f, y + 14, 4, *s == '<' ? -2 : 2, 1.4f, b.theme.bar_fg);
+	else paint_text(c, b.font, s, x + (w - paint_text_width(b.font, s)) / 2, y + 18, x + w, b.theme.bar_fg);
 }
 
 static void calendar(struct canvas *c) {
@@ -97,11 +97,11 @@ static void calendar(struct canvas *c) {
 	for (int day = 1; day <= month.tm_mday; day++) {
 		int i = first + day - 1, x = 38 + i % 7 * 46, y = 106 + i / 7 * 44;
 		bool current = !p.offset && day == today.tm_mday;
-		if (current) paint_rrect(c, x - 17, y - 17, 34, 34, 17, b.theme.accent);
+		if (current) look_sel(c, x - 19, y - 17, 38, 34, &b.theme);
 		char num[12];
 		snprintf(num, sizeof(num), "%d", day);
 		paint_text(c, b.font_big, num, x - paint_text_width(b.font_big, num) / 2,
-			y + 5, WIDTH, current ? 0xffffffff : b.theme.bar_fg);
+			y + 5, WIDTH, b.theme.bar_fg);
 	}
 }
 
@@ -122,7 +122,7 @@ static void notifications(struct canvas *c) {
 	for (int i = 0; i < PAGE && i + p.offset < count; i++) {
 		struct notice *n = &history[i + p.offset];
 		int y = 52 + i * 68;
-		paint_rrect(c, 12, y, WIDTH - 24, 64, 6, b.theme.menu_field);
+		look_field(c, 12, y, WIDTH - 24, 64, &b.theme, false);
 		label(c, n->app, 24, y + 13, 296, false);
 		label(c, n->title, 24, y + 31, 296, true);
 		label(c, n->body, 24, y + 49, 326, false);
@@ -132,7 +132,7 @@ static void notifications(struct canvas *c) {
 }
 
 static void preferences(struct canvas *c) {
-	static const char *names[] = { "Start", "Windows", "Desktops", "System tray", "Bluetooth",
+	static const char *names[] = { "Menu", "Open apps", "Desktops", "System tray", "Bluetooth",
 		"Network", "Sound", "Date and time", "Notifications" };
 	bool icons = p.kind == ICONS;
 	label(c, icons ? "Tray icons" : "Taskbar", 18, 28, 190, true);
@@ -151,7 +151,7 @@ static void preferences(struct canvas *c) {
 		label(c, "Auto / Hidden / Pinned", 18, 340, 156, false);
 		pager(c);
 	} else {
-		static const char *al[] = { "Align: Center", "Align: Left", "Start left" };
+		static const char *al[] = { "Align: Center", "Align: Left", "Menu left" };
 		static const char *po[] = { "Edge: Bottom", "Edge: Top", "Edge: Left", "Edge: Right" };
 		button(c, 2, 18, 326, 140, al[bar_align]);
 		button(c, 3, 166, 326, 168, po[bar_pos]);
@@ -173,8 +173,7 @@ void panel_redraw(void) {
 	struct buf *buf = surf_buf(p.surf, p.bufs, WIDTH, HEIGHT, &c);
 	if (!buf) return;
 	memset(buf->px, 0, buf->size);
-	paint_rrect(&c, 0, 0, WIDTH, HEIGHT, 10, b.theme.menu_border);
-	paint_rrect(&c, 1, 1, WIDTH - 2, HEIGHT - 2, 9, b.theme.menu_bg);
+	look_panel(&c, 0, 0, WIDTH, HEIGHT, &b.theme);
 	if (p.kind != CALENDAR && p.offset > max_offset()) p.offset = max_offset();
 	if (p.kind == CALENDAR) calendar(&c);
 	else if (p.kind == HISTORY) notifications(&c);

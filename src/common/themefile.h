@@ -11,14 +11,16 @@ struct xde_theme {
 	uint32_t title_active, title_inactive, fg_active, fg_inactive;
 	uint32_t border_active, border_inactive;
 	uint32_t btn_hover, btn_press, close_hover, close_press, close_fg;
-	uint32_t desktop, accent;
+	uint32_t desktop, accent, link; /* link: text that acts, readable on the panel */
 	uint32_t bar_bg, bar_fg, bar_fg2, bar_hover, bar_press, bar_border, indicator;
-	uint32_t menu_bg, menu_border, menu_field, menu_field_border, menu_sel;
+	uint32_t menu_bg, menu_border, menu_field, menu_field_border;
+	uint32_t menu_sel, sel_bg;     /* under the pointer; chosen (goes with an accent line) */
+	uint32_t btn_bg, btn_border;
 };
 
 /* Fills dir (xplora-de config dir) and conf (xde.conf path). */
 void themefile_paths(char *dir, int dirlen, char *conf, int conflen);
-/* Loads the theme named in conf from datadir; falls back to built in Win11 light. */
+/* Loads the theme named in conf from datadir; falls back to the built in Dark. */
 void themefile_load(struct xde_theme *t, const char *conf, const char *datadir);
 /* One theme by name (no conf), for previews. */
 bool themefile_load_name(struct xde_theme *t, const char *datadir, const char *name);

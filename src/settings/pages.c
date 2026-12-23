@@ -6,6 +6,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include "../common/look.h"
 #include "ui.h"
 #include "../common/apps.h"
 #include "../common/icons.h"
@@ -133,7 +134,7 @@ int page_defaults(struct canvas *c, int x0, int y, int cw) {
 			int id = i < 0 ? H_PICK_SYS : H_PICK + i;
 			if (visible(ry, 44)) {
 				ui_sep(c, x0, ry, cw);
-				if (u->hover == id) paint_rrect(c, x0 + 4, ry + 3, cw - 8, 38, 4, t->menu_sel);
+				if (u->hover == id) look_hover(c, x0 + 4, ry + 3, cw - 8, 38, t);
 				if (i < 0) {
 					ui_text(c, u->font, kinds[k].key ? "Same as my other desktops" : "Automatic", x0 + 66, ry + 22, x0 + cw - 20, t->bar_fg);
 				} else {
@@ -193,7 +194,7 @@ int page_startup(struct canvas *c, int x0, int y, int cw) {
 		for (int i = 0; i < P.napps; i++) {
 			if (in_startup(P.apps[i].id)) continue;
 			if (visible(y, 44)) {
-				if (u->hover == H_PICK + i) paint_rrect(c, x0 + 4, y + 2, cw - 8, 40, 4, t->menu_sel);
+				if (u->hover == H_PICK + i) look_hover(c, x0 + 4, y + 2, cw - 8, 40, t);
 				icon(c, x0 + 20, y + 10, 24, &P.apps[i]);
 				ui_text(c, u->font, P.apps[i].name, x0 + 60, y + 22, x0 + cw - 20, t->bar_fg);
 				ui_hit(x0, y, cw, 44, H_PICK + i);

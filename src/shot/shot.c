@@ -29,7 +29,7 @@
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
-#include "../common/paint.h"
+#include "../common/look.h"
 
 #define MAXOUT 8
 
@@ -77,6 +77,7 @@ static struct {
 	struct xkb_keymap *km;
 	struct xkb_state *xks;
 	struct fcft_font *font;
+	struct xde_theme theme;
 	/* selection, logical coordinates on output cur */
 	struct out *cur;
 	double mx, my, ax, ay;
@@ -484,7 +485,7 @@ static void ov_draw(struct out *o) {
 	}
 	struct canvas c = { opx, o->pw, o->ph };
 	if (sx1 > sx0) {
-		uint32_t acc = 0xff3d8ee8;
+		uint32_t acc = S.theme.accent;
 		paint_fill(&c, sx0, sy0, sx1 - sx0, 2, acc);
 		paint_fill(&c, sx0, sy1 - 2, sx1 - sx0, 2, acc);
 		paint_fill(&c, sx0, sy0, 2, sy1 - sy0, acc);
@@ -493,13 +494,13 @@ static void ov_draw(struct out *o) {
 		snprintf(lab, sizeof(lab), "%d × %d", sx1 - sx0, sy1 - sy0);
 		int tw = paint_text_width(S.font, lab) + 16, ty = sy0 > 34 ? sy0 - 32 : sy1 + 6;
 		if (ty + 26 > o->ph) ty = sy0 + 6;
-		paint_rrect(&c, sx0, ty, tw, 26, 4, 0xe0202020);
-		paint_text(&c, S.font, lab, sx0 + 8, ty + 18, sx0 + tw, 0xffffffff);
+		look_panel(&c, sx0, ty, tw, 26, &S.theme);
+		paint_text(&c, S.font, lab, sx0 + 8, ty + 18, sx0 + tw, S.theme.bar_fg);
 	} else {
 		const char *hint = "Drag to capture an area  ·  Click: whole screen  ·  Esc: cancel";
 		int tw = paint_text_width(S.font, hint) + 24;
-		paint_rrect(&c, (o->pw - tw) / 2, 24, tw, 32, 6, 0xe0202020);
-		paint_text(&c, S.font, hint, (o->pw - tw) / 2 + 12, 46, o->pw, 0xffffffff);
+		look_panel(&c, (o->pw - tw) / 2, 24, tw, 32, &S.theme);
+		paint_text(&c, S.font, hint, (o->pw - tw) / 2 + 12, 46, o->pw, S.theme.bar_fg);
 	}
 	wl_surface_attach(o->surf, o->ob[bi], 0, 0);
 	wl_surface_damage_buffer(o->surf, 0, 0, o->pw, o->ph);
@@ -699,8 +700,11 @@ int main(int argc, char **argv) {
 		S.ctheme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), size ? atoi(size) : 24, S.shm);
 		S.csurf = wl_compositor_create_surface(S.comp);
 		fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR);
-		const char *names[] = { "sans-serif:size=11" };
-		S.font = fcft_from_name(1, names, NULL);
+		S.font = paint_font("size=11");
+		const char *dd = getenv("XDE_DATA_DIR");
+		char dir[512], conf[600];
+		themefile_paths(dir, sizeof(dir), conf, sizeof(conf));
+		themefile_load(&S.theme, conf, dd ? dd : XDE_DATADIR);
 	}
 	bool helper = false;
 	for (int i = 0; i < S.n; i++) {

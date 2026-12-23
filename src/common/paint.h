@@ -62,7 +62,7 @@ int paint_text_width(struct fcft_font *font, const char *s);
 /* Premultiplied sw x sh picture into a w x h box, smooth when the size differs. */
 void paint_image(struct canvas *c, int x, int y, int w, int h, const uint32_t *src, int sw, int sh);
 /* pixelsize= in attrs is in units; scaled screens get their own size of it */
-struct fcft_font *paint_font(const char *datadir, const char *attrs);
+struct fcft_font *paint_font(const char *attrs);
 void paint_font_free(struct fcft_font *f);
 
 #endif

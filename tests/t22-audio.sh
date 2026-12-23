@@ -19,7 +19,7 @@ grim $OUT/t22-bar.png
 ctl cursor $QX 696; ctl press 0; ctl release 0; sleep 0.4
 lay(){ dump | grep $'^layer\t'$1; }
 IFS=$'\t' read _ _ _ FX FY FW FH _ <<<"$(lay xde-quicksettings)"
-check "speaker click opens quick settings ($FX,$FY ${FW}x$FH)" "[ -n \"$FW\" ] && [ $FW = 360 ] && [ $((FX+FW)) = 1268 ] && [ $((FY+FH)) = 660 ]"
+check "speaker click opens quick settings ($FX,$FY ${FW}x$FH)" "[ -n \"$FW\" ] && [ $FW = 360 ] && [ $((FX+FW)) = 1274 ] && [ $((FY+FH)) = 670 ]"
 grim $OUT/t22-flyout.png
 # slider: x0 = 20+40, x1 = 360-20-44, center row y = 24+20
 ctl cursor $((FX+60+(296-60)/2)) $((FY+44)); ctl press 0; ctl release 0; sleep 0.4
@@ -39,7 +39,7 @@ check "Esc closes quick settings" "[ -z \"\$(lay xde-quicksettings)\" ]"
 wtype -k XF86AudioRaiseVolume; sleep 0.4
 check "volume key +2% (0.82 = $(g vol 2)) and OSD shown" "[ $(g vol 2) = 0.82 ] && [ -n \"\$(lay xde-osd)\" ]"
 IFS=$'\t' read _ _ _ OX OY OW OH _ <<<"$(lay xde-osd)"
-check "OSD bottom center ($OX,$OY ${OW}x$OH)" "[ $((OX+OW/2)) = 640 ] && [ $((OY+OH)) = 648 ]"
+check "OSD bottom center ($OX,$OY ${OW}x$OH)" "[ $((OX+OW/2)) = 640 ] && [ $((OY+OH)) = 652 ]"
 grim $OUT/t22-osd.png
 wtype -k XF86AudioMute; sleep 0.3
 check "mute key" "[ $(g vol 3) = 1 ]"
@@ -49,7 +49,7 @@ sleep 1.8
 check "OSD hides after 1.5 s" "[ -z \"\$(lay xde-osd)\" ]"
 ctl cursor $QX 696; ctl scroll -15; sleep 0.3
 check "wheel up on speaker +2% (0.82)" "[ $(g vol 2) = 0.82 ]"
-for th in win11-dark dark; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
+for th in white void; do echo "theme = $th" > $XDG_CONFIG_HOME/xplora-de/xde.conf; sleep 0.3
   ctl cursor $QX 696; ctl press 0; ctl release 0; sleep 0.4; grim $OUT/t22-$th.png; wtype -k Escape; sleep 0.2; done
 BP=$(pgrep -x xde-bar)
 echo "INFO bar threads: $(ls /proc/$BP/task | wc -l) ($(cat /proc/$BP/task/*/comm | tr '\n' ' '))"
